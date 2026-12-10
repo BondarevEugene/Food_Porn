@@ -37,6 +37,9 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q app src tests alembic
 
+      - name: Check Mini CRM JavaScript syntax
+        run: node --check app/crm/static/crm.js
+
       - name: Check Alembic revision graph without connecting to database
         run: |
           python -m alembic heads

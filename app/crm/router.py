@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import shutil
+from dataclasses import asdict
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +17,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.crm import (
@@ -38,6 +40,7 @@ from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
 from app.services.gift_cleanup import cleanup_scratch
 from app.services.payment import PaymentService
+from app.services.storage_breakdown import measure_storage
 
 router = APIRouter(prefix="/crm", tags=["Mini CRM"])
 STATIC = Path(__file__).with_name("static")
@@ -134,9 +137,12 @@ async def session_info(request: Request, identity: Identity):
 
 @router.get("/api/storage")
 async def storage_overview(identity: Identity):
-    """Disk capacity and safe scratch preview; no customer files exposed."""
+    """Disk capacity, area totals and scratch preview; no customer filenames."""
     require_owner(identity)
-    root = get_settings().storage_root.resolve()
+    return await run_in_threadpool(_local_storage_overview, get_settings().storage_root.resolve())
+
+
+def _local_storage_overview(root: Path) -> dict:
     total, used, free = shutil.disk_usage(root)
     preview = cleanup_scratch(root, max_age_hours=24, dry_run=True)
     return {
@@ -144,6 +150,7 @@ async def storage_overview(identity: Identity):
         "used_bytes": used,
         "free_bytes": free,
         "percent": round(used * 100 / total) if total else 100,
+        "breakdown": asdict(measure_storage(root)),
         "scratch": {
             "examined": preview.examined,
             "eligible": preview.deleted,
