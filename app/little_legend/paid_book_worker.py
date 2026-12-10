@@ -411,26 +411,12 @@ async def process_one() -> bool:
 def check_worker_configuration() -> None:
     """Fail fast at deployment, before claiming a paid order."""
     from app.config import get_settings
+    from app.little_legend.deployment_preflight import SERVICES, check_service_environment
 
-    required = (
-        "LITTLE_LEGEND_ART_S3_ENDPOINT",
-        "LITTLE_LEGEND_ART_S3_BUCKET",
-        "LITTLE_LEGEND_ART_S3_REGION",
-        "LITTLE_LEGEND_ART_S3_ACCESS_KEY",
-        "LITTLE_LEGEND_ART_S3_SECRET_KEY",
-        "LITTLE_LEGEND_S3_ENDPOINT",
-        "LITTLE_LEGEND_S3_BUCKET",
-        "LITTLE_LEGEND_S3_REGION",
-        "LITTLE_LEGEND_S3_ACCESS_KEY_ID",
-        "LITTLE_LEGEND_S3_SECRET_ACCESS_KEY",
-    )
-    missing = [name for name in required if not os.getenv(name, "").strip()]
-    for name in ("LITTLE_LEGEND_ART_S3_ENDPOINT", "LITTLE_LEGEND_S3_ENDPOINT"):
-        value = os.getenv(name, "")
-        if value and not value.startswith("https://"):
-            raise RuntimeError(f"{name} must use HTTPS")
-    if missing:
-        raise RuntimeError("Missing Little Legend worker settings: " + ", ".join(missing))
+    contract = next(service for service in SERVICES if service.name == "pdf")
+    problems = check_service_environment(contract, os.environ)
+    if problems:
+        raise RuntimeError("Invalid Little Legend worker settings: " + "; ".join(problems))
     token = get_settings().bot_token
     if not token or ":" not in token:
         raise RuntimeError("Telegram BOT_TOKEN is not configured")

@@ -6,6 +6,7 @@ It verifies the four independent service commands and their opt-in settings.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import tomllib
 from collections.abc import Mapping
@@ -53,7 +54,7 @@ SERVICES = (
          "LITTLE_LEGEND_ART_S3_ENDPOINT", "LITTLE_LEGEND_ART_S3_BUCKET",
          "LITTLE_LEGEND_ART_S3_REGION", "LITTLE_LEGEND_ART_S3_ACCESS_KEY",
          "LITTLE_LEGEND_ART_S3_SECRET_KEY",
-         "LITTLE_LEGEND_S3_ENDPOINT", "LITTLE_LEGEND_S3_BUCKET",
+         "LITTLE_LEGEND_S3_ENDPOINT_URL", "LITTLE_LEGEND_S3_BUCKET",
          "LITTLE_LEGEND_S3_REGION", "LITTLE_LEGEND_S3_ACCESS_KEY_ID",
          "LITTLE_LEGEND_S3_SECRET_ACCESS_KEY"),
     ),
@@ -91,7 +92,7 @@ def check_service_environment(
         f"{service.name}: {name} must be true"
         for name in service.enabled if env.get(name) != "true"
     )
-    for name in ("LITTLE_LEGEND_ART_S3_ENDPOINT", "LITTLE_LEGEND_S3_ENDPOINT"):
+    for name in ("LITTLE_LEGEND_ART_S3_ENDPOINT", "LITTLE_LEGEND_S3_ENDPOINT_URL"):
         if name in service.required and env.get(name) and not env[name].startswith("https://"):
             problems.append(f"{service.name}: {name} must use HTTPS")
     if "LL_ILLUSTRATION_PRICE_MICRO_USD" in service.required:
@@ -101,11 +102,49 @@ def check_service_environment(
     return problems
 
 
+def check_deployment_inventory(
+    inventory: object, *, expected_commit: str,
+    services: tuple[ServiceContract, ...] = SERVICES,
+) -> list[str]:
+    """Compare a redacted Railway snapshot; never interpret variable values."""
+    if (not isinstance(inventory, dict) or not isinstance(inventory.get("services"), list)
+            or not all(isinstance(row, dict) for row in inventory["services"])):
+        return ["inventory: invalid service list"]
+    problems = []
+    for service in services:
+        matches = [
+            row for row in inventory["services"]
+            if row.get("start_command") == service.command and row.get("status") == "SUCCESS"
+        ]
+        if not matches:
+            problems.append(f"{service.name}: no successful deployment with required startCommand")
+            continue
+        if len(matches) != 1:
+            problems.append(f"{service.name}: multiple successful deployments for the same role")
+            continue
+        row = matches[0]
+        if row.get("commit") != expected_commit:
+            problems.append(f"{service.name}: deployment does not match the release commit")
+        names = row.get("variable_names")
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            problems.append(f"{service.name}: variable names were not verified")
+            continue
+        problems.extend(
+            f"{service.name}: missing variable {name}"
+            for name in (*service.required, *service.enabled) if name not in names
+        )
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Little Legend Railway safe preflight")
     parser.add_argument("--service", choices=[item.name for item in SERVICES])
     parser.add_argument("--check-env", action="store_true")
+    parser.add_argument("--inventory", type=Path, help="Redacted Railway deployment JSON")
+    parser.add_argument("--expected-commit", help="Full Git SHA for the candidate")
     args = parser.parse_args(argv)
+    if bool(args.inventory) != bool(args.expected_commit):
+        parser.error("--inventory and --expected-commit must be supplied together")
     root = Path(__file__).resolve().parents[2]
     chosen = [s for s in SERVICES if args.service is None or s.name == args.service]
     errors: list[str] = []
@@ -113,12 +152,23 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(check_service_config(service, root))
         if args.check_env:
             errors.extend(check_service_environment(service, os.environ))
+    if args.inventory:
+        try:
+            inventory = json.loads(args.inventory.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            errors.append("inventory: could not read valid JSON")
+        else:
+            errors.extend(check_deployment_inventory(
+                inventory, expected_commit=args.expected_commit, services=tuple(chosen),
+            ))
     for error in errors:
         print(f"FAIL {error}")
     if errors:
         return 1
     print("OK Little Legend Railway contracts" +
           (" and environment" if args.check_env else ""))
+    if args.inventory:
+        print("OK inventory; runtime values, provider access and end-to-end delivery remain unverified")
     return 0
 
 
