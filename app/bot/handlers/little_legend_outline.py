@@ -13,6 +13,7 @@ from app.bot.handlers.little_legend_context_help import (
     selected_language,
     stage_message,
 )
+from app.bot.handlers.wallpaper import text_for
 from app.database.session import async_session_maker
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.story_modes import StoryMode
@@ -21,15 +22,22 @@ from app.little_legend.telegram_writer_readiness import chapter_readiness
 router = Router(name="little_legend_outline")
 
 
-def _keyboard(story_id: int, *, approvable: bool) -> InlineKeyboardMarkup:
+def _keyboard(
+    story_id: int, *, approvable: bool, classic_blocked: bool = False, lang: str = "ru",
+) -> InlineKeyboardMarkup:
     rows = []
-    if approvable:
+    if classic_blocked:
+        rows.append([InlineKeyboardButton(
+            text=text_for(lang, "✨ Створити власну казку", "✨ Создать свою сказку", "✨ Create an original story"),
+            callback_data=f"ll_outline_original:{story_id}",
+        )])
+    elif approvable:
         rows.append([InlineKeyboardButton(
             text="✅ Утвердить план",
             callback_data=f"ll_outline_approve:{story_id}",
         )])
     rows.append([InlineKeyboardButton(
-        text="⬅️ К книге", callback_data=f"ll_book:{story_id}",
+        text=text_for(lang, "⬅️ До книги", "⬅️ К книге", "⬅️ Back to book"), callback_data=f"ll_book:{story_id}",
     )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -81,18 +89,24 @@ async def show_outline(callback: CallbackQuery) -> None:
         draft.graph is not None and draft.parent_sketch is not None
         and not draft.outline_approved and not classic_blocked
     )
-    note = (
-        "\n\n⚠️ Для классики требуется подтверждение прав на источник."
-        if classic_blocked else ""
-    )
-    status = "\n\n✅ План уже утверждён." if draft.outline_approved else ""
     lang = await selected_language(callback.from_user)
-    keyboard = _keyboard(story_id, approvable=approvable)
-    keyboard.inline_keyboard.insert(-1, [help_button(lang, "outline", story_id)])
+    keyboard = _keyboard(story_id, approvable=approvable, classic_blocked=classic_blocked, lang=lang)
+    if classic_blocked:
+        message = text_for(
+            lang,
+            "Адаптацію призупинено: права на цю версію казки не перевірено.\n\n"
+            "Можна почати власну історію з тим самим героєм. Чернетка адаптації залишиться у «Моїх книгах».",
+            "Адаптация приостановлена: права на эту версию сказки не проверены.\n\n"
+            "Можно начать свою историю с тем же героем. Черновик адаптации останется в «Моих книгах».",
+            "Adaptation is paused: the rights for this version haven’t been verified.\n\n"
+            "You can start an original story with the same hero. Your adaptation draft stays in My books.",
+        )
+    else:
+        status = "\n\n✅ План уже утверждён." if draft.outline_approved else ""
+        keyboard.inline_keyboard.insert(-1, [help_button(lang, "outline", story_id)])
+        message = escape(_preview(draft) + status) + "\n\n" + stage_message(lang, "outline")
     await callback.message.answer(
-        escape(_preview(draft) + note + status) + "\n\n" + stage_message(lang, "outline"),
-        parse_mode="HTML",
-        reply_markup=keyboard,
+        message, parse_mode="HTML", reply_markup=keyboard,
     )
     await callback.answer()
 
