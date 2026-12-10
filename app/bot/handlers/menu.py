@@ -104,15 +104,28 @@ async def begin_menu_setup(
 ) -> None:
     """Start with a meal choice, before allocating a new order."""
     await state.set_state(None)
-    await state.update_data(ui_lang=language)
+    await state.update_data(ui_lang=language, menu_id=None)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="☀️ Завтраки", callback_data="menu_new:breakfast")],
-        [InlineKeyboardButton(text="🌙 Ужины", callback_data="menu_new:dinner")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="prod_food_porn")],
+        [InlineKeyboardButton(
+            text=text_for(language, "☀️ Сніданки", "☀️ Завтраки", "☀️ Breakfasts"),
+            callback_data="menu_new:breakfast",
+        )],
+        [InlineKeyboardButton(
+            text=text_for(language, "🌙 Вечері", "🌙 Ужины", "🌙 Dinners"),
+            callback_data="menu_new:dinner",
+        )],
+        [InlineKeyboardButton(
+            text=text_for(language, "⬅️ Назад", "⬅️ Назад", "⬅️ Back"),
+            callback_data="back_to_products",
+        )],
     ])
     await message.answer(
-        "🍽️ <b>Какой приём пищи превратим в событие?</b>\\n\\n"
-        "Завтраки — светлые и воздушные. Ужины — торжественные и атмосферные.",
+        text_for(
+            language,
+            "🍽️ <b>Який прийом їжі перетворимо на подію?</b>",
+            "🍽️ <b>Какой приём пищи превратим в событие?</b>",
+            "🍽️ <b>Which meal are we making special?</b>",
+        ),
         reply_markup=keyboard, parse_mode="HTML",
     )
 
@@ -200,7 +213,7 @@ async def upgrade_legacy_menu_setup(
         state: FSMContext,
         session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Turn a click on an old wizard button into the new full-day draft."""
+    """Route old wizard buttons to the current meal selector."""
     async with session_factory() as session:
         customer = await current_customer(session, callback.from_user.id)
     if customer is None:
@@ -285,9 +298,6 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     ):
         builder.button(text="📩 Получить готовые файлы",
                        callback_data=MenuAction(action="resend", menu_id=menu.id))
-    if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED):
-        builder.button(text="🎭 Изменить тематику",
-                       callback_data=MenuAction(action="choose_mood", menu_id=menu.id))
     builder.button(text="⚙️ Изменить или дополнить",
                    callback_data=MenuAction(action="menu_more", menu_id=menu.id))
     builder.button(text="ℹ️ Что нужно для генерации",
@@ -308,7 +318,7 @@ async def change_menu_mood(
     if not _owned_by(menu, callback.from_user.id):
         await callback.answer("Заказ не найден.", show_alert=True)
         return
-    if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED):
+    if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
         await callback.answer("Готовый заказ нельзя изменить.", show_alert=True)
         return
     await callback.answer()
@@ -341,7 +351,7 @@ async def choose_menu_dish_method(
     await callback.message.answer(
         "⚜️ <b>Шаг 1/3 · Ваше меню</b>\n\n"
         "Как удобнее выбрать блюда?\n"
-        "<i>Все три способа ведут к одному результату. Выберите любой.</i>",
+        "<i>Оба способа ведут к одному результату. Выберите любой.</i>",
         reply_markup=builder.as_markup(), parse_mode="HTML",
     )
 
@@ -365,6 +375,9 @@ async def show_menu_edit_options(
         ("📖 Заменить разворот" if menu.spread_photo_path else "📖 Добавить разворот", "req_spread"),
     ):
         builder.button(text=label, callback_data=MenuAction(action=action, menu_id=menu.id))
+    if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
+        builder.button(text="🎭 Изменить тематику",
+                       callback_data=MenuAction(action="choose_mood", menu_id=menu.id))
     builder.button(text="⬅️ К заказу", callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id))
     builder.adjust(1)
     await callback.answer()

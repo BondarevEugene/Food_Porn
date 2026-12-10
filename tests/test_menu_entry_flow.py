@@ -8,7 +8,7 @@ Layer: Quality Assurance
 Responsibilities:
     - Keep the food-product entry point actionable
     - Prevent unhandled text immediately after product selection
-    - Preserve single-dish and bulk-list input modes
+    - Open the menu wizard from the product button
 ==========================================================
 """
 
@@ -18,9 +18,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.bot.handlers import menu, start
-from app.database.models import MenuStatus
+from app.database.models import Base, Customer, Language, Menu, MenuStatus
+from app.database.repositories import MenuRepository
 
 
 def make_empty_menu() -> SimpleNamespace:
@@ -42,10 +45,11 @@ def callback_values(markup: object) -> list[str]:
     ]
 
 
-def test_menu_dashboard_offers_single_and_bulk_input() -> None:
+def test_menu_dashboard_offers_direct_bulk_input() -> None:
     callbacks = callback_values(menu.build_dashboard_kb(make_empty_menu()))
 
-    assert any("menu_dish_methods" in value for value in callbacks)
+    assert callbacks[0] == menu.MenuAction(action="bulk_items", menu_id=71).pack()
+    assert not any("menu_dish_methods" in value for value in callbacks)
     assert any("menu_more" in value for value in callbacks)
     assert any("requirements" in value for value in callbacks)
     assert "ignore" not in callbacks
@@ -62,38 +66,64 @@ async def test_legacy_unavailable_generation_button_is_answered() -> None:
 
 
 @pytest.mark.asyncio
-async def test_food_product_entry_opens_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
-    created_menu = make_empty_menu()
+@pytest.mark.parametrize("meal,style", [("breakfast", "premium_light"), ("dinner", "premium_dark")])
+async def test_food_product_walkthrough(monkeypatch, tmp_path, meal, style) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'menu.db'}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(start, "async_session_maker", factory)
+    user = SimpleNamespace(id=725003786)
+    message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), from_user=user)
+    callback = SimpleNamespace(answer=AsyncMock(), from_user=user, message=message)
+    state = SimpleNamespace(set_state=AsyncMock(), update_data=AsyncMock(), get_data=AsyncMock())
 
-    class Session:
-        async def __aenter__(self) -> Session:
-            return self
+    def actions(response):
+        return callback_values(response.await_args.kwargs["reply_markup"])
 
-        async def __aexit__(self, *_: object) -> None:
-            return None
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            session.add(Customer(
+                telegram_user_id=user.id, language=Language.RU, name="Guest",
+                phone="+380123456789", country="Ukraine", city="Kyiv",
+            ))
+            await session.commit()
 
-    class Repository:
-        def __init__(self, _session: object) -> None:
-            pass
+        await start.start_food_porn_flow(callback, state)
+        assert actions(message.answer) == ["menu_new:breakfast", "menu_new:dinner", "back_to_products"]
+        async with factory() as session:
+            assert await session.scalar(select(func.count(Menu.id))) == 0
 
-        async def create(self, _customer: object) -> SimpleNamespace:
-            return SimpleNamespace(id=created_menu.id)
+        callback.data = f"menu_new:{meal}"
+        await menu.create_meal_menu(callback, state, factory)
+        choices = [menu.MenuAction.unpack(value) for value in actions(message.answer)]
+        assert all(choice.action == "set_mood" for choice in choices)
+        mood = next(choice for choice in choices if choice.category == "family")
+        state.update_data.assert_awaited_with(menu_id=mood.menu_id)
 
-        async def get(self, _menu_id: int, *, full: bool = False) -> SimpleNamespace:
-            assert full is True
-            return created_menu
+        await menu.select_menu_mood(callback, mood, factory)
+        dashboard_actions = actions(message.answer)
+        primary = menu.MenuAction.unpack(dashboard_actions[0])
+        assert primary.action == "bulk_items"
+        assert all("choose_mood" not in value for value in dashboard_actions)
+        await menu.prompt_menu_plan(callback, primary, state, factory)
+        state.set_state.assert_awaited_with(menu.PremiumMenuStates.waiting_for_dish_list)
+        state.get_data.return_value = state.update_data.await_args.kwargs
+        message.text = "Омлет\nКофе"
+        await menu.receive_dish_list(message, state, factory)
+        assert menu.MenuAction.unpack(actions(message.answer)[0]).action == "req_cover"
 
-    monkeypatch.setattr(start, "async_session_maker", lambda: Session())
-    monkeypatch.setattr(start, "MenuRepository", Repository)
+        more = next(menu.MenuAction.unpack(value) for value in dashboard_actions if "menu_more" in value)
+        await menu.show_menu_edit_options(callback, more, factory)
+        assert menu.MenuAction(action="choose_mood", menu_id=mood.menu_id).pack() in actions(message.answer)
+        mood.category = "festive"
+        await menu.select_menu_mood(callback, mood, factory)
 
-    message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=725003786))
-    state = SimpleNamespace(update_data=AsyncMock())
-
-    await start._send_food_start(message, state, customer=SimpleNamespace(id=1))
-
-    state.update_data.assert_awaited_once_with(menu_id=created_menu.id)
-    message.answer.assert_awaited_once()
-    sent_text = message.answer.await_args.args[0]
-    sent_markup = message.answer.await_args.kwargs["reply_markup"]
-    assert "Гастрономический сет" in sent_text
-    assert any("menu_dish_methods" in value for value in callback_values(sent_markup))
+        async with factory() as session:
+            saved = await MenuRepository(session).get(mood.menu_id, full=True)
+            assert saved.meal_period == meal
+            assert saved.visual_style == style
+            assert saved.menu_mood == "festive"
+            assert [item.title for item in saved.items] == ["Омлет", "Кофе"]
+    finally:
+        await engine.dispose()

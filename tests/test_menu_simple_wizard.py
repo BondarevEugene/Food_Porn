@@ -42,7 +42,7 @@ def test_draft_has_direct_dish_input_and_no_category_step():
     callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
     assert any("bulk_items" in value for value in callbacks)
     assert not any("pick_category" in value for value in callbacks)
-    assert any("choose_mood" in value for value in callbacks)
+    assert not any("choose_mood" in value for value in callbacks)
 
 
 @pytest.mark.parametrize("meal,theme", [("breakfast", "light"), ("dinner", "dark")])
