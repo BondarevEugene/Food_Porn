@@ -11,7 +11,8 @@ from app.database.repositories import MenuRepository
 
 
 @pytest.mark.asyncio
-async def test_choose_world_cuisine_survives_sqlalchemy_expire_all(tmp_path):
+@pytest.mark.parametrize("meal,expected_slot", [(None, "dinner"), ("breakfast", "breakfast")])
+async def test_choose_world_cuisine_survives_sqlalchemy_expire_all(tmp_path, meal, expected_slot):
     engine = create_async_engine(
         "sqlite+aiosqlite:///" + str(tmp_path / "cuisine.db")
     )
@@ -27,7 +28,7 @@ async def test_choose_world_cuisine_survives_sqlalchemy_expire_all(tmp_path):
                     country="Ukraine", city="Kyiv",
                 )
             )
-            session.add(Menu(id=98, customer_id=1, status=MenuStatus.DRAFT))
+            session.add(Menu(id=98, customer_id=1, status=MenuStatus.DRAFT, meal_period=meal))
             await session.commit()
 
         callback = SimpleNamespace(
@@ -48,5 +49,6 @@ async def test_choose_world_cuisine_survives_sqlalchemy_expire_all(tmp_path):
             assert len(saved.items) == 6
             assert any(item.title == "Тирамису" for item in saved.items)
             assert saved.status == MenuStatus.DRAFT
+            assert {item.meal_slot for item in saved.items} == {expected_slot}
     finally:
         await engine.dispose()

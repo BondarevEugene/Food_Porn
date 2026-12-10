@@ -50,6 +50,7 @@ from app.services.menu_quality import (
     validate_menu_files,
 )
 from app.services.menu_recipe_cache import split_recipe_work
+from app.services.menu_wizard import SINGLE_MEAL_PERIODS
 from app.services.payment import PaymentService
 from app.services.portmone_sandbox import send_portmone_sandbox_offer
 from app.services.prompt_builder import PromptBuilder
@@ -287,6 +288,7 @@ class MenuPipeline:
                     shopping_list,
                     str(language),
                     shopping_sections=shopping_sections,
+                    show_meal_headings=menu.meal_period not in SINGLE_MEAL_PERIODS,
                     meal_plan=[
                         (item.meal_slot or "other", item.title)
                         for item in menu.items
