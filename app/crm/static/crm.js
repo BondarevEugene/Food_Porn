@@ -234,14 +234,14 @@
         '</thead><tbody>'+reconcileRows+'</tbody></table></div>':
         '<p class="sub">'+(reconciliation?.status==='complete'?'Расхождений не обнаружено.':'Нет подтверждённых результатов сверки.')+'</p>')+
       '</section>';
-    const connectionRows = (data.connectionList||[]).map((c,i)=>
+    const registryRows = (data.connectionList||[]).map((c,i)=>
       '<tr><td>'+esc(c.bot_id)+'</td><td>'+esc(c.name)+'</td>'+
       '<td>'+esc(c.prefix)+'</td><td><button class="secondary" data-action="storage-remove-connection" data-index="'+i+'">✕ Убрать</button></td></tr>').join('');
     const connectionEditor = '<details class="panel"><summary>⚙ Управление подключениями · Neon</summary>'+
       '<p class="sub">Добавляйте подключения по именам переменных Railway. Секретные ключи здесь вводить нельзя.</p>'+
       (data.connectionError?'<p role="alert">Не удалось загрузить настройки подключений.</p>':'')+
       '<div style="overflow-x:auto"><table><thead><tr><th>Бот</th><th>Подключение</th><th>Префикс</th><th></th></tr></thead><tbody>'+
-      connectionRows+'</tbody></table></div>'+
+      registryRows+'</tbody></table></div>'+
       '<form id="storage-connection-form"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">'+
       [['bot_id','Код бота (food_porn)'],['name','Название подключения'],['prefix','Префикс (food-porn/)'],
       ['endpoint_env','ENV адреса S3'],['bucket_env','ENV бакета'],['region_env','ENV региона'],
@@ -250,9 +250,21 @@
       '</div><button type="submit">＋ Добавить подключение</button></form>'+
       '<p class="sub">Сохранение обновляет только реестр в Neon. Подключения Railway и Little Legend сохраняются.</p></details>';
     const scratch = data.scratch||{};
-    const disk = '<details class="panel storage-panel"><summary>⚙ Локальный диск и очистка</summary>'+
-      '<p>Свободно: '+bytes(data.free_bytes)+' · Проверено файлов: '+num(scratch.examined)+
-      ' · Можно освободить: '+bytes(scratch.reclaimable_bytes)+'</p>'+
+    const breakdown = data.breakdown||{};
+    const storageLabels = {uploads:'Загрузки клиентов',generated:'Готовые материалы',cache:'Кэш',
+      miniapp_jobs:'Задания Mini App',wallpapers:'Карты желаний',demo:'Демо',other:'Прочее'};
+    const storageRows = Object.entries(breakdown.allocated_bytes||{})
+      .filter(([,size])=>size>0).sort((a,b)=>b[1]-a[1])
+      .map(([area,size])=>'<tr><td>'+esc(storageLabels[area]||area)+'</td><td>'+bytes(size)+'</td></tr>').join('');
+    const disk = '<details class="panel storage-panel" '+(data.percent>=85?'open':'')+
+      '><summary>⚙ Локальный диск · '+num(data.percent)+'%</summary>'+
+      '<p>Занято: '+bytes(data.used_bytes)+' из '+bytes(data.total_bytes)+
+      ' · Свободно: '+bytes(data.free_bytes)+'</p>'+
+      (storageRows?'<table><thead><tr><th>Раздел</th><th>Место</th></tr></thead><tbody>'+storageRows+'</tbody></table>':'')+
+      '<p class="sub">Размеры разделов приблизительны; общий объём включает всю файловую систему.'+
+      (breakdown.complete===false?' Проверка неполная: показана только измеренная часть.':'')+'</p>'+
+      '<p>Можно освободить: '+bytes(scratch.reclaimable_bytes)+' · Только временные файлы старше 24 часов.</p>'+
+      (data.percent>=95&&!scratch.eligible?'<p role="alert">Критически мало места. Безопасная очистка ничего не освободит: проверьте лимит тома Railway. Не удаляйте материалы заказов.</p>':'')+
       '<button class="secondary" data-action="storage-cleanup" '+(!scratch.eligible?'disabled':'')+
       '>🧹 Очистить временные файлы</button></details>';
     return heading('Контроль подключений, объёма и файлов по ботам.')+
