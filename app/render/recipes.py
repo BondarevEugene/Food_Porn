@@ -130,6 +130,7 @@ def render_recipe_sheet(
     shopping_sections: dict[str, list[dict]] | None = None,
     meal_plan: list[tuple[str, str]] | None = None,
     dish_images: dict[str, str] | None = None,
+    show_meal_headings: bool = True,
 ) -> Path:
     font = _register_font()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -184,7 +185,7 @@ def render_recipe_sheet(
     previous_slot = None
     for slot, dish, info in recipes:
         # "other" is an internal grouping, not a printable heading.
-        if slot in ("breakfast", "lunch", "dinner") and slot != previous_slot:
+        if show_meal_headings and slot in ("breakfast", "lunch", "dinner") and slot != previous_slot:
             story.append(Paragraph(escape(labels[slot]), section))
         previous_slot = slot
         name = display_dish_title(dish)

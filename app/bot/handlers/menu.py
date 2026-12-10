@@ -48,6 +48,7 @@ from app.database.repositories import MenuRepository
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
 from app.services.menu_wizard import (
+    SINGLE_MEAL_PERIODS,
     meal_label,
     parse_menu_plan,
 )
@@ -143,6 +144,7 @@ async def create_meal_menu(
         if customer is None:
             await callback.answer("Сначала выполните /start", show_alert=True)
             return
+        language = _menu_language(customer)
         repo = MenuRepository(session)
         created = await repo.create(
             customer, meal_period=meal,
@@ -152,25 +154,38 @@ async def create_meal_menu(
     await state.update_data(menu_id=created.id)
     await callback.answer()
     await callback.message.answer(
-        "🎭 <b>Выберите настроение меню</b>\\n\\n"
-        "Одежду, интерьер, позы и оформление система подберёт сама.",
-        reply_markup=_menu_mood_keyboard(created.id),
+        _menu_mood_prompt(language),
+        reply_markup=_menu_mood_keyboard(created.id, language),
         parse_mode="HTML",
     )
 
 
-def _menu_mood_keyboard(menu_id: int) -> InlineKeyboardMarkup:
+def _menu_language(customer: Customer) -> str:
+    language = customer.language
+    return getattr(language, "value", language) or "ru"
+
+
+def _menu_mood_prompt(language: str) -> str:
+    return text_for(
+        language,
+        "🎭 <b>Оберіть тематику меню</b>\n\nОформлення підберемо за тематикою.",
+        "🎭 <b>Выберите тематику меню</b>\n\nОформление подберём по тематике.",
+        "🎭 <b>Choose a menu theme</b>\n\nWe'll match the design to your theme.",
+    )
+
+
+def _menu_mood_keyboard(menu_id: int, language: str = "ru") -> InlineKeyboardMarkup:
     choices = (
-        ("🏡 Семейное", "family"),
-        ("💕 Романтическое", "romantic"),
-        ("🔥 Горячее — эстетично", "sensual"),
-        ("🥂 Праздничное", "festive"),
-        ("🎈 Игривое", "playful"),
+        ("family", "🏡 Сімейна", "🏡 Семейное", "🏡 Family"),
+        ("romantic", "💕 Романтична", "💕 Романтическое", "💕 Romantic"),
+        ("sensual", "🔥 Чуттєва", "🔥 Чувственное", "🔥 Sensual"),
+        ("festive", "🥂 Святкова", "🥂 Праздничное", "🥂 Festive"),
+        ("playful", "🎈 Грайлива", "🎈 Игривое", "🎈 Playful"),
     )
     builder = InlineKeyboardBuilder()
-    for title, mood in choices:
+    for mood, uk, ru, en in choices:
         builder.button(
-            text=title,
+            text=text_for(language, uk, ru, en),
             callback_data=MenuAction(action="set_mood", menu_id=menu_id, category=mood),
         )
     builder.adjust(1)
@@ -323,8 +338,8 @@ async def change_menu_mood(
         return
     await callback.answer()
     await callback.message.answer(
-        "🎭 <b>Выберите тематику</b>",
-        reply_markup=_menu_mood_keyboard(menu.id), parse_mode="HTML",
+        _menu_mood_prompt(_menu_language(menu.customer)),
+        reply_markup=_menu_mood_keyboard(menu.id, _menu_language(menu.customer)), parse_mode="HTML",
     )
 
 
@@ -707,9 +722,13 @@ async def apply_cuisine(
         # replace_menu_plan expires ORM instances; menu.id must not be accessed
         # afterwards because async SQLAlchemy cannot lazy-refresh it here.
         stable_menu_id = callback_data.menu_id
+        meal = menu.meal_period
         await repo.replace_menu_plan(
             menu_id=stable_menu_id,
-            entries=[(entry.meal_slot, entry.title, entry.category) for entry in entries],
+            entries=[
+                (meal if meal in SINGLE_MEAL_PERIODS else entry.meal_slot, entry.title, entry.category)
+                for entry in entries
+            ],
         )
         menu = await repo.get(stable_menu_id, full=True)
     await callback.message.edit_text(
@@ -751,6 +770,11 @@ async def prompt_menu_plan(
             "✍️ <b>Enter dishes for this category</b>\nOne dish per line. Other categories are preserved.",
         ) if callback_data.action == "edit_category" else text_for(
             language,
+            "✍️ <b>Напишіть страви одним списком</b>\nКожна страва з нового рядка.",
+            "✍️ <b>Напишите блюда одним списком</b>\nКаждое блюдо с новой строки.",
+            "✍️ <b>Send one list of dishes</b>\nOne dish per line.",
+        ) if menu.meal_period in SINGLE_MEAL_PERIODS else text_for(
+            language,
             "🖋 <b>Введіть усе меню одним повідомленням</b>\n\n"
             "Заголовки <b>Сніданок, Обід, Вечеря</b> не вважаються стравами. "
             "Кожен інший рядок — окрема страва. Маркери, тире та нумерація дозволені.\n\n"
@@ -786,24 +810,24 @@ async def receive_dish_list(
     menu_id = data.get("menu_id")
     language = data.get("ui_lang", "ru")
     selected_category = data.get("selected_category")
-    try:
-        entries = parse_menu_plan(message.text, language=language)
-    except (ValueError, TypeError) as exc:
-        await message.answer(
-            text_for(
-                language,
-                f"⚠️ Не вдалося розпізнати меню: {exc}.\nДодайте від 1 до 18 страв — кожну з нового рядка.",
-                f"⚠️ Не удалось распознать меню: {exc}.\nДобавьте от 1 до 18 блюд — каждое с новой строки.",
-                f"⚠️ Could not parse the menu: {exc}.\nAdd 1 to 18 dishes, one per line.",
-            )
-        )
-        return
     async with session_factory() as session:
         repo = MenuRepository(session)
         menu = await repo.get(menu_id, full=True)
         if not _owned_by(menu, message.from_user.id):
             await state.clear()
             await message.answer("Сет не найден. Вернитесь в /start.")
+            return
+        try:
+            entries = parse_menu_plan(message.text, language=language, meal_period=menu.meal_period)
+        except (ValueError, TypeError) as exc:
+            await message.answer(
+                text_for(
+                    language,
+                    f"⚠️ Не вдалося розпізнати меню: {exc}.\nДодайте від 1 до 18 страв — кожну з нового рядка.",
+                    f"⚠️ Не удалось распознать меню: {exc}.\nДобавьте от 1 до 18 блюд — каждое с новой строки.",
+                    f"⚠️ Could not parse the menu: {exc}.\nAdd 1 to 18 dishes, one per line.",
+                )
+            )
             return
         if selected_category:
             try:

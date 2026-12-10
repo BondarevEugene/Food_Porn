@@ -26,8 +26,12 @@ async def test_menu_starts_with_meal_choice_without_creating_order():
     assert "menu_new:dinner" in callbacks
 
 
-def test_mood_keyboard_offers_five_real_options():
-    markup = _menu_mood_keyboard(42)
+@pytest.mark.parametrize("language,family", [
+    ("uk", "🏡 Сімейна"), ("ru", "🏡 Семейное"), ("en", "🏡 Family"),
+])
+def test_mood_keyboard_offers_five_real_options(language, family):
+    markup = _menu_mood_keyboard(42, language)
+    assert markup.inline_keyboard[0][0].text == family
     callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
     assert len(callbacks) == 5
     assert all("set_mood" in value for value in callbacks)
