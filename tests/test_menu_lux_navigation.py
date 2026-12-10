@@ -15,21 +15,9 @@ def _menu(*, dishes=0, cover=False, spread=False):
     )
 
 
-def _actions(menu):
-    result = []
-    for row in build_dashboard_kb(menu).inline_keyboard:
-        for button in row:
-            value = button.callback_data or ""
-            if value.startswith("menu:"):
-                result.append(value)
-            else:
-                result.append(value)
-    return result
-
-
 def test_menu_lux_has_one_primary_action_per_step():
     for menu, action in [
-        (_menu(), "menu_dish_methods"),
+        (_menu(), "bulk_items"),
         (_menu(dishes=2), "req_cover"),
         (_menu(dishes=2, cover=True), "req_spread"),
         (_menu(dishes=2, cover=True, spread=True), "generate"),
@@ -37,7 +25,7 @@ def test_menu_lux_has_one_primary_action_per_step():
         buttons = build_dashboard_kb(menu).inline_keyboard
         assert len(buttons) <= 4
         assert len(buttons[0]) == 1
-        assert action in buttons[0][0].callback_data
+        assert MenuAction.unpack(buttons[0][0].callback_data).action == action
         assert "menu_more" in buttons[1][0].callback_data
 
 
