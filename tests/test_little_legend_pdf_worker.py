@@ -1,4 +1,5 @@
 """Exercise the PDF service boundary and Telegram handoff without live credentials."""
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -8,6 +9,14 @@ from fastapi.testclient import TestClient
 from app.bot.handlers import little_legend_illustrations as ui
 from app.little_legend import pilot_pdf_client as transport
 from app.little_legend import pilot_pdf_worker as worker
+
+
+async def _dispatch_test_send(*, owner_id, story_id, send):
+    from app.little_legend.production_effect_ledger import EffectStatus
+
+    assert await send() == 123
+    return EffectStatus.CONFIRMED
+
 
 TOKEN = "t" * 48
 PDF = b"%PDF-1.4\nsynthetic test bytes"
@@ -82,7 +91,9 @@ async def test_bot_uses_only_the_worker_and_handles_failure(pilot, monkeypatch):
     callback.from_user.id = 9
     callback.message.chat.type = "private"
     callback.message.answer = AsyncMock()
-    callback.message.answer_document = AsyncMock()
+    monkeypatch.setattr(ui, "get_pilot_delivery", AsyncMock(return_value=None))
+    monkeypatch.setattr(ui, "dispatch_pilot_pdf", _dispatch_test_send)
+    callback.message.answer_document = AsyncMock(return_value=SimpleNamespace(message_id=123))
     callback.answer = AsyncMock()
     await ui.send_pilot_pdf(callback)
     await ui.send_pilot_pdf(callback)

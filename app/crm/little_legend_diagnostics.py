@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.crm.models import Audit
 from app.little_legend.illustration_queue_store import IllustrationJob, illustration_jobs
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, cover_source
+from app.little_legend.pilot_pdf_delivery import pilot_delivery_identity
 from app.little_legend.pilot_pdf_events import ACTOR, audit_action
+from app.little_legend.production_effect_ledger import EffectStatus, production_effects
 from app.little_legend.release_manifest_store import release_manifests
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus, WriterJob
@@ -118,7 +120,7 @@ def describe_book(
     )
     if not approved_book and illustrator.status == "waiting":
         illustrator = Stage("Illustrator", "waiting", "Сначала утвердите рукопись.")
-    if outcome in {"sent", "delivery_unconfirmed"} or release in {"ready", "sending", "sent", "uncertain"}:
+    if outcome in {"sent", "delivery_unconfirmed", "delivery_reserved"} or release in {"ready", "sending", "sent", "uncertain"}:
         pdf = Stage("PDF", "done", "Сборка подтверждена.")
     elif outcome == "pdf_error":
         pdf = Stage("PDF", "error", "Последняя сборка не удалась. Проверьте PDF-сервис и бакет.")
@@ -171,10 +173,27 @@ async def load_book_diagnostics(
     )).one_or_none() if pilot else None
     event_details = event[0] if event and _utc(event[1]) >= _utc(story_updated) else {}
     release_status = release[0] if release and _utc(release[1]) >= _utc(story_updated) else None
+    outcome = event_details.get("outcome")
+    if pilot:
+        key = pilot_delivery_identity(owner_id=owner_id, story_id=story_id)["effect_key"]
+        effect = (await session.execute(
+            select(production_effects.c.status, production_effects.c.updated_at).where(
+                production_effects.c.effect_key == key,
+                production_effects.c.owner_id == owner_id,
+                production_effects.c.story_id == story_id,
+            )
+        )).one_or_none()
+        if effect:
+            if effect.status == EffectStatus.CONFIRMED and _utc(effect.updated_at) >= _utc(story_updated):
+                outcome = "sent"
+            elif effect.status == EffectStatus.RESERVED:
+                outcome = "delivery_reserved"
+            else:
+                outcome = "delivery_unconfirmed"
     now = datetime.now(UTC)
     stages = describe_book(
         draft, writers, art, pilot=pilot, release=release_status,
-        outcome=event_details.get("outcome"), now=now,
+        outcome=outcome, now=now,
     )
     return {
         "story_id": story_id, "checked_at": now, "stages": stages,

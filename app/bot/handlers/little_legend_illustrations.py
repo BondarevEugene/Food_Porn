@@ -44,7 +44,9 @@ from app.little_legend.pilot_pdf import (
     pilot_pdf_labels,
 )
 from app.little_legend.pilot_pdf_client import request_pilot_pdf
+from app.little_legend.pilot_pdf_delivery import dispatch_pilot_pdf, get_pilot_delivery
 from app.little_legend.pilot_pdf_events import record_pdf_outcome
+from app.little_legend.production_effect_ledger import EffectStatus
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -403,6 +405,13 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
 
 
 
+async def _reply_delivery_status(message, status: EffectStatus) -> None:
+    if status == EffectStatus.CONFIRMED:
+        await message.answer("PDF этой версии уже отправлен в этот чат.")
+    else:
+        await message.answer("Подтверждения доставки пока нет. Проверьте чат: повторной отправки не будет.")
+
+
 @router.callback_query(F.data.startswith("ll_pilot_pdf:"))
 async def send_pilot_pdf(callback: CallbackQuery) -> None:
     story_id = _parse_id(callback)
@@ -424,7 +433,15 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
         return
     _pdf_in_progress.add(identity)
     try:
-        await callback.answer("Собираю PDF из готовых материалов")
+        await callback.answer("Проверяю PDF")
+        try:
+            previous = await get_pilot_delivery(story_id=story_id, owner_id=owner)
+        except Exception:
+            await callback.message.answer("Журнал доставки недоступен. PDF не отправлен.")
+            return
+        if previous and previous.status != EffectStatus.RESERVED:
+            await _reply_delivery_status(callback.message, previous.status)
+            return
         try:
             if os.getenv("LL_PILOT_PDF_WORKER_URL"):
                 data = await request_pilot_pdf(story_id=story_id, owner_id=owner)
@@ -442,15 +459,20 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
             await record_pdf_outcome(story_id, "pdf_error")
             await callback.message.answer("Не удалось собрать PDF. Материалы книги сохранены.")
             return
-        try:
-            await callback.message.answer_document(
+        async def send() -> int:
+            delivered = await callback.message.answer_document(
                 BufferedInputFile(data, filename=f"Little-Legend-{story_id}-v2.pdf"),
                 caption="Готовая книга: обложка и четыре иллюстрированные главы.",
             )
+            return delivered.message_id
+
+        try:
+            delivery = await dispatch_pilot_pdf(story_id=story_id, owner_id=owner, send=send)
         except Exception:
-            await record_pdf_outcome(story_id, "delivery_unconfirmed")
+            await callback.message.answer("Не удалось проверить журнал доставки. Сверьте чат перед повтором.")
             return
-        await record_pdf_outcome(story_id, "sent")
+        if delivery != EffectStatus.CONFIRMED:
+            await _reply_delivery_status(callback.message, delivery)
     finally:
         _pdf_in_progress.discard(identity)
 

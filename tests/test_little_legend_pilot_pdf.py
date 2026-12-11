@@ -1,4 +1,5 @@
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -12,6 +13,13 @@ from app.little_legend.router import StoryDraft
 from app.little_legend.story_graph import build_graph
 from app.little_legend.story_writer import ChapterDraft, StoryManuscript
 from app.little_legend.writer_queue import JobStatus
+
+
+async def _dispatch_test_send(*, owner_id, story_id, send):
+    from app.little_legend.production_effect_ledger import EffectStatus
+
+    assert await send() == 123
+    return EffectStatus.CONFIRMED
 
 
 class SyntheticArt:
@@ -105,7 +113,9 @@ async def test_pdf_delivered_as_telegram_document_in_owner_chat(monkeypatch):
     callback.data = "ll_pilot_pdf:2"
     callback.from_user.id = 9
     callback.message.chat.type = "private"
-    callback.message.answer_document = AsyncMock()
+    monkeypatch.setattr(ui, "get_pilot_delivery", AsyncMock(return_value=None))
+    monkeypatch.setattr(ui, "dispatch_pilot_pdf", _dispatch_test_send)
+    callback.message.answer_document = AsyncMock(return_value=SimpleNamespace(message_id=123))
     callback.answer = AsyncMock()
     await ui.send_pilot_pdf(callback)
     own_story.assert_awaited_once_with(2, 9)
