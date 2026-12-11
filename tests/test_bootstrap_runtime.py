@@ -66,7 +66,7 @@ def test_permission_failure_has_correct_diagnostic(monkeypatch):
 @pytest.mark.parametrize("url", ["", "https://example.org/miniapp"])
 async def test_telegram_commands_and_button(url):
     bot = SimpleNamespace(set_my_commands=AsyncMock(), set_chat_menu_button=AsyncMock())
-    await bootstrap.configure_telegram(bot, SimpleNamespace(miniapp_url=url))
+    await bootstrap.configure_telegram(bot, SimpleNamespace(miniapp_url=url, app_env="production"))
     commands = bot.set_my_commands.call_args.args[0]
     assert [cmd.command for cmd in commands] == ["start", "history", "admin"]
     button = bot.set_chat_menu_button.call_args.kwargs["menu_button"]
@@ -297,3 +297,9 @@ async def test_main_cancellation_stops_real_dispatcher(monkeypatch):
     assert closed.is_set()
     assert server.should_exit
     await bot.session.close()
+
+
+async def test_bookcheck_is_advertised_in_pilot_only():
+    bot = SimpleNamespace(set_my_commands=AsyncMock(), set_chat_menu_button=AsyncMock())
+    await bootstrap.configure_telegram(bot, SimpleNamespace(miniapp_url="", app_env="pilot"))
+    assert "bookcheck" in {item.command for item in bot.set_my_commands.await_args.args[0]}

@@ -139,10 +139,14 @@ def describe_book(
 
 
 async def load_book_diagnostics(
-    session: AsyncSession, story_id: int, *, pilot: bool,
+    session: AsyncSession, story_id: int, *, pilot: bool, owner_id: int | None = None,
 ) -> dict | None:
-    row = (await session.execute(select(stories.c.owner_id, stories.c.data, stories.c.updated_at)
-                                .where(stories.c.id == story_id))).one_or_none()
+    query = select(stories.c.owner_id, stories.c.data, stories.c.updated_at).where(
+        stories.c.id == story_id,
+    )
+    if owner_id is not None:
+        query = query.where(stories.c.owner_id == owner_id)
+    row = (await session.execute(query)).one_or_none()
     if row is None:
         return None
     owner_id, raw, story_updated = row

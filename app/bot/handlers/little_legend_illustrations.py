@@ -7,19 +7,23 @@ import os
 from datetime import UTC, datetime
 
 from aiogram import F, Router
+from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    Message,
 )
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.bot.handlers.little_legend_context_help import (
     help_button,
     selected_language,
     stage_message,
 )
+from app.crm.little_legend_diagnostics import load_book_diagnostics
 from app.database.session import async_session_maker
 from app.little_legend.art_storage_config import configured_generated_art_store
 from app.little_legend.consent import consent_status
@@ -449,3 +453,42 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
         await record_pdf_outcome(story_id, "sent")
     finally:
         _pdf_in_progress.discard(identity)
+
+
+_BOOK_STATUS_ICONS = {"done": "✅", "error": "❌", "check": "⚠️", "active": "▶️", "waiting": "⏳"}
+
+
+@router.message(Command("bookcheck"), F.chat.type == "private")
+async def check_book_status(message: Message, command: CommandObject) -> None:
+    """Pilot owner lookup, without opening a public CRM or starting any jobs."""
+    if os.getenv("APP_ENV") != "pilot" or message.chat.type != "private" or message.from_user is None:
+        return
+    number = (command.args or "").strip()
+    if not 1 <= len(number) <= 10 or not number.isascii() or not number.isdecimal():
+        await message.answer("Напишите /bookcheck и номер вашей книги. Например: /bookcheck 2")
+        return
+    story_id = int(number)
+    if not 0 < story_id <= 2_147_483_647:
+        await message.answer("Книга не найдена.")
+        return
+    try:
+        async with async_session_maker() as session:
+            data = await load_book_diagnostics(
+                session, story_id, owner_id=message.from_user.id,
+                pilot=os.getenv("LL_PILOT_COVER_STORY_ID") == str(story_id),
+            )
+    except (ValueError, SQLAlchemyError):
+        await message.answer("Сейчас не удалось прочитать статусы. Задания не запускались.")
+        return
+    if data is None:
+        await message.answer("Книга не найдена.")
+        return
+    header = (
+        f"Первый незавершённый этап: {data['first_blocker']}"
+        if data["first_blocker"] else "Все этапы подтверждены."
+    )
+    lines = [
+        f"{_BOOK_STATUS_ICONS.get(stage.status, '•')} {stage.name}: {stage.detail}"
+        for stage in data["stages"]
+    ]
+    await message.answer("\n".join([f"Книга №{story_id}", header, "", *lines]), parse_mode=None)
