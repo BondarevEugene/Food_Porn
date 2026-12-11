@@ -291,3 +291,134 @@ async def test_cover_uses_cover_identity_and_passes_real_worker_guard(monkeypatc
     )
     store.put.assert_called_once()
     complete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_five_chapter_preflight_checks_scope_without_constructing_provider(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "pilot")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    monkeypatch.setenv("LL_ILLUSTRATION_ENABLED", "true")
+    runner = pilot_illustration_runner
+    monkeypatch.setattr(runner, "configured_image_ai_disclosure", lambda: ImageAIDisclosure(
+        provider="OpenAI", legal_entity="Test", processing_countries="Test",
+        retention_policy="Test", privacy_url="https://example.invalid", enabled=True,
+    ))
+    client = MagicMock()
+    monkeypatch.setattr("openai.AsyncOpenAI", client)
+    store = MagicMock()
+    monkeypatch.setattr(art_storage_config, "configured_generated_art_store", lambda: store)
+    jobs = tuple(f"test-chapter-{n}" for n in range(1, 6))
+    snapshot = AsyncMock(return_value=jobs)
+    monkeypatch.setattr(illustration_queue_store, "snapshot_pilot_illustrations", snapshot)
+    check_budget = AsyncMock()
+    monkeypatch.setattr(runner, "_check_budget", check_budget)
+    assert await runner.run_pilot(
+        story_id=6, count=5, execute=False, preflight=True, max_estimated_micro_usd=600_000,
+    ) == ("preflight_ok", 5)
+    snapshot.assert_awaited_once_with(story_id=6, expected_count=5)
+    check_budget.assert_awaited_once_with(6, jobs, 600_000)
+    store.verify_bucket_access.assert_called_once()
+    client.assert_not_called()
+    with pytest.raises(PermissionError):
+        await runner.run_pilot(
+            story_id=6, count=5, execute=True, with_cover=True, max_estimated_micro_usd=600_000,
+        )
+
+
+@pytest.mark.asyncio
+async def test_illustration_refresh_shows_status_and_does_not_send_a_new_message(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "pilot")
+    monkeypatch.setenv("LL_PILOT_COVER_STORY_ID", "2")
+    graph = build_graph(["Сказка", "Развязка"])
+    draft = StoryDraft(
+        hero="Мира", graph=graph,
+        manuscript=StoryManuscript(hero_name="Мира", parent_approved=True, chapters=[
+            ChapterDraft(scene_id=node.id, text="Утверждённый текст.", approved=True)
+            for node in graph.nodes
+        ]),
+    )
+    monkeypatch.setattr(ui, "_load_owned", AsyncMock(return_value=draft))
+    jobs = [illustration_queue_store.IllustrationJob(
+        job_id=f"lli_test_{node.order}", story_id=6, owner_id=99, scene_id=node.id,
+        expected_revision=1, estimated_cost_usd=0.12,
+    ) for node in graph.nodes]
+    monkeypatch.setattr(ui, "list_owner_illustration_jobs", AsyncMock(return_value=jobs))
+    callback = MagicMock()
+    callback.data, callback.from_user.id = "ll_art_status:6", 99
+    callback.message.chat.type, callback.message.chat.id = "private", 99
+    callback.message.edit_text, callback.message.answer, callback.answer = AsyncMock(), AsyncMock(), AsyncMock()
+    await ui.show_art_readiness(callback)
+    text = callback.message.edit_text.await_args.args[0]
+    assert "0 из 2" in text and "ждут запуска" in text
+    markup = callback.message.edit_text.await_args.kwargs["reply_markup"]
+    assert [row[0].callback_data for row in markup.inline_keyboard] == ["ll_art_status:6"]
+    callback.message.answer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_budget_preflight_reads_committed_draft_without_claiming_jobs(monkeypatch):
+    from sqlalchemy import MetaData, select, update
+
+    from app.database import session as database
+    from app.little_legend.book_budget_store import book_budgets
+    from app.little_legend.image_ai_consent import accept_image_ai_consent
+    from app.little_legend.router import stories
+    from app.little_legend.story_budget_provision import provision_story_budget
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    factory = async_sessionmaker(engine)
+    monkeypatch.setattr(database, "async_session_maker", factory)
+    disclosure = ImageAIDisclosure(
+        provider="OpenAI", legal_entity="Test", processing_countries="Test",
+        retention_policy="Test", privacy_url="https://example.invalid", enabled=True,
+    )
+    monkeypatch.setattr(pilot_illustration_runner, "configured_image_ai_disclosure", lambda: disclosure)
+    graph = build_graph([f"Сцена {k}" for k in range(1, 6)])
+    draft = StoryDraft(
+        title="Мира", hero="Мира", graph=graph,
+        image_ai_consent=accept_image_ai_consent(
+            provider=disclosure.provider, notice=disclosure.notice(), terms_accepted=True, disclosure=disclosure,
+        ),
+        manuscript=StoryManuscript(hero_name="Мира", parent_approved=True, chapters=[
+            ChapterDraft(scene_id=node.id, text="Утверждённая глава.", approved=True)
+            for node in graph.nodes
+        ]),
+    )
+    metadata = MetaData()
+    for table in (stories, illustration_queue_store.illustration_jobs, book_budgets):
+        table.to_metadata(metadata)
+    queue = illustration_queue_store.illustration_jobs
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(metadata.create_all)
+        now = datetime.now(UTC)
+        async with factory() as session:
+            await session.execute(insert(stories).values(
+                id=6, owner_id=42, title=draft.title, hero=draft.hero, data=draft.model_dump_json(),
+                updated_at=now,
+            ))
+            await provision_story_budget(session, story_id=6, owner_id=42, limit_micro_usd=700_000)
+            jobs = [illustration_queue_store.IllustrationJob(
+                job_id=f"test-scene-{node.order}", owner_id=42, story_id=6,
+                scene_id=node.id, expected_revision=1, estimated_cost_usd=0.12,
+            ) for node in graph.nodes]
+            for job in jobs:
+                await session.execute(insert(queue).values(
+                    job_id=job.job_id, story_id=6, owner_id=42, scene_id=job.scene_id,
+                    status="queued", payload=job.model_dump_json(), created_at=now, updated_at=now,
+                ))
+            await session.commit()
+        ids = tuple(job.job_id for job in jobs)
+        await pilot_illustration_runner._check_budget(6, ids, 600_000)
+        with pytest.raises(PermissionError, match="approved reservation"):
+            await pilot_illustration_runner._check_budget(6, ids, 599_999)
+        with pytest.raises(PermissionError, match="fresh, complete and current"):
+            await pilot_illustration_runner._check_budget(6, ids[:-1], 600_000)
+        async with factory() as session:
+            assert (await session.scalars(select(queue.c.status))).all() == ["queued"] * 5
+            await session.execute(update(book_budgets).values(held_micro_usd=200_000))
+            await session.commit()
+        with pytest.raises(PermissionError, match="remaining budget"):
+            await pilot_illustration_runner._check_budget(6, ids, 600_000)
+    finally:
+        await engine.dispose()

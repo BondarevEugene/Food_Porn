@@ -7,6 +7,7 @@ import os
 from datetime import UTC, datetime
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BufferedInputFile,
@@ -116,6 +117,7 @@ def _navigation(story_id: int) -> InlineKeyboardMarkup:
 
 
 @router.callback_query(F.data.startswith("ll_art_ready:"))
+@router.callback_query(F.data.startswith("ll_art_status:"))
 async def show_art_readiness(callback: CallbackQuery) -> None:
     story_id = _parse_id(callback)
     if story_id is None or callback.message is None:
@@ -123,6 +125,10 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
         return
     if callback.message.chat.type != "private":
         await callback.answer("Только в личном чате", show_alert=True)
+        return
+    refresh = (callback.data or "").startswith("ll_art_status:")
+    if refresh and (not linear_pilot(story_id) or callback.message.chat.id != callback.from_user.id):
+        await callback.answer("Откройте свою книгу в личном чате.", show_alert=True)
         return
     draft = await _load_owned(story_id, callback.from_user.id)
     if draft is None:
@@ -150,7 +156,7 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
             report = assess_production(
                 graph=draft.graph, manuscript=draft.manuscript, jobs=jobs, editorial_approved=reviewed,
             )
-            text = f"🎨 Актуальных иллюстраций: {report.completed_scenes} из {report.total_scenes}."
+            text = f"🎨 Иллюстрации готовы: {report.completed_scenes} из {report.total_scenes}."
             art_ready = not any(issue.stage == ProductionStage.ILLUSTRATIONS for issue in report.issues)
             if report.ready_for_export:
                 rows.append([InlineKeyboardButton(text="📘 Собрать PDF", callback_data=f"ll_prepare:{story_id}")])
@@ -159,11 +165,20 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                     text="▶ Финальная проверка", callback_data=f"ll_editorial:{story_id}",
                 )])
             elif any(job.status == JobStatus.RUNNING for job in jobs):
-                text += "\nИллюстрации создаются. Книга сохранена."
+                text += "\nРисуем иллюстрации. Повторно запускать не нужно."
+                rows.append([InlineKeyboardButton(
+                    text="Проверить статус", callback_data=f"ll_art_status:{story_id}",
+                )])
             elif any(job.status in (JobStatus.QUEUED, JobStatus.RETRY_WAIT) for job in jobs):
-                text += "\nЗадания сохранены. Картинки ещё не готовы."
+                text += "\nИллюстрации ждут запуска. Повторно запускать не нужно."
+                rows.append([InlineKeyboardButton(
+                    text="Проверить статус", callback_data=f"ll_art_status:{story_id}",
+                )])
             else:
-                text += "\nНе все изображения готовы. Нужна проверка на стороне пилота."
+                text += "\nРисование остановилось. Книга сохранена; не запускайте заново."
+                rows.append([InlineKeyboardButton(
+                    text="Проверить статус", callback_data=f"ll_art_status:{story_id}",
+                )])
             if report.completed_scenes:
                 rows.append([InlineKeyboardButton(
                     text="Посмотреть иллюстрации", callback_data=f"ll_art_view:{story_id}",
@@ -214,12 +229,23 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
         rows.append([help_button(lang, "art", story_id)])
         text += "\n\n" + stage_message(lang, "art")
     if linear_pilot(story_id):
-        rows.append([InlineKeyboardButton(text="📚 Мои книги", callback_data="ll_books")])
+        if not rows:
+            rows.append([InlineKeyboardButton(text="⬅️ К книге", callback_data=f"ll_book:{story_id}")])
     else:
         rows.extend(_navigation(story_id).inline_keyboard)
-    await callback.message.answer(
-        text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-    )
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
+    if refresh:
+        try:
+            await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+        except TelegramBadRequest as error:
+            if "message is not modified" in error.message.casefold():
+                await callback.answer("Пока без изменений")
+                return
+            if "message can't be edited" not in error.message.casefold():
+                raise
+            await callback.message.answer(text, parse_mode="HTML", reply_markup=markup)
+    else:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=markup)
     await callback.answer()
 
 
@@ -451,7 +477,7 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
         await callback.message.answer(
             f"🎨 Ждём иллюстрации: {len(job_ids)}. Повторно запускать не нужно.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Проверить иллюстрации", callback_data=f"ll_art_ready:{story_id}"),
+                InlineKeyboardButton(text="Проверить статус", callback_data=f"ll_art_status:{story_id}"),
             ]]),
         )
         await callback.answer()
