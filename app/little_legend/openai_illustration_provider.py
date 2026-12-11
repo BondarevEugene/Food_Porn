@@ -25,6 +25,7 @@ class IllustrationSettings(BaseModel):
     model: str = Field(default="gpt-image-1-mini", min_length=1, max_length=100)
     size: str = "1024x1024"
     quality: str = "low"
+    max_prompt_bytes: int | None = Field(default=None, ge=1000, le=20000)
 
     def model_post_init(self, __context: Any) -> None:
         if self.size not in {"1024x1024", "1024x1536", "1536x1024"}:
@@ -65,6 +66,9 @@ class OpenAIIllustrationProvider:
             f"Character continuity notes (fictional only): {continuity}. "
             "Keep main subjects away from the page trim and gutter."
         )
+        limit = self._settings.max_prompt_bytes
+        if limit is not None and len(prompt.encode("utf-8")) > limit:
+            raise ValueError("Illustration prompt exceeds the pilot budget bound")
         response = await self._client.images.generate(
             model=self._settings.model,
             prompt=prompt,
