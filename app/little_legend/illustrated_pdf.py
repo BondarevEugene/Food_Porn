@@ -135,6 +135,7 @@ def render_illustrated_proof(
     approved_scene_ids: set[str],
     edition: str = "editorial_proof",
     palette: str = "lavender",
+    typeset_cover_art: bytes | None = None,
 ) -> bytes:
     """Render all chapters and approved images; fail closed on mismatches."""
     if edition not in {"editorial_proof", "digital"}:
@@ -162,6 +163,13 @@ def render_illustrated_proof(
     # Validate all image bytes before producing any PDF pages.
     images = {scene_id: _validated_image(raw) for scene_id, raw in illustrations.items()}
     cover_bytes = illustrations[nodes[0].id]
+    cover_size = None
+    if typeset_cover_art is not None:
+        _validated_image(typeset_cover_art)
+        with PILImage.open(BytesIO(typeset_cover_art)) as cover:
+            cover_size = cover.size
+        if cover_size[0] >= cover_size[1]:
+            raise ValueError("The dedicated cover must be portrait")
     font = _font()
     output = BytesIO()
     width, height = A5
@@ -174,6 +182,18 @@ def render_illustrated_proof(
 
     def page(canvas, document):
         canvas.saveState()
+        if document.page == 1 and typeset_cover_art is not None and cover_size is not None:
+            cw, ch = cover_size
+            scale = min(width / cw, height / ch)
+            w, h = cw * scale, ch * scale
+            canvas.setFillColor(colors.HexColor("#171526"))
+            canvas.rect(0, 0, width, height, fill=1, stroke=0)
+            canvas.drawImage(
+                ImageReader(BytesIO(typeset_cover_art)), (width - w) / 2, (height - h) / 2,
+                width=w, height=h, preserveAspectRatio=True,
+            )
+            canvas.restoreState()
+            return
         if document.page == 1:
             canvas.setFillColor(colors.HexColor(paper))
             canvas.rect(0, 0, width, height, fill=1, stroke=0)
@@ -256,7 +276,7 @@ def render_illustrated_proof(
         "Note", parent=body, fontSize=8, leading=13,
         textColor=colors.HexColor("#657089"),
     )
-    flow = [
+    flow = [Spacer(1, 1)] if typeset_cover_art is not None else [
         Spacer(1, 12),
         Paragraph(escape(title), title_style),
         Paragraph(escape(manuscript.hero_name), title_style),
@@ -264,11 +284,13 @@ def render_illustrated_proof(
         Paragraph("A PERSONALIZED ILLUSTRATED STORY", note),
         *([Paragraph("РЕДАКЦИОННЫЙ МАКЕТ · НЕ ДЛЯ ТИПОГРАФИИ", note)]
           if edition == "editorial_proof" else []),
+    ]
+    flow.extend([
         PageBreak(),
         Paragraph("Посвящение", title_style),
         Paragraph(escape(dedication or "Эта история — для тебя."), body),
         PageBreak(),
-    ]
+    ])
     for node in nodes:
         if edition == "digital":
             flow.append(Spacer(1, 14))

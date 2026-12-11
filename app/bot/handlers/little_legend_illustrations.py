@@ -34,6 +34,7 @@ from app.little_legend.image_ai_consent import (
     consent_allows_image_ai,
 )
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
+from app.little_legend.pilot_pdf import approved_pilot_pdf_assets, assemble_pilot_pdf
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -64,6 +65,13 @@ def _pilot_cover_enabled(story_id: int) -> bool:
         os.getenv("APP_ENV") == "pilot"
         and os.getenv("LL_PILOT_COVER_STORY_ID") == str(story_id)
     )
+
+
+def _pilot_pdf_enabled(story_id: int) -> bool:
+    return _pilot_cover_enabled(story_id) and os.getenv("LL_PILOT_PDF_ENABLED") == "true"
+
+
+_pdf_in_progress: set[tuple[int, int]] = set()
 
 
 def _parse_id(callback: CallbackQuery) -> int | None:
@@ -124,6 +132,17 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                 rows.append([InlineKeyboardButton(
                     text="🎨 Посмотреть иллюстрации", callback_data=f"ll_art_view:{story_id}",
                 )])
+            if _pilot_pdf_enabled(story_id):
+                try:
+                    approved_pilot_pdf_assets(
+                        draft, story_id=story_id, owner_id=callback.from_user.id, jobs=jobs,
+                    )
+                except (PermissionError, ValueError):
+                    pass
+                else:
+                    rows.insert(0, [InlineKeyboardButton(
+                        text="📘 Скачать PDF книги", callback_data=f"ll_pilot_pdf:{story_id}",
+                    )])
         elif not disclosure.ready:
             text = "✅ Рукопись утверждена. Генерация иллюстраций пока не настроена."
         elif not consent_allows_image_ai(draft.image_ai_consent, disclosure):
@@ -370,3 +389,46 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
         ]]),
     )
     await callback.answer()
+
+
+
+@router.callback_query(F.data.startswith("ll_pilot_pdf:"))
+async def send_pilot_pdf(callback: CallbackQuery) -> None:
+    story_id = _parse_id(callback)
+    if (
+        story_id is None or callback.message is None
+        or callback.message.chat.type != "private"
+        or not _pilot_pdf_enabled(story_id)
+    ):
+        await callback.answer("PDF недоступен здесь", show_alert=True)
+        return
+    owner = callback.from_user.id
+    draft = await _load_owned(story_id, owner)
+    if draft is None:
+        await callback.answer("Книга не найдена", show_alert=True)
+        return
+    identity = owner, story_id
+    if identity in _pdf_in_progress:
+        await callback.answer("Книга уже собирается")
+        return
+    _pdf_in_progress.add(identity)
+    try:
+        await callback.answer("Собираю PDF из готовых материалов")
+        jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
+        try:
+            data = await asyncio.to_thread(
+                assemble_pilot_pdf, draft, owner_id=owner, story_id=story_id, jobs=jobs,
+                store=configured_generated_art_store(),
+            )
+        except PermissionError:
+            await callback.message.answer("Нужны утверждённые главы, обложка и четыре готовые картинки.")
+            return
+        except Exception:
+            await callback.message.answer("Не удалось собрать PDF. Материалы книги сохранены.")
+            return
+        await callback.message.answer_document(
+            BufferedInputFile(data, filename=f"Little-Legend-{story_id}.pdf"),
+            caption="Готовая книга: обложка и четыре иллюстрированные главы.",
+        )
+    finally:
+        _pdf_in_progress.discard(identity)
