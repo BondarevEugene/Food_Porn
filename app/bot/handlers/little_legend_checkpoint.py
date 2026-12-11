@@ -50,6 +50,7 @@ def checkpoint_summary(
     from app.little_legend.illustration_queue_store import IllustrationJob
 
     jobs = [IllustrationJob.model_validate_json(raw) for raw in illustration_payloads]
+    jobs = [job for job in jobs if not job.likeness_rejected]
     decision = draft.editorial_decision
     editorial_approved = all((
         decision.hero_fidelity_reviewed,

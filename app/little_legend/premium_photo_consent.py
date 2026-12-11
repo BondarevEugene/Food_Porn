@@ -12,6 +12,8 @@ from os import environ
 
 from pydantic import BaseModel, Field
 
+from app.little_legend.likeness_review import likeness_enabled
+
 
 @dataclass(frozen=True)
 class PremiumPhotoDisclosure:
@@ -37,13 +39,15 @@ class PremiumPhotoDisclosure:
             raise PermissionError("Premium photo disclosure is incomplete")
         return (
             "Для создания персонализированных иллюстраций фотография "
-            "ребёнка передаётся стороннему AI-провайдеру "
+            f"{'героя' if likeness_enabled() else 'ребёнка'} передаётся стороннему AI-провайдеру "
             f"{self.provider} ({self.legal_entity}). "
             f"Страны обработки: {self.processing_countries}. "
             f"Сроки хранения и удаления: {self.retention_policy}. "
             f"Политика конфиденциальности: {self.privacy_url}. "
             "Согласие на передачу фотографии является отдельным "
             "от согласия на генерацию иллюстраций без фотографии."
+            + (" Для глав используется утверждённый рисунок героя, а не исходное фото."
+               if likeness_enabled() else "")
         )
 
 
@@ -62,7 +66,9 @@ def configured_premium_photo_disclosure() -> PremiumPhotoDisclosure:
         processing_countries=environ.get("LL_PREMIUM_PHOTO_AI_COUNTRIES", ""),
         retention_policy=environ.get("LL_PREMIUM_PHOTO_AI_RETENTION", ""),
         privacy_url=environ.get("LL_PREMIUM_PHOTO_AI_PRIVACY_URL", ""),
-        enabled=environ.get("LL_PREMIUM_PHOTO_AI_CONSENT_ENABLED") == "true",
+        enabled=environ.get("LL_PREMIUM_PHOTO_AI_CONSENT_ENABLED") == "true" and (
+            not likeness_enabled() or environ.get("LL_HERO_PHOTO_CONTROLS_VERIFIED") == "true"
+        ),
     )
 
 

@@ -21,6 +21,7 @@ from app.little_legend.generated_art_store import (
 )
 from app.little_legend.illustrated_pdf import _editorial_paragraphs, _validated_image
 from app.little_legend.illustration_queue_store import IllustrationJob
+from app.little_legend.likeness_review import COVER, art_digest, require_approved_anchor
 from app.little_legend.premium_job_context import restore_premium_job_context
 from app.little_legend.premium_queue_safety import require_premium_batch_ready
 from app.little_legend.print_renderer import _font
@@ -54,7 +55,11 @@ def validate_premium_book_jobs(
     if len({job.job_id for job in jobs}) != len(jobs):
         raise PermissionError("Duplicate premium job identifiers")
     by_moment = {job.scene_id: job for job in jobs}
+    cover = by_moment[COVER]
+    reviewed = any(job.likeness_review for job in jobs)
     for job in jobs:
+        if reviewed and job.scene_id != COVER:
+            require_approved_anchor(job, cover)
         context = restore_premium_job_context(job)
         if (
             context.manifest.fingerprint != manifest.fingerprint
@@ -83,6 +88,8 @@ def assemble_premium_book_pdf(
             owner_id=owner_id, story_id=story_id, job_id=job.job_id,
         ))
         validate_generated_art(raw)
+        if job.likeness_review and job.scene_id == COVER and art_digest(raw) != job.likeness_digest:
+            raise PermissionError("The cover no longer matches the approved sample")
         art[job.scene_id] = _validated_image(raw)
     font = _font()
     output = BytesIO()

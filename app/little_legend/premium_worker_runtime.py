@@ -151,7 +151,7 @@ async def run_premium_worker_loop(
             raise
         except Exception as exc:
             # Do not log prompts, photo bytes, reference IDs or provider secrets.
-            logger.exception("Premium worker job failed; reconciliation may be required")
+            logger.warning("Premium worker job failed; reconciliation may be required")
             if on_error is not None:
                 on_error(exc)
             processed = False

@@ -1596,6 +1596,10 @@ async def auto_queue_premium_illustrations(
     owner: Annotated[int, Depends(_owner)],
 ):
     """Build a premium plan from the approved manuscript and private photos."""
+    from app.little_legend.likeness_review import likeness_enabled
+
+    if likeness_enabled():
+        raise HTTPException(409, "Start the cover preview in your Telegram book")
     from app.little_legend.art_preflight import require_book_art_ready
     from app.little_legend.illustration_queue_store import enqueue_premium_illustration_jobs
     from app.little_legend.neon_photo_vault import NeonVaultMetadataRepository
@@ -1671,6 +1675,10 @@ async def queue_premium_story_illustrations(
     owner: Annotated[int, Depends(_owner)],
 ):
     """Queue validated photo-aware work for the dedicated premium Railway worker."""
+    from app.little_legend.likeness_review import likeness_enabled
+
+    if likeness_enabled():
+        raise HTTPException(409, "Start the cover preview in your Telegram book")
     from app.little_legend.illustration_queue_store import enqueue_premium_illustration_jobs
     from app.little_legend.neon_photo_vault import NeonVaultMetadataRepository
     from app.little_legend.neon_premium_photo_consent import NeonPremiumPhotoConsentRepository
@@ -1803,6 +1811,16 @@ async def download_premium_illustrated_book(
     if draft.graph is None or draft.manuscript is None:
         raise HTTPException(409, "Approved manuscript is required")
     jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
+    if any(job.likeness_review for job in jobs):
+        from app.little_legend.likeness_flow import live_photo_references
+        from app.little_legend.premium_job_context import restore_premium_job_context
+
+        try:
+            refs = await live_photo_references(story_id=story_id, owner_id=owner)
+            if restore_premium_job_context(jobs[0]).plan.cover_reference_id not in refs:
+                raise PermissionError("Photo consent or source is no longer active")
+        except (PermissionError, ValueError) as exc:
+            raise HTTPException(409, "Current portrait permission is required") from exc
     try:
         validate_premium_book_jobs(
             owner_id=owner, story_id=story_id,

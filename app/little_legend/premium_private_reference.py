@@ -22,6 +22,7 @@ class PrivateReferenceReader(Protocol):
 class PrivatePremiumReference:
     reference_id: str
     image_jpeg: bytes
+    approved_illustration: bool = False
 
 
 async def load_private_premium_reference(

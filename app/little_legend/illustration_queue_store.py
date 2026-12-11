@@ -54,6 +54,10 @@ class IllustrationJob(WriterJob):
     premium_story_fingerprint: str | None = None
     premium_manifest_snapshot: dict | None = None
     premium_plan_snapshot: dict | None = None
+    likeness_review: bool = False
+    likeness_rejected: bool = False
+    likeness_cover_job_id: str | None = None
+    likeness_digest: str | None = None
 
 
 class IllustrationQueuePolicy(BaseModel):
@@ -107,12 +111,12 @@ async def enqueue_illustration_jobs(
                 or any(not c.approved for c in chapters.values())):
             raise PermissionError("Complete approved manuscript required")
         existing = (await session.execute(
-            select(illustration_jobs.c.job_id).where(
+            select(illustration_jobs.c.payload).where(
                 illustration_jobs.c.story_id == story_id,
                 illustration_jobs.c.owner_id == owner_id,
             )
         )).scalars().all()
-        if existing:
+        if any(not IllustrationJob.model_validate_json(raw).likeness_rejected for raw in existing):
             raise PermissionError("Illustration batch already exists")
         ids = []
         requested = [PILOT_COVER_SCENE_ID, *scene_ids] if include_pilot_cover else scene_ids
@@ -136,17 +140,24 @@ async def enqueue_illustration_jobs(
 
 
 async def enqueue_premium_illustration_jobs(
-    *, manifest, plan,
+    *, manifest, plan, review_cover_id: str | None = None,
+    review_digest: str | None = None, reject: bool = False,
 ) -> list[str]:
-    """Atomically stage a complete premium batch without dispatching paid AI.
+    """Stage only the personalized cover first in the likeness rollout.
 
-    Premium jobs remain unclaimable until a premium-aware worker and
-    transactional dispatch fence are deployed.
+    An explicit, version-bound approval atomically unlocks the missing scenes.
+    Rejection archives only the completed cover; costs and job history remain.
     """
     from app.little_legend.art_preflight import require_book_art_ready
     from app.little_legend.image_ai_consent import (
         configured_image_ai_disclosure,
         consent_allows_image_ai,
+    )
+    from app.little_legend.likeness_review import (
+        COVER,
+        likeness_enabled,
+        require_reviewable_cover,
+        require_shared_photo,
     )
     from app.little_legend.premium_batch_manifest import PremiumBatchManifest
     from app.little_legend.premium_queue_safety import require_premium_batch_ready
@@ -176,14 +187,66 @@ async def enqueue_premium_illustration_jobs(
             manuscript=draft.manuscript, owner_id=manifest.owner_id,
             story_id=manifest.story_id,
         )
-        existing = (await session.execute(select(illustration_jobs.c.job_id).where(
+        mode = likeness_enabled()
+        if (review_cover_id is not None or review_digest is not None or reject) and not mode:
+            raise PermissionError("Likeness review is disabled")
+        if mode:
+            require_shared_photo(manifest)
+            await _check_likeness_photo(
+                session, owner_id=manifest.owner_id, story_id=manifest.story_id,
+                reference_id=plan.cover_reference_id, now=now,
+            )
+        rows = (await session.execute(select(illustration_jobs.c.payload).where(
             illustration_jobs.c.story_id == manifest.story_id,
             illustration_jobs.c.owner_id == manifest.owner_id,
-        ))).scalars().first()
-        if existing is not None:
+        ))).scalars().all()
+        jobs = [IllustrationJob.model_validate_json(row) for row in rows]
+        active = [job for job in jobs if not job.likeness_rejected]
+        requests = manifest.requests
+        cover = None
+        if mode and review_cover_id is not None:
+            matches = [job for job in jobs if job.job_id == review_cover_id]
+            if len(matches) != 1 or not review_digest:
+                raise PermissionError("No current likeness preview to review")
+            cover = matches[0]
+            if reject and cover.likeness_rejected:
+                return []
+            require_reviewable_cover(
+                cover, manifest=manifest, cover_id=review_cover_id,
+                digest=review_digest, story_fingerprint=fingerprint,
+            )
+            if reject:
+                if len(active) != 1 or cover.likeness_digest is not None:
+                    raise PermissionError("A released illustration series cannot be rejected")
+                cover = cover.model_copy(update={"likeness_rejected": True})
+                await session.execute(update(illustration_jobs).where(
+                    illustration_jobs.c.job_id == cover.job_id,
+                ).values(payload=cover.model_dump_json(), updated_at=now))
+                await session.commit()
+                return []
+            if cover.likeness_digest is not None:
+                return [job.job_id for job in active]
+            if len(active) != 1:
+                raise PermissionError("Unexpected jobs alongside the review cover")
+            cover = cover.model_copy(update={"likeness_digest": review_digest})
+            await session.execute(update(illustration_jobs).where(
+                illustration_jobs.c.job_id == cover.job_id,
+            ).values(payload=cover.model_dump_json(), updated_at=now))
+            requests = requests[1:]
+        elif active:
+            if mode and all(
+                job.likeness_review and job.premium_manifest_fingerprint == manifest.fingerprint
+                and job.premium_story_fingerprint == fingerprint for job in active
+            ):
+                return [job.job_id for job in active]
             raise PermissionError("Illustration batch already exists")
-        ids = []
-        for request in manifest.requests:
+        elif mode:
+            rejected_cost = sum(round(job.estimated_cost_usd * 1_000_000) for job in jobs)
+            if rejected_cost + manifest.total_estimated_micro_usd > manifest.max_budget_micro_usd:
+                raise PermissionError("Another attempt would exceed the book budget")
+            requests = tuple(request for request in requests if request.moment_id == COVER)
+        ids = [cover.job_id] if cover else []
+        for request in requests:
             job = IllustrationJob(
                 job_id="lli_" + secrets.token_urlsafe(24),
                 story_id=manifest.story_id, owner_id=manifest.owner_id,
@@ -194,6 +257,9 @@ async def enqueue_premium_illustration_jobs(
                 premium_story_fingerprint=fingerprint,
                 premium_manifest_snapshot=manifest.model_dump(mode="json"),
                 premium_plan_snapshot=plan.model_dump(mode="json"),
+                likeness_review=mode,
+                likeness_cover_job_id=cover.job_id if cover else None,
+                likeness_digest=cover.likeness_digest if cover else None,
             )
             await session.execute(insert(illustration_jobs).values(
                 job_id=job.job_id, story_id=job.story_id, owner_id=job.owner_id,
@@ -203,6 +269,38 @@ async def enqueue_premium_illustration_jobs(
             ids.append(job.job_id)
         await session.commit()
     return ids
+
+
+async def _check_likeness_photo(session, *, owner_id, story_id, reference_id, now) -> None:
+    """Serialize queue/dispatch with withdrawal and validate live source metadata."""
+    from app.little_legend.neon_photo_vault import photo_assets
+    from app.little_legend.neon_premium_photo_consent import premium_photo_consents
+    from app.little_legend.premium_photo_consent import (
+        PremiumPhotoConsent,
+        configured_premium_photo_disclosure,
+        premium_photo_consent_allows_transfer,
+    )
+    from app.little_legend.secure_vault import AssetState
+
+    consent = (await session.execute(select(premium_photo_consents).where(
+        premium_photo_consents.c.owner_id == owner_id,
+        premium_photo_consents.c.story_id == story_id,
+    ).with_for_update())).mappings().one_or_none()
+    if not consent or not premium_photo_consent_allows_transfer(
+        PremiumPhotoConsent(
+            active=consent["withdrawn_at"] is None, provider=consent["provider"],
+            notice_snapshot=consent["notice_snapshot"], accepted_at=consent["accepted_at"],
+            withdrawn_at=consent["withdrawn_at"],
+        ), configured_premium_photo_disclosure(),
+    ):
+        raise PermissionError("Current photo consent required")
+    source = (await session.execute(select(photo_assets.c.asset_id).where(
+        photo_assets.c.owner_id == owner_id, photo_assets.c.story_id == story_id,
+        photo_assets.c.asset_id == reference_id, photo_assets.c.state == AssetState.STORED.value,
+        photo_assets.c.expires_at > now,
+    ).with_for_update())).scalar_one_or_none()
+    if not source:
+        raise PermissionError("Photo is missing, expired, or withdrawn")
 
 
 async def recover_undispatched_pilot_cover(*, story_id: int, chapter_count: int) -> bool:
@@ -490,4 +588,5 @@ async def list_owner_illustration_jobs(
             illustration_jobs.c.story_id == story_id,
             illustration_jobs.c.owner_id == owner_id,
         ).order_by(illustration_jobs.c.created_at))).scalars().all()
-    return [IllustrationJob.model_validate_json(raw) for raw in rows]
+    jobs = [IllustrationJob.model_validate_json(raw) for raw in rows]
+    return [job for job in jobs if not job.likeness_rejected]

@@ -13,8 +13,10 @@ from sqlalchemy import select, update
 from app.database.session import async_session_maker
 from app.little_legend.illustration_queue_store import (
     IllustrationJob,
+    _check_likeness_photo,
     illustration_jobs,
 )
+from app.little_legend.likeness_review import COVER, likeness_enabled, require_approved_anchor
 from app.little_legend.premium_batch_manifest import PremiumBatchManifest
 from app.little_legend.premium_queue_safety import require_premium_batch_ready
 from app.little_legend.premium_visual_contract import BookVisualPlan
@@ -39,6 +41,8 @@ async def claim_next_premium_illustration_job(
         for row in rows:
             job = IllustrationJob.model_validate_json(row["payload"])
             if not job.premium_manifest_fingerprint or not job.premium_story_fingerprint:
+                continue
+            if job.likeness_rejected or job.likeness_review != likeness_enabled():
                 continue
             try:
                 claimed = claim_job(
@@ -150,6 +154,22 @@ async def fence_premium_illustration_dispatch(
         )
         if current_fingerprint != job.premium_story_fingerprint:
             raise PermissionError("Premium story changed after queueing")
+        if job.likeness_rejected or job.likeness_review != likeness_enabled():
+            raise PermissionError("Illustration is not in the active review flow")
+        if job.likeness_review:
+            await _check_likeness_photo(
+                session, owner_id=owner_id, story_id=job.story_id,
+                reference_id=matches[0].reference_id, now=now,
+            )
+            if job.scene_id != COVER:
+                cover = (await session.execute(select(illustration_jobs.c.payload).where(
+                    illustration_jobs.c.job_id == job.likeness_cover_job_id,
+                    illustration_jobs.c.story_id == job.story_id,
+                    illustration_jobs.c.owner_id == owner_id,
+                ))).scalar_one_or_none()
+                if cover is None:
+                    raise PermissionError("Approved cover not found")
+                require_approved_anchor(job, IllustrationJob.model_validate_json(cover))
         await fence_worker_ai_effect(
             session, job=job, kind=EffectKind.ILLUSTRATION_AI,
         )

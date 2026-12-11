@@ -21,6 +21,7 @@ from app.bot.handlers.little_legend_gift import router as gift_router
 from app.bot.handlers.little_legend_gift_audio import router as gift_audio_router
 from app.bot.handlers.little_legend_guided import router as guided_router
 from app.bot.handlers.little_legend_illustrations import router as illustrations_router
+from app.bot.handlers.little_legend_likeness import router as likeness_router
 from app.bot.handlers.little_legend_manuscript import router as manuscript_router
 from app.bot.handlers.little_legend_outline import router as outline_router
 from app.bot.handlers.little_legend_palettes import router as palette_router
@@ -37,6 +38,7 @@ from app.little_legend.blueprint import quick_blueprint
 from app.little_legend.book_delivery import DeliveryStatus
 from app.little_legend.commercial_catalog import crm_book_catalog
 from app.little_legend.consent import consent_status
+from app.little_legend.likeness_review import likeness_enabled
 from app.little_legend.owned_production import load_owned_production
 from app.little_legend.pdf_storage_config import configured_private_pdf_store
 from app.little_legend.pilot_navigation import linear_pilot
@@ -61,6 +63,7 @@ router.include_router(photo_router)
 router.include_router(checkpoint_router)
 router.include_router(manuscript_router)
 router.include_router(illustrations_router)
+router.include_router(likeness_router)
 router.include_router(release_preflight_router)
 router.include_router(outline_router)
 router.include_router(guided_router)
@@ -435,6 +438,30 @@ async def send_little_legend_book_step(message: Message, user, story_id: int) ->
     except Exception:
         logger.exception("Little Legend readiness lookup failed")
     draft = StoryDraft.model_validate_json(owned)
+    if likeness_enabled() and message.chat.type == "private" and message.chat.id == owner_id:
+        from app.little_legend.likeness_flow import get_likeness_cover
+
+        cover = await get_likeness_cover(story_id=story_id, owner_id=owner_id)
+        if cover is not None:
+            from app.little_legend.writer_queue import JobStatus
+
+            if cover.likeness_digest:
+                label = "Проверить иллюстрации"
+                detail = "Образ утверждён. Здесь можно проверить готовность книги."
+            elif cover.status == JobStatus.COMPLETED:
+                label = "Проверить сходство"
+                detail = "Пробная обложка готова. Главы ждут вашего решения."
+            else:
+                label = "Проверить обложку"
+                detail = "Готовим пробную обложку. Главы ещё не запущены."
+            await message.answer(
+                f"📖 Книга №{story_id} · {draft.title}\n\n{detail}", parse_mode=None,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text=label, callback_data=f"lh_show:{story_id}")],
+                    [InlineKeyboardButton(text="Мои книги", callback_data="ll_books")],
+                ]),
+            )
+            return True
     plan_done = draft.graph is not None and draft.parent_sketch is not None
     approved = plan_done and draft.outline_approved and draft.entry.plan_approved
     hero_done = (

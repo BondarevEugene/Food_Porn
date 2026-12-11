@@ -12,6 +12,7 @@ import signal
 
 from app.little_legend.art_storage_config import configured_generated_art_store
 from app.little_legend.generated_art_store import GeneratedArtS3Settings
+from app.little_legend.likeness_review import likeness_enabled
 from app.little_legend.neon_photo_vault import NeonVaultMetadataRepository
 from app.little_legend.neon_premium_photo_consent import (
     NeonPremiumPhotoConsentRepository,
@@ -38,6 +39,12 @@ def configured_premium_worker() -> PremiumWorkerDependencies:
     """Validate all mandatory configuration before opening any job lease."""
     if os.environ.get("LL_PREMIUM_WORKER_ENABLED") != "true":
         raise RuntimeError("Premium worker is disabled")
+    if likeness_enabled() and os.environ.get("LL_HERO_PHOTO_CONTROLS_VERIFIED") != "true":
+        raise RuntimeError("Personalized photo processing controls are not verified")
+    if likeness_enabled():
+        from app.little_legend.likeness_flow import server_likeness_pricing
+
+        server_likeness_pricing()
     disclosure = configured_premium_photo_disclosure()
     if not disclosure.ready:
         raise RuntimeError("Final photo AI disclosure must be configured")
