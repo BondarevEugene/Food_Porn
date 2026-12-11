@@ -32,9 +32,9 @@ from app.little_legend.story_writer import ChapterDraft, StoryManuscript
 from app.little_legend.writer_queue import JobPolicy, JobStatus
 
 
-def jpeg(color):
+def jpeg(color, size=(160, 120)):
     out = BytesIO()
-    Image.new("RGB", (160, 120), color).save(out, "JPEG")
+    Image.new("RGB", size, color).save(out, "JPEG")
     return out.getvalue()
 
 
@@ -224,3 +224,147 @@ async def test_review_screen_sends_only_current_owner_approved_scope(db):
     token = flow.decision_token(cover, data)
     assert [row[0].callback_data for row in buttons] == [f"lh_yes:1:{token}", f"lh_no:1:{token}"]
     assert len(await queue.list_owner_illustration_jobs(story_id=1, owner_id=42)) == 1
+
+
+@pytest.mark.asyncio
+async def test_pilot_full_route_without_network_or_spend(db, monkeypatch):
+    """Ship rehearsal: private intake -> Telegram approval -> worker -> Telegram PDF."""
+    import asyncio
+    import socket
+    from unittest.mock import MagicMock
+
+    from pypdf import PdfReader
+    from sqlalchemy import delete
+
+    from app.bot.handlers.little_legend_likeness import likeness_screen
+    from app.little_legend import (
+        art_storage_config,
+        premium_recovery,
+        production_effect_ledger,
+        telegram_book_delivery,
+        worker_ai_fence,
+    )
+    from app.little_legend.generated_art_store import illustration_key
+    from app.little_legend.neon_photo_vault import NeonVaultMetadataRepository
+    from app.little_legend.premium_photo_intake import upload_consented_child_photo
+    from app.little_legend.premium_worker_runtime import (
+        PremiumWorkerDependencies,
+        run_premium_worker_once,
+    )
+    from app.little_legend.private_photo_vault import AuthorizedPrivatePhotoVault
+
+    def no_external_io(*args, **kwargs):
+        raise AssertionError("Network is forbidden during the synthetic rehearsal")
+    monkeypatch.setattr(socket.socket, "connect", no_external_io)
+    factory, art = db
+
+    class SyntheticPrivateStore:
+        def __init__(self):
+            self.photo = {}
+            self.reads = 0
+
+        def put(self, *, key, data):
+            self.photo[key] = data
+
+        def get(self, *, key):
+            self.reads += 1
+            return self.photo[key]
+
+    photo_objects = SyntheticPrivateStore()
+    class SqliteVaultMeta(NeonVaultMetadataRepository):
+        async def get_asset(self, *, asset_id):
+            asset = await super().get_asset(asset_id=asset_id)
+            # SQLite drops timezone information; PostgreSQL keeps it.
+            if asset is not None and asset.expires_at.tzinfo is None:
+                return asset.model_copy(update={"expires_at": asset.expires_at.replace(tzinfo=UTC)})
+            return asset
+
+    vault = AuthorizedPrivatePhotoVault(metadata=SqliteVaultMeta(), objects=photo_objects)
+    monkeypatch.setattr(premium_recovery, "async_session_maker", factory)
+    consents = NeonPremiumPhotoConsentRepository(factory)
+    async with factory.begin() as session:
+        await session.execute(delete(photo_assets))
+    async with factory.kw["bind"].begin() as connection:
+        studio.stories.to_metadata(production_effect_ledger.metadata)
+        await connection.run_sync(production_effect_ledger.metadata.create_all)
+
+    def drawing():
+        from PIL import ImageDraw
+        out = BytesIO()
+        im = Image.new("RGB", (640, 480), "#CCD3F5")
+        d = ImageDraw.Draw(im)
+        d.rounded_rectangle((175, 55, 460, 435), radius=135, fill="#B5724D")
+        d.ellipse((236, 126, 404, 345), fill="#EEC49A")
+        for x in (276, 342):
+            d.ellipse((x, 222, x+18, 242), fill="#48332F")
+        d.arc((282, 254, 348, 299), 12, 156, fill="#6D3540", width=5)
+        im.save(out, "JPEG")
+        return out.getvalue()
+
+    photo = await upload_consented_child_photo(
+        owner_id=42, story_id=1, data=drawing(), vault=vault, consents=consents,
+    )
+    assert photo.state.value == "stored"
+    await flow.queue_likeness_preview(story_id=1, owner_id=42)
+    assert len(await queue.list_owner_illustration_jobs(story_id=1, owner_id=42)) == 1
+    refs = []
+
+    class FakeProvider:
+        async def generate_premium_image(self, *, request, plan, reference):
+            refs.append((request.moment_id, reference))
+            return IllustrationProviderResult(
+                image=jpeg({"premium-cover": "blue", "chapter-01-moment-1": "orange",
+                            "chapter-01-moment-2": "purple"}[request.moment_id], (480, 320)),
+            )
+
+    budget = AsyncMock()
+    monkeypatch.setattr(worker_ai_fence, "fence_worker_ai_effect", budget)
+    dependencies = PremiumWorkerDependencies(
+        provider=FakeProvider(), store=art, references=vault, reference_reader=vault,
+        policy=JobPolicy(), provider_configured=True, private_storage_configured=True,
+        price_configured=True, photo_consents=consents,
+    )
+    assert await run_premium_worker_once(dependencies=dependencies)
+    assert not await run_premium_worker_once(dependencies=dependencies)
+    assert len(refs) == 1 and not refs[0][1].approved_illustration
+    cover = await flow.get_likeness_cover(story_id=1, owner_id=42)
+    assert cover and cover.status == JobStatus.COMPLETED
+    approved_bytes = art.get(key=illustration_key(owner_id=42, story_id=1, job_id=cover.job_id))
+    msg = MagicMock()
+    msg.chat.type = "private"
+    msg.chat.id = 42
+    msg.answer_photo = AsyncMock()
+    msg.answer = AsyncMock()
+    callback = MagicMock(message=msg, answer=AsyncMock(), data="lh_show:1")
+    callback.from_user.id = 42
+    await likeness_screen(callback)
+    sent_photo = msg.answer_photo.await_args
+    assert sent_photo.args[0].data == approved_bytes
+    approve = sent_photo.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    callback.data = approve
+    await likeness_screen(callback)
+    await likeness_screen(callback)
+    assert len(await queue.list_owner_illustration_jobs(story_id=1, owner_id=42)) == 3
+    assert await run_premium_worker_once(dependencies=dependencies)
+    assert await run_premium_worker_once(dependencies=dependencies)
+    assert not await run_premium_worker_once(dependencies=dependencies)
+    assert photo_objects.reads == 2  # Cover preflight and cover generation; never during chapters.
+    assert len(refs) == 3
+    assert all(ref.approved_illustration and ref.image_jpeg == approved_bytes for _, ref in refs[1:])
+    assert budget.await_count == 3
+
+    monkeypatch.setattr(art_storage_config, "configured_generated_art_store", lambda: art)
+    monkeypatch.setattr(production_effect_ledger, "async_session_maker", factory)
+    monkeypatch.setattr(telegram_book_delivery, "get_settings", lambda: MagicMock(bot_token="synthetic-no-token"))
+    fake_send = AsyncMock(return_value="987")
+    original_deliver = telegram_book_delivery.deliver_owned_book_once
+
+    async def no_network_delivery(**kwargs):
+        return await original_deliver(**kwargs, sender=fake_send)
+    monkeypatch.setattr(telegram_book_delivery, "deliver_owned_book_once", no_network_delivery)
+    await studio.send_premium_book_to_telegram(1, 42)
+    pdf = fake_send.await_args.kwargs["pdf"]
+    assert len(PdfReader(BytesIO(pdf)).pages) == 4
+    await asyncio.sleep(1.05)
+    await studio.send_premium_book_to_telegram(1, 42)
+    assert fake_send.await_count == 1, "A second PDF request must not send another message"
