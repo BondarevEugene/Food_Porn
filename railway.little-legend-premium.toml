@@ -3,5 +3,4 @@
 # Keep LL_PREMIUM_WORKER_ENABLED=false until privacy and pricing are approved.
 [deploy]
 startCommand = "python -m app.little_legend.premium_railway_runner"
-restartPolicyType = "ON_FAILURE"
-restartPolicyMaxRetries = 10
+restartPolicyType = "NEVER"
