@@ -34,7 +34,11 @@ from app.little_legend.image_ai_consent import (
     consent_allows_image_ai,
 )
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
-from app.little_legend.pilot_pdf import approved_pilot_pdf_assets, assemble_pilot_pdf
+from app.little_legend.pilot_pdf import (
+    approved_pilot_pdf_assets,
+    assemble_pilot_pdf,
+    pilot_pdf_labels,
+)
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -331,7 +335,8 @@ async def read_saved_art(callback: CallbackQuery) -> None:
         key = illustration_key(owner_id=owner, story_id=story_id, job_id=job.job_id)
         data = await asyncio.to_thread(store.get, key=key)
         if order == 0:
-            data = await asyncio.to_thread(typeset_cover, data, draft.title)
+            title, _ = pilot_pdf_labels(draft, story_id=story_id)
+            data = await asyncio.to_thread(typeset_cover, data, title)
     except Exception:
         await callback.message.answer("Не удалось прочитать сохранённую иллюстрацию.")
         return
@@ -427,7 +432,7 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
             await callback.message.answer("Не удалось собрать PDF. Материалы книги сохранены.")
             return
         await callback.message.answer_document(
-            BufferedInputFile(data, filename=f"Little-Legend-{story_id}.pdf"),
+            BufferedInputFile(data, filename=f"Little-Legend-{story_id}-v2.pdf"),
             caption="Готовая книга: обложка и четыре иллюстрированные главы.",
         )
     finally:

@@ -136,6 +136,7 @@ def render_illustrated_proof(
     edition: str = "editorial_proof",
     palette: str = "lavender",
     typeset_cover_art: bytes | None = None,
+    compact_layout: bool = False,
 ) -> bytes:
     """Render all chapters and approved images; fail closed on mismatches."""
     if edition not in {"editorial_proof", "digital"}:
@@ -178,7 +179,9 @@ def render_illustrated_proof(
         topMargin=52, bottomMargin=52, title=title,
         author="Little Legend · personalized illustrated story",
     )
-    frame = Frame(48, 52, width - 94, height - 104, showBoundary=0)
+    frame_top = 46 if compact_layout else 52
+    frame_bottom = 47 if compact_layout else 52
+    frame = Frame(48, frame_bottom, width - 94, height - frame_top - frame_bottom, showBoundary=0)
 
     def page(canvas, document):
         canvas.saveState()
@@ -261,12 +264,12 @@ def render_illustrated_proof(
         "DigitalChapter", parent=heading, fontSize=17, leading=26,
     )
     body = ParagraphStyle(
-        "Body", fontName=font, fontSize=10.5, leading=18,
+        "Body", fontName=font, fontSize=10.5, leading=16.2 if compact_layout else 18,
         textColor=colors.HexColor("#30394C"),
         alignment=TA_JUSTIFY if edition == "digital" else TA_LEFT,
         firstLineIndent=13 if edition == "digital" else 0,
         splitLongWords=1,
-        spaceAfter=13, allowWidows=0, allowOrphans=0,
+        spaceAfter=10 if compact_layout else 13, allowWidows=0, allowOrphans=0,
     )
     chapter_label = ParagraphStyle(
         "ChapterLabel", fontName=font, fontSize=8, leading=13,
@@ -293,7 +296,7 @@ def render_illustrated_proof(
     ])
     for node in nodes:
         if edition == "digital":
-            flow.append(Spacer(1, 14))
+            flow.append(Spacer(1, 10 if compact_layout else 14))
             flow.append(Paragraph(
                 f"Глава {node.order:02d}  ·  LITTLE LEGEND", chapter_label,
             ))
@@ -308,7 +311,7 @@ def render_illustrated_proof(
             flow.append(HRFlowable(width="28%", thickness=1.1, color=accent_color,
                                    hAlign="LEFT", spaceAfter=12))
         flow.append(images[node.id])
-        flow.append(Spacer(1, 20))
+        flow.append(Spacer(1, 16 if compact_layout else 20))
         for paragraph in _editorial_paragraphs(chapters[node.id].text):
             flow.append(Paragraph(escape(paragraph), body))
         flow.append(PageBreak())
