@@ -896,6 +896,21 @@ async def little_legend_delivery_queue(
     }
 
 
+@router.get("/api/little-legend/quotes/{quote_id}/payments")
+async def little_legend_payment_review(quote_id: int, identity: Identity, response: Response):
+    require_owner(identity)
+    if not 0 < quote_id < 2**63:
+        raise HTTPException(404, "Счёт не найден")
+    from app.little_legend.payment_reconciliation import inspect_book_payments
+
+    async with async_session_maker() as session:
+        result = await inspect_book_payments(session, quote_id)
+    if result is None:
+        raise HTTPException(404, "Счёт не найден")
+    response.headers["Cache-Control"] = "no-store, private"
+    return result
+
+
 @router.get("/api/little-legend/paid-production")
 async def little_legend_paid_production(
     identity: Identity, limit: int = Query(ge=1, le=100, default=50),

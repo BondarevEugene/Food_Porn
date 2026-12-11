@@ -66,3 +66,14 @@
   .ll-ops-stages .badge.amber {background:#fff1cf;color:#694200;}
   .ll-ops-stages .badge.red {background:#fce8ed;color:#8a263b;}
 }
+
+.ll-pay-banner {padding:14px 16px;border-radius:12px;border:1px solid var(--border);background:var(--surface2);}
+.ll-pay-banner strong {font-size:16px;}
+.ll-pay-banner p {margin:4px 0 0;}
+.ll-pay-banner.attention {border-color:var(--gold);}
+.ll-pay-banner.success {border-color:#438462;}
+.ll-pay-overview {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0;}
+.ll-pay-overview>div {background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;overflow-wrap:anywhere;}
+.ll-pay-overview span {display:block;color:var(--muted);font-size:12px;margin-bottom:4px;}
+.ll-pay-result h3 {margin:16px 0 0;}
+@media(max-width:600px){.ll-pay-overview {grid-template-columns:repeat(2,minmax(0,1fr));}.ll-pay-overview>div:first-child {grid-column:1/-1;}}

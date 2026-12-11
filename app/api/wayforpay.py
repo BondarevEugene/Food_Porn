@@ -35,6 +35,7 @@ from app.services.wayforpay import (
     WayForPayError,
     WayForPayService,
     apply_verified_payment,
+    book_payment_in_flight,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,8 +125,15 @@ async def checkout(checkout_token: str) -> HTMLResponse:
         payment = await WayForPayPaymentRepository(session).by_checkout_token(checkout_token)
         if payment is None:
             raise HTTPException(404, "Payment link not found")
+        if payment.product == "little_legend" and settings.app_env == "pilot" and not payment.test_mode:
+            raise HTTPException(409, "Live Little Legend payment links are disabled in pilot")
         if payment.status == "approved":
             return HTMLResponse("<h2>Оплату вже підтверджено. Поверніться до Telegram.</h2>")
+        if payment.product == "little_legend" and book_payment_in_flight(payment.transaction_status):
+            return HTMLResponse(
+                "<h2>WayForPay перевіряє платіж. Не сплачуйте повторно.</h2>",
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            )
         if payment.status != "pending":
             raise HTTPException(409, "Payment link is no longer active")
         if not payment.test_mode and await _product_is_paid(payment):
