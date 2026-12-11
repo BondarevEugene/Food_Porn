@@ -28,3 +28,18 @@ def test_premium_worker_requires_pricing_approval(monkeypatch):
     monkeypatch.delenv("LL_PREMIUM_PRICING_APPROVED", raising=False)
     with pytest.raises(RuntimeError, match="pricing"):
         configured_premium_worker()
+
+
+def test_photo_runner_default_never_reads_photos_or_claims_jobs(monkeypatch, capsys):
+    from unittest.mock import MagicMock
+
+    from app.little_legend import premium_railway_runner as runner
+
+    configured = MagicMock()
+    monkeypatch.setattr(runner, "configured_premium_worker", configured)
+    assert runner.main([]) == 0
+    assert "no photo read or provider request" in capsys.readouterr().out
+    configured.assert_not_called()
+    with pytest.raises(SystemExit):
+        runner.main(["--execute-cover", "--story-id", "2"])
+    configured.assert_not_called()

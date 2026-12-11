@@ -22,24 +22,37 @@ from app.little_legend.writer_queue import JobPolicy, JobStatus, claim_job
 
 
 async def claim_next_premium_illustration_job(
-    *, policy: JobPolicy,
+    *, policy: JobPolicy, cover_scope: tuple[int, int] | None = None,
 ) -> IllustrationJob | None:
     """Claim a premium job without ever touching legacy scene-based jobs."""
     now = datetime.now(UTC)
+    query = select(illustration_jobs).where(illustration_jobs.c.status.in_([
+        JobStatus.QUEUED.value, JobStatus.RETRY_WAIT.value, JobStatus.RUNNING.value,
+    ]))
+    if cover_scope is not None:
+        owner_id, story_id = cover_scope
+        if owner_id <= 0 or story_id <= 0:
+            raise ValueError("Positive owner and story scope is required")
+        query = query.where(
+            illustration_jobs.c.owner_id == owner_id,
+            illustration_jobs.c.story_id == story_id,
+            illustration_jobs.c.scene_id == "premium-cover",
+            illustration_jobs.c.status == JobStatus.QUEUED.value,
+        )
     async with async_session_maker() as session:
         rows = (await session.execute(
-            select(illustration_jobs).where(
-                illustration_jobs.c.status.in_([
-                    JobStatus.QUEUED.value, JobStatus.RETRY_WAIT.value,
-                    JobStatus.RUNNING.value,
-                ])
-            ).order_by(illustration_jobs.c.created_at)
+            query.order_by(illustration_jobs.c.created_at)
             .with_for_update(skip_locked=True).limit(50)
         )).mappings().all()
         for row in rows:
             job = IllustrationJob.model_validate_json(row["payload"])
             if not job.premium_manifest_fingerprint or not job.premium_story_fingerprint:
                 continue
+            if cover_scope is not None and (
+                (job.owner_id, job.story_id) != cover_scope or job.scene_id != "premium-cover"
+                or job.job_id != row["job_id"] or job.attempt != 0
+            ):
+                raise PermissionError("Stored job does not match the fresh cover scope")
             try:
                 claimed = claim_job(
                     job, token=secrets.token_urlsafe(32), policy=policy, now=now,
