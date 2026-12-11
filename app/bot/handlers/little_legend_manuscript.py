@@ -48,7 +48,7 @@ def _markup(story_id: int, draft: StoryDraft) -> InlineKeyboardMarkup:
             sorted(draft.graph.nodes, key=lambda item: item.order),
         ):
             chapter = chapters.get(node.id)
-            if chapter is not None and not chapter.approved:
+            if chapter is not None:
                 rows.append([InlineKeyboardButton(
                     text=f"📖 Читать главу {node.order}",
                     callback_data=f"ll_chapter:{story_id}:{index}",
@@ -152,7 +152,7 @@ async def show_chapter(callback: CallbackQuery) -> None:
         callback_data=f"ll_manuscript_review:{story_id}",
     )])
     await callback.message.answer(
-        "Проверьте текст перед утверждением.",
+        "✅ Глава утверждена." if chapter.approved else "Проверьте текст перед утверждением.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
     await callback.answer()
@@ -236,11 +236,15 @@ async def approve_final(callback: CallbackQuery) -> None:
     await callback.message.answer(
         "✅ Рукопись утверждена. Иллюстрации и выпуск PDF "
         "проверяются отдельно.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text="📖 Читать рукопись",
+                callback_data=f"ll_manuscript_review:{ids[0]}",
+            )],
+            [InlineKeyboardButton(
                 text="📊 Производство книги",
                 callback_data=f"ll_checkpoint:{ids[0]}",
-            ),
-        ]]),
+            )],
+        ]),
     )
     await callback.answer()
