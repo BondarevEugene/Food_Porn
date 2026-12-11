@@ -1,9 +1,19 @@
 """Explicit, owner-scoped illustration launch after parental manuscript approval."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import os
+from datetime import UTC, datetime
+
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy import select
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
+from sqlalchemy import select, update
 
 from app.bot.handlers.little_legend_context_help import (
     help_button,
@@ -11,8 +21,20 @@ from app.bot.handlers.little_legend_context_help import (
     stage_message,
 )
 from app.database.session import async_session_maker
-from app.little_legend.illustration_queue_store import enqueue_illustration_jobs
+from app.little_legend.art_storage_config import configured_generated_art_store
+from app.little_legend.consent import consent_status
+from app.little_legend.generated_art_store import illustration_key
+from app.little_legend.illustration_queue_store import (
+    enqueue_illustration_jobs,
+    list_owner_illustration_jobs,
+)
+from app.little_legend.image_ai_consent import (
+    accept_image_ai_consent,
+    configured_image_ai_disclosure,
+    consent_allows_image_ai,
+)
 from app.little_legend.router import StoryDraft, stories
+from app.little_legend.writer_queue import JobStatus
 
 router = Router(name="little_legend_illustration_launch")
 
@@ -76,31 +98,208 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
         await callback.answer("Книга не найдена", show_alert=True)
         return
     scenes = approved_scene_ids(draft)
+    disclosure = configured_image_ai_disclosure()
     rows = []
-    if scenes:
-        text = (
-            f"🎨 Рукопись утверждена. Иллюстраций для подготовки: {len(scenes)}. "
-            "Перед платной генерацией необходимо подтвердить запуск. "
-            "Сервер повторно проверит согласие на AI-изображения, "
-            "профиль героя и лимит расходов."
-        )
-        rows.append([InlineKeyboardButton(
-            text="🎨 Подтвердить генерацию иллюстраций",
-            callback_data=f"ll_art_confirm:{story_id}",
-        )])
+    if not scenes:
+        text = "⏳ Сначала утвердите каждую главу и всю рукопись."
     else:
-        text = (
-            "⏳ Иллюстрации пока недоступны. Сначала нужно "
-            "утвердить каждую главу и всю рукопись."
+        jobs = await list_owner_illustration_jobs(
+            story_id=story_id, owner_id=callback.from_user.id,
         )
-    lang = await selected_language(callback.from_user)
-    rows.append([help_button(lang, "art", story_id)])
+        completed = sum(
+            job.status == JobStatus.COMPLETED and job.premium_manifest_fingerprint is None
+            for job in jobs
+        )
+        if jobs:
+            text = f"🎨 Готово иллюстраций: {completed} из {len(jobs)}."
+            if completed:
+                rows.append([InlineKeyboardButton(
+                    text="🎨 Посмотреть иллюстрации", callback_data=f"ll_art_view:{story_id}",
+                )])
+        elif not disclosure.ready:
+            text = "✅ Рукопись утверждена. Генерация иллюстраций пока не настроена."
+        elif not consent_allows_image_ai(draft.image_ai_consent, disclosure):
+            text = "✅ Рукопись утверждена. Нужно отдельное согласие на AI-изображения."
+            rows.append([InlineKeyboardButton(
+                text="▶ Согласие на AI-изображения", callback_data=f"ll_art_notice:{story_id}",
+            )])
+        else:
+            text = (
+                f"🎨 Рукопись утверждена. Иллюстраций для подготовки: {len(scenes)}. "
+                "Подтвердите постановку в очередь."
+            )
+            rows.append([InlineKeyboardButton(
+                text="🎨 Подтвердить генерацию иллюстраций",
+                callback_data=f"ll_art_confirm:{story_id}",
+            )])
+    if not scenes:
+        lang = await selected_language(callback.from_user)
+        rows.append([help_button(lang, "art", story_id)])
+        text += "\n\n" + stage_message(lang, "art")
     rows.extend(_navigation(story_id).inline_keyboard)
     await callback.message.answer(
-        text + "\n\n" + stage_message(lang, "art"),
-        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
     await callback.answer()
+
+
+def _notice_tag(notice: str) -> str:
+    return hashlib.sha256(notice.encode()).hexdigest()[:16]
+
+
+@router.callback_query(F.data.startswith("ll_art_notice:"))
+async def show_art_notice(callback: CallbackQuery) -> None:
+    story_id = _parse_id(callback)
+    if story_id is None or callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Откройте книгу в личном чате", show_alert=True)
+        return
+    draft = await _load_owned(story_id, callback.from_user.id)
+    disclosure = configured_image_ai_disclosure()
+    if draft is None or not disclosure.ready or not approved_scene_ids(draft):
+        await callback.answer("Согласие на иллюстрации недоступно", show_alert=True)
+        return
+    if not consent_status(draft.consent)["terms_accepted"]:
+        await callback.answer("Сначала примите условия книги", show_alert=True)
+        return
+    notice = disclosure.notice()
+    await callback.message.answer(
+        notice, parse_mode=None,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text="✅ Согласен(на) на AI-изображения",
+                callback_data=f"ll_art_accept:{story_id}:{_notice_tag(notice)}",
+            )],
+            [InlineKeyboardButton(
+                text="⬅️ Не соглашаться", callback_data=f"ll_book:{story_id}",
+            )],
+        ]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("ll_art_accept:"))
+async def accept_art_notice(callback: CallbackQuery) -> None:
+    if callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        _, raw_id, tag = (callback.data or "").split(":")
+        story_id = int(raw_id)
+        if story_id <= 0:
+            raise ValueError
+    except ValueError:
+        await callback.answer("Неверная книга", show_alert=True)
+        return
+    disclosure = configured_image_ai_disclosure()
+    if not disclosure.ready or tag != _notice_tag(disclosure.notice()):
+        await callback.answer("Условия изменились. Откройте их заново.", show_alert=True)
+        return
+    owner = callback.from_user.id
+    statement = stories.c.id == story_id, stories.c.owner_id == owner
+    async with async_session_maker() as session:
+        raw = (await session.execute(
+            select(stories.c.data).where(*statement).with_for_update()
+        )).scalar_one_or_none()
+        if raw is None:
+            await callback.answer("Книга не найдена", show_alert=True)
+            return
+        draft = StoryDraft.model_validate_json(raw)
+        try:
+            draft.image_ai_consent = accept_image_ai_consent(
+                provider=disclosure.provider, notice=disclosure.notice(),
+                terms_accepted=bool(consent_status(draft.consent)["terms_accepted"]),
+                disclosure=disclosure,
+            )
+        except (PermissionError, ValueError):
+            await callback.answer("Сначала примите условия книги", show_alert=True)
+            return
+        await session.execute(update(stories).where(*statement).values(
+            data=draft.model_dump_json(), updated_at=datetime.now(UTC),
+        ))
+        await session.commit()
+    await callback.message.answer(
+        "✅ Согласие на AI-изображения сохранено. Генерация не запущена.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="▶ К иллюстрациям", callback_data=f"ll_art_ready:{story_id}",
+            ),
+        ]]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("ll_art_view:"))
+async def show_saved_art(callback: CallbackQuery) -> None:
+    story_id = _parse_id(callback)
+    if story_id is None or callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Откройте книгу в личном чате", show_alert=True)
+        return
+    owner = callback.from_user.id
+    draft = await _load_owned(story_id, owner)
+    if draft is None or draft.graph is None:
+        await callback.answer("Книга не найдена", show_alert=True)
+        return
+    jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
+    completed = {job.scene_id: job for job in jobs if job.status == JobStatus.COMPLETED
+                 and job.premium_manifest_fingerprint is None}
+    if not completed:
+        await callback.answer("Готовых иллюстраций пока нет", show_alert=True)
+        return
+    rows = [
+        [InlineKeyboardButton(
+            text=f"🎨 Глава {node.order}",
+            callback_data=f"ll_art_photo:{story_id}:{node.order}",
+        )]
+        for node in sorted(draft.graph.nodes, key=lambda item: item.order)
+        if node.id in completed
+    ]
+    rows.append([InlineKeyboardButton(
+        text="⬅️ К иллюстрациям", callback_data=f"ll_art_ready:{story_id}",
+    )])
+    await callback.message.answer(
+        "Выберите иллюстрацию.", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("ll_art_photo:"))
+async def read_saved_art(callback: CallbackQuery) -> None:
+    if callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        _, raw_id, raw_order = (callback.data or "").split(":")
+        story_id, order = int(raw_id), int(raw_order)
+        if story_id <= 0 or order <= 0:
+            raise ValueError
+    except ValueError:
+        await callback.answer("Неверная иллюстрация", show_alert=True)
+        return
+    owner = callback.from_user.id
+    draft = await _load_owned(story_id, owner)
+    if draft is None or draft.graph is None:
+        await callback.answer("Книга не найдена", show_alert=True)
+        return
+    scene = next((node for node in draft.graph.nodes if node.order == order), None)
+    jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
+    job = next((job for job in jobs if scene is not None and job.scene_id == scene.id
+                and job.status == JobStatus.COMPLETED
+                and job.premium_manifest_fingerprint is None), None)
+    if job is None:
+        await callback.answer("Иллюстрация не готова", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        store = configured_generated_art_store()
+        key = illustration_key(owner_id=owner, story_id=story_id, job_id=job.job_id)
+        data = await asyncio.to_thread(store.get, key=key)
+    except Exception:
+        await callback.message.answer("Не удалось прочитать сохранённую иллюстрацию.")
+        return
+    await callback.message.answer_document(
+        BufferedInputFile(data, filename=f"chapter-{order}.jpg"),
+        caption=f"Иллюстрация к главе {order}",
+    )
 
 
 @router.callback_query(F.data.startswith("ll_art_confirm:"))
@@ -120,11 +319,19 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
     if not scenes:
         await callback.answer("Сначала утвердите рукопись", show_alert=True)
         return
+    disclosure = configured_image_ai_disclosure()
+    if not disclosure.ready:
+        await callback.answer("Генерация иллюстраций пока не настроена", show_alert=True)
+        return
+    if not consent_allows_image_ai(draft.image_ai_consent, disclosure):
+        await callback.answer("Сначала подтвердите согласие на AI-изображения", show_alert=True)
+        return
     try:
         job_ids = await enqueue_illustration_jobs(
             story_id=story_id,
             owner_id=callback.from_user.id,
             scene_ids=scenes,
+            estimated_cost_usd=0.12 if os.getenv("APP_ENV") == "pilot" else 0.05,
         )
     except (PermissionError, ValueError):
         await callback.answer(
@@ -135,6 +342,10 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
     await callback.message.answer(
         f"🎨 Иллюстрации поставлены в очередь: {len(job_ids)}. "
         "Повторная постановка защищена на уровне базы данных.",
-        reply_markup=_navigation(story_id),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="🎨 Проверить иллюстрации", callback_data=f"ll_art_ready:{story_id}",
+            ),
+        ]]),
     )
     await callback.answer()

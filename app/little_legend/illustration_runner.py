@@ -98,6 +98,7 @@ def directed_scene_for_provider(scene: SceneNode) -> SceneNode:
 async def process_next_illustration(
     *, illustrator: Illustrator, store: GeneratedArtStore,
     policy: JobPolicy | None = None,
+    story_id: int | None = None, job_id: str | None = None,
 ) -> bool:
     """Process at most one job; return False when no claimable job exists.
 
@@ -105,7 +106,11 @@ async def process_next_illustration(
     the job for operator reconciliation rather than risking a second charge.
     """
     policy = policy or JobPolicy()
-    job = await claim_next_illustration_job(policy)
+    job = (
+        await claim_next_illustration_job(policy)
+        if story_id is None and job_id is None
+        else await claim_next_illustration_job(policy, story_id=story_id, job_id=job_id)
+    )
     if job is None:
         return False
     async with async_session_maker() as session:

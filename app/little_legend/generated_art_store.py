@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from app.little_legend.illustrated_pdf import MAX_IMAGE_BYTES
 
@@ -53,13 +54,21 @@ class GeneratedArtS3Settings:
 class S3GeneratedArtStore:
     def __init__(self, settings: GeneratedArtS3Settings) -> None:
         import boto3
+        from botocore.config import Config
 
         self._bucket = settings.bucket
+        hostname = urlsplit(settings.endpoint_url).hostname or ""
+        opts = {"config": Config(s3={"addressing_style": "virtual"})} if (
+            hostname.endswith(".storageapi.dev")
+        ) else {}
         self._client = boto3.client(
             "s3", endpoint_url=settings.endpoint_url, region_name=settings.region,
             aws_access_key_id=settings.access_key_id,
-            aws_secret_access_key=settings.secret_access_key,
+            aws_secret_access_key=settings.secret_access_key, **opts,
         )
+
+    def verify_bucket_access(self) -> None:
+        self._client.head_bucket(Bucket=self._bucket)
 
     @staticmethod
     def _validate_key(key: str) -> None:
