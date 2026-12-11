@@ -326,6 +326,9 @@ async def show_little_legend_mode(callback: CallbackQuery) -> None:
 @router.callback_query(F.data == "ll_books")
 async def list_my_little_legend_books(callback: CallbackQuery) -> None:
     """Telegram-native owner-scoped list; no child profile or manuscript leaks."""
+    if callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
     owner_id = callback.from_user.id
     async with async_session_maker() as session:
         rows = (await session.execute(
@@ -343,7 +346,7 @@ async def list_my_little_legend_books(callback: CallbackQuery) -> None:
     ]
     buttons.append([InlineKeyboardButton(
         text=text_for(lang, "⬅️ До продуктів", "⬅️ К продуктам", "⬅️ Back to products"),
-        callback_data="back_to_products",
+        callback_data="prod_little_legend" if os.getenv("APP_ENV") == "pilot" else "back_to_products",
     )])
     message = text_for(
         lang, "📚 Ваші книги", "📚 Ваши книги", "📚 Your books",
@@ -450,16 +453,36 @@ async def show_little_legend_book(callback: CallbackQuery) -> None:
             primary = (f"▶ Продолжить: {first[0]}", first[1])
         else:
             primary = ("📊 Проверить производство", f"ll_checkpoint:{story_id}")
-        buttons.append([InlineKeyboardButton(
-            text=primary[0], callback_data=primary[1],
-        )])
+        pilot = (
+            os.getenv("APP_ENV") == "pilot"
+            and os.getenv("LL_PILOT_COVER_STORY_ID") != str(story_id)
+        )
+        extra = ""
+        if pilot and primary[1].startswith("ll_writer_start:"):
+            from app.little_legend.writer_queue_status import active_writer_chapters
+
+            waiting = await active_writer_chapters(owner_id=owner_id, story_id=story_id)
+            if waiting:
+                primary = ("📖 Проверить главы", f"ll_manuscript_review:{story_id}")
+                extra = f"В очереди: {waiting}. Повторно запускать не нужно."
+        buttons.append([InlineKeyboardButton(text=primary[0], callback_data=primary[1])])
+        if pilot:
+            # Keep optional production tools off the main customer path.
+            logger.info("little_legend_flow event=book story_id=%d action=%s", story_id, primary[1].split(":")[0])
+            buttons.append([InlineKeyboardButton(text="⬅️ Мои книги", callback_data="ll_books")])
+            text = f"📖 Книга №{story_id} · {draft.title}\n{status_text}\n\n{primary[0]}"
+            if extra:
+                text += "\n" + extra
+            await callback.message.answer(
+                text, parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            )
+            await callback.answer()
+            return
         buttons.append([InlineKeyboardButton(
             text="⚙️ Дополнительные действия",
             callback_data=f"ll_book_tools:{story_id}",
         )])
-    buttons.append([InlineKeyboardButton(
-        text="⬅️ Мои книги", callback_data="ll_books",
-    )])
+    buttons.append([InlineKeyboardButton(text="⬅️ Мои книги", callback_data="ll_books")])
     await callback.message.answer(
         f"📖 Книга №{story_id} · {status_text}\n"
         f"Выполнено {complete} из {len(steps)} обязательных этапов\n\n"

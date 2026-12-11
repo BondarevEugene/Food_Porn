@@ -1,0 +1,166 @@
+"""Durable intake for the two Little Legend Telegram paths."""
+from __future__ import annotations
+
+import re
+import secrets
+from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    DateTime,
+    MetaData,
+    String,
+    Table,
+    Text,
+    delete,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from app.little_legend.client_sketch import ParentSketch, outline_from_sketch
+from app.little_legend.hero_secret import HeroSecret
+from app.little_legend.router import StoryDraft
+from app.little_legend.story_modes import (
+    ClassicSource,
+    SimpleBrief,
+    StoryEntry,
+    StoryMode,
+)
+
+metadata = MetaData()
+intakes = Table(
+    "little_legend_pilot_intakes", metadata,
+    Column("owner_id", BigInteger, primary_key=True),
+    Column("flow_key", String(20), nullable=False),
+    Column("payload", Text, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+CATALOG = {
+    "hare": (
+        ("Заєць і черепаха", "Заяц и черепаха", "The Hare and the Tortoise"),
+        ("Черепаха", "Черепаха", "Tortoise"),
+        (
+            ("Герой приймає виклик зайця і виходить на старт.", "Герой принимает вызов зайца и выходит на старт.",
+             "The hero accepts the hare's challenge and joins the race."),
+            ("Заєць зупиняється відпочити, а герой продовжує шлях.", "Заяц останавливается отдохнуть, а герой идёт дальше.",
+             "The hare stops to rest while the hero keeps going."),
+            ("Послідовність допомагає герою дістатися фінішу першим.",
+             "Упорство помогает герою первым добраться до финиша.", "The hero's persistence wins the race."),
+        ),
+    ),
+    "lion": (
+        ("Лев і миша", "Лев и мышь", "The Lion and the Mouse"),
+        ("Миша", "Мышь", "Mouse"),
+        (
+            ("Лев відпускає маленького героя, який випадково його розбудив.",
+             "Лев отпускает маленького героя, который случайно его разбудил.",
+             "The lion frees the little hero who accidentally woke him."),
+            ("Лев потрапляє в пастку, і герой вирішує його виручити.",
+             "Лев попадает в ловушку, и герой решает его выручить.",
+             "The lion is trapped and the hero decides to help."),
+            ("Герой звільняє лева, і вони стають друзями.",
+             "Герой освобождает льва, и они становятся друзьями.", "The hero frees the lion and they become friends."),
+        ),
+    ),
+}
+SOURCE_NOTE = (
+    "Original retelling of an ancient fable as documented in https://www.gutenberg.org/ebooks/21. "
+    "Only the traditional plot is used; no translation, illustrations or modern edition assets."
+)
+
+
+def story_moments(idea: str) -> list[str]:
+    parts = [part.strip(" \t\r\n-•") for part in re.split(r"(?<=[.!?])\s+|\n+", idea)]
+    return [part for part in parts if part]
+
+
+class Intake(BaseModel):
+    mode: Literal["classic", "original"]
+    step: Literal["source", "hero", "idea", "secret", "review"]
+    lang: Literal["uk", "ru", "en"] = "ru"
+    classic: Literal["hare", "lion"] | None = None
+    hero: str = Field(default="", max_length=60)
+    idea: str = Field(default="", max_length=900)
+    secret: HeroSecret | None = None
+
+    @property
+    def locale(self) -> int:
+        return {"uk": 0, "ru": 1, "en": 2}[self.lang]
+
+    @property
+    def title(self) -> str:
+        if self.classic:
+            return f"{CATALOG[self.classic][0][self.locale]} · {self.hero}"
+        return (f"Казка про {self.hero}", f"Сказка про {self.hero}", f"{self.hero}'s story")[self.locale]
+
+    def to_draft(self) -> StoryDraft:
+        if self.step != "review" or not self.hero:
+            raise ValueError("Incomplete intake")
+        language = self.locale
+        if self.mode == "classic":
+            if self.classic is None:
+                raise ValueError("Missing classic")
+            title, original, moments = CATALOG[self.classic]
+            events = [event[language] for event in moments]
+            chosen = ClassicSource(
+                title=title[language], original_hero=original[language], child_hero=self.hero,
+                public_domain_verified=True, source_version="Ancient fable; original retelling",
+                verification_note=SOURCE_NOTE,
+            )
+            entry = StoryEntry(mode=StoryMode.CLASSIC, classic=chosen)
+        else:
+            if not self.idea:
+                raise ValueError("Missing idea")
+            events = story_moments(self.idea)
+            entry = None
+        brief = SimpleBrief(child_hero=self.hero, characters=[self.hero], events=events, hero_secret=self.secret)
+        premise = (
+            f"Головний герой: {self.hero}. Напиши історію українською.",
+            f"Главный герой: {self.hero}. Напиши историю на русском.",
+            f"Main character: {self.hero}. Write the story in English.",
+        )[language]
+        sketch = ParentSketch(
+            premise=premise, moments=events, hero_secret=self.secret,
+            emotional_safety=(
+                "Retell only the approved ancient fable's plot in new words; do not copy any translation."
+                if self.mode == "classic" else ""
+            ),
+        )
+        outline = outline_from_sketch(sketch, chapter_count=max(3, len(events)))
+        return StoryDraft(
+            title=self.title, hero=self.hero, entry=entry or StoryEntry(mode=StoryMode.BRIEF, brief=brief),
+            parent_sketch=sketch, graph=outline.graph, design=outline.design,
+            setup="; ".join(events),
+        )
+
+
+async def load(session, owner: int, *, lock: bool = False) -> tuple[str, Intake] | None:
+    query = select(intakes.c.flow_key, intakes.c.payload).where(intakes.c.owner_id == owner)
+    row = (await session.execute(query.with_for_update() if lock else query)).one_or_none()
+    return (row.flow_key, Intake.model_validate_json(row.payload)) if row else None
+
+
+async def open_intake(session, owner: int, draft: Intake) -> tuple[str, Intake]:
+    await session.execute(pg_insert(intakes).values(
+        owner_id=owner, flow_key=secrets.token_urlsafe(9), payload=draft.model_dump_json(),
+        updated_at=datetime.now(UTC),
+    ).on_conflict_do_nothing(index_elements=["owner_id"]))
+    saved = await load(session, owner, lock=True)
+    if saved is None:
+        raise RuntimeError("Intake could not be opened")
+    return saved
+
+
+async def store(session, owner: int, key: str, draft: Intake) -> None:
+    await session.execute(update(intakes).where(
+        intakes.c.owner_id == owner, intakes.c.flow_key == key,
+    ).values(payload=draft.model_dump_json(), updated_at=datetime.now(UTC)))
+
+
+async def remove(session, owner: int, key: str) -> None:
+    await session.execute(delete(intakes).where(intakes.c.owner_id == owner, intakes.c.flow_key == key))

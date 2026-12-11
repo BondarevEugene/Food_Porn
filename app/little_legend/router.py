@@ -257,25 +257,29 @@ async def list_stories(owner: Annotated[int, Depends(_owner)]):
     return [dict(row) for row in rows]
 
 
-@router.post("/api/stories", status_code=201)
-async def create_story(draft: StoryDraft, owner: Annotated[int, Depends(_owner)]):
+async def insert_story_with_budget(session, draft: StoryDraft, *, owner: int) -> int:
+    """Create the story and its budget within the caller's transaction."""
     from app.little_legend.story_budget_provision import (
         configured_book_budget_micro_usd,
         provision_story_budget,
     )
 
-    budget_ceiling = configured_book_budget_micro_usd()
-    now = datetime.now(UTC)
+    result = await session.execute(insert(stories).values(
+        owner_id=owner, title=draft.title, hero=draft.hero,
+        data=draft.model_dump_json(), updated_at=datetime.now(UTC),
+    ).returning(stories.c.id))
+    story_id = result.scalar_one()
+    await provision_story_budget(
+        session, story_id=story_id, owner_id=owner,
+        limit_micro_usd=configured_book_budget_micro_usd(),
+    )
+    return story_id
+
+
+@router.post("/api/stories", status_code=201)
+async def create_story(draft: StoryDraft, owner: Annotated[int, Depends(_owner)]):
     async with async_session_maker() as session:
-        result = await session.execute(insert(stories).values(
-            owner_id=owner, title=draft.title, hero=draft.hero,
-            data=draft.model_dump_json(), updated_at=now
-        ).returning(stories.c.id))
-        story_id = result.scalar_one()
-        await provision_story_budget(
-            session, story_id=story_id, owner_id=owner,
-            limit_micro_usd=budget_ceiling,
-        )
+        story_id = await insert_story_with_budget(session, draft, owner=owner)
         await session.commit()
     return {"id": story_id}
 

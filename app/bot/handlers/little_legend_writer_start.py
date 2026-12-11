@@ -1,6 +1,7 @@
 """Telegram-native parental terms and explicit chapter queue start."""
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 
 from aiogram import F, Router
@@ -20,6 +21,7 @@ from app.little_legend.consent import (
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.sketch_enqueue import enqueue_sketch_chapters
 from app.little_legend.telegram_writer_readiness import chapter_readiness
+from app.little_legend.writer_queue_status import active_writer_chapters
 
 router = Router(name="little_legend_writer_start")
 router.include_router(child_plot_router)
@@ -126,6 +128,12 @@ async def show_writer_start(callback: CallbackQuery) -> None:
         )
         await callback.answer()
         return
+    pending = 0
+    if os.getenv("APP_ENV") == "pilot":
+        pending = await active_writer_chapters(owner_id=callback.from_user.id, story_id=story_id)
+    if pending:
+        await _existing_writer_queue(callback, story_id)
+        return
     if draft.writer_job_ids:
         await callback.message.answer(
             "📖 Для этой книги уже создавались задания на написание. "
@@ -172,6 +180,17 @@ async def show_writer_start(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+async def _existing_writer_queue(callback: CallbackQuery, story_id: int) -> None:
+    await callback.message.answer(
+        "Главы уже в очереди. Повторно запускать не нужно.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            _button("📖 Проверить главы", f"ll_manuscript_review:{story_id}"),
+            _button("⬅️ К книге", f"ll_book:{story_id}"),
+        ]),
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("ll_writer_confirm:"))
 async def confirm_writer_start(callback: CallbackQuery) -> None:
     story_id = _id(callback)
@@ -193,6 +212,9 @@ async def confirm_writer_start(callback: CallbackQuery) -> None:
             story_id=story_id, owner_id=callback.from_user.id,
         )
     except HTTPException as exc:
+        if exc.status_code == 409 and exc.detail == "Story already has pending writing jobs":
+            await _existing_writer_queue(callback, story_id)
+            return
         await callback.message.answer(
             "⚠️ Не удалось запустить написание: "
             f"{exc.detail}. Данные книги сохранены.",

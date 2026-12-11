@@ -124,6 +124,10 @@ def create_dispatcher(settings: Settings, database: Database, pipeline: MenuPipe
     dispatcher["settings"] = settings
     dispatcher["session_factory"] = database.session_factory
     dispatcher["pipeline"] = pipeline
+    if settings.app_env == "pilot":
+        from app.bot.handlers.little_legend_pilot_flow import router as pilot_flow_router
+
+        dispatcher.include_router(pilot_flow_router)
     # Порядок важен: сохраняем приоритет обработчиков действующего бота.
     dispatcher.include_routers(
         admin_router,
