@@ -110,5 +110,27 @@ async def test_pdf_delivered_as_telegram_document_in_owner_chat(monkeypatch):
     await ui.send_pilot_pdf(callback)
     own_story.assert_awaited_once_with(2, 9)
     sent = callback.message.answer_document.await_args.args[0]
-    assert sent.filename == "Little-Legend-2.pdf"
+    assert sent.filename == "Little-Legend-2-v2.pdf"
     assert sent.data.startswith(b"%PDF-")
+
+
+
+def test_copy_edits_leave_approved_plan_and_other_books_untouched():
+    draft, *_ = fixture_book()
+    nodes = [
+        node.model_copy(update={"title": label})
+        for node, label in zip(draft.graph.nodes, (
+            "Кто герой и чего он хочет?", "Какая улика меняет цель?",
+            "Что оказалось не таким, как думали?", "Какой план выберет герой?",
+        ), strict=True)
+    ]
+    draft = draft.model_copy(update={
+        "hero": "Николай", "title": "Сказка про Николай",
+        "graph": draft.graph.model_copy(update={"nodes": nodes}),
+    })
+    title, names = pilot_pdf.pilot_pdf_labels(draft, story_id=2)
+    assert title == "Сказка про Николая"
+    assert names[nodes[0].id] == "В поисках говорящего меча"
+    assert names[nodes[-1].id] == "Амулет дружбы"
+    assert draft.graph.nodes[0].title == "Кто герой и чего он хочет?"
+    assert pilot_pdf.pilot_pdf_labels(draft, story_id=3) == ("Сказка про Николай", {})

@@ -34,7 +34,12 @@ from app.little_legend.image_ai_consent import (
     consent_allows_image_ai,
 )
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
-from app.little_legend.pilot_pdf import approved_pilot_pdf_assets, assemble_pilot_pdf
+from app.little_legend.pilot_pdf import (
+    approved_pilot_pdf_assets,
+    assemble_pilot_pdf,
+    pilot_pdf_labels,
+)
+from app.little_legend.pilot_pdf_client import request_pilot_pdf
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -331,7 +336,8 @@ async def read_saved_art(callback: CallbackQuery) -> None:
         key = illustration_key(owner_id=owner, story_id=story_id, job_id=job.job_id)
         data = await asyncio.to_thread(store.get, key=key)
         if order == 0:
-            data = await asyncio.to_thread(typeset_cover, data, draft.title)
+            title, _ = pilot_pdf_labels(draft, story_id=story_id)
+            data = await asyncio.to_thread(typeset_cover, data, title)
     except Exception:
         await callback.message.answer("Не удалось прочитать сохранённую иллюстрацию.")
         return
@@ -414,12 +420,15 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
     _pdf_in_progress.add(identity)
     try:
         await callback.answer("Собираю PDF из готовых материалов")
-        jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
         try:
-            data = await asyncio.to_thread(
-                assemble_pilot_pdf, draft, owner_id=owner, story_id=story_id, jobs=jobs,
-                store=configured_generated_art_store(),
-            )
+            if os.getenv("LL_PILOT_PDF_WORKER_URL"):
+                data = await request_pilot_pdf(story_id=story_id, owner_id=owner)
+            else:
+                jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
+                data = await asyncio.to_thread(
+                    assemble_pilot_pdf, draft, owner_id=owner, story_id=story_id, jobs=jobs,
+                    store=configured_generated_art_store(),
+                )
         except PermissionError:
             await callback.message.answer("Нужны утверждённые главы, обложка и четыре готовые картинки.")
             return
@@ -427,7 +436,7 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
             await callback.message.answer("Не удалось собрать PDF. Материалы книги сохранены.")
             return
         await callback.message.answer_document(
-            BufferedInputFile(data, filename=f"Little-Legend-{story_id}.pdf"),
+            BufferedInputFile(data, filename=f"Little-Legend-{story_id}-v2.pdf"),
             caption="Готовая книга: обложка и четыре иллюстрированные главы.",
         )
     finally:
