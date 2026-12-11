@@ -14,6 +14,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.little_legend.generated_art_store import GeneratedArtS3Settings
+from app.little_legend.likeness_review import likeness_enabled
 from app.little_legend.neon_photo_vault import NeonVaultMetadataRepository
 from app.little_legend.neon_premium_photo_consent import NeonPremiumPhotoConsentRepository
 from app.little_legend.premium_photo_consent import (
@@ -86,8 +87,13 @@ async def photo_notice(callback: CallbackQuery, state: FSMContext) -> None:
         ll_photo_story_id=story_id, ll_photo_notice=disclosure.notice(),
     )
     await callback.message.answer(
-        disclosure.notice() + "\n\nПодтверждаю, что являюсь родителем "
-        "или законным представителем ребёнка.",
+        disclosure.notice() + (
+            "\n\nПодтверждаю: это моё фото, либо взрослый человек на снимке "
+            "разрешил его использовать. Для несовершеннолетнего подтверждаю, "
+            "что я его родитель или законный представитель."
+            if likeness_enabled() else "\n\nПодтверждаю, что являюсь родителем "
+            "или законным представителем ребёнка."
+        ),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(
                 text="✅ Согласен(на) на передачу фото",
@@ -129,7 +135,7 @@ async def photo_accept(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(PhotoUpload.waiting)
     await state.update_data(ll_photo_story_id=story_id)
     await callback.message.answer(
-        "📷 Отправьте одно фото ребёнка как фотографию в этот чат. "
+        "📷 Отправьте одно фото героя как фотографию в этот чат. "
         "Для отмены используйте /cancel_photo. Максимум 12 МБ."
     )
     await callback.answer()
@@ -180,6 +186,14 @@ async def receive_photo(message: Message, state: FSMContext) -> None:
         await message.answer("⚠️ Не удалось сохранить фото. Попробуйте позже.")
         return
     await state.clear()
+    if likeness_enabled():
+        await message.answer(
+            "Фото сохранено. Можно подготовить пробную обложку.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="К пробной обложке", callback_data=f"lh_show:{story_id}",
+            )]]),
+        )
+        return
     await message.answer(
         f"✅ Фото сохранено приватно для книги #{story_id}. "
         f"Код фотографии: {asset.asset_id}. "

@@ -38,6 +38,7 @@ from app.little_legend.image_ai_consent import (
     configured_image_ai_disclosure,
     consent_allows_image_ai,
 )
+from app.little_legend.likeness_review import likeness_enabled
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
 from app.little_legend.pilot_navigation import linear_pilot
 from app.little_legend.pilot_pdf import (
@@ -137,6 +138,11 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
         jobs = await list_owner_illustration_jobs(
             story_id=story_id, owner_id=callback.from_user.id,
         )
+        if likeness_enabled() and any(job.likeness_review for job in jobs):
+            from app.bot.handlers.little_legend_likeness import likeness_screen
+
+            await likeness_screen(callback.model_copy(update={"data": f"lh_show:{story_id}"}))
+            return
         completed = sum(
             job.status == JobStatus.COMPLETED and job.premium_manifest_fingerprint is None
             for job in jobs
@@ -193,6 +199,10 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                 text="▶ Согласие на AI-изображения", callback_data=f"ll_art_notice:{story_id}",
             )])
         else:
+            if likeness_enabled():
+                rows.append([InlineKeyboardButton(
+                    text="📷 Сделать по фото", callback_data=f"lh_show:{story_id}",
+                )])
             scope = (
                 f"Обложка и {len(scenes)} иллюстрации к главам."
                 if _pilot_cover_enabled(story_id)
@@ -206,7 +216,7 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                 text += " На пилоте работу запускает оператор; возможны расходы на AI."
 
             rows.append([InlineKeyboardButton(
-                text="🎨 Подтвердить генерацию иллюстраций",
+                text=("Продолжить без фото" if likeness_enabled() else "🎨 Подтвердить генерацию иллюстраций"),
                 callback_data=f"ll_art_confirm:{story_id}",
             )])
     if not scenes:

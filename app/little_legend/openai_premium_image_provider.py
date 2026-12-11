@@ -40,11 +40,18 @@ class OpenAIPremiumImageProvider:
             raise PermissionError("Reference identity mismatch")
         if not reference.image_jpeg.startswith(bytes((255, 216, 255))):
             raise ValueError("Identity reference must be sanitized JPEG")
+        identity = (
+            "Use the approved hero illustration as the exact character reference. "
+            "Preserve facial proportions, age, expression and hair as closely as "
+            "possible while drawing a new scene, pose and clothing. "
+            if reference.approved_illustration else
+            "Use the attached private portrait only as an identity reference. "
+            "Preserve recognizable facial features and apparent age; do not paste the photo. "
+        )
         prompt = (
             "Create one premium illustrated children's storybook scene. "
-            "Use the attached private child portrait only as an identity "
-            "reference for the protagonist; do not paste the photograph, "
-            "make a collage, or repeat the same pose. "
+            f"{identity}"
+            "Do not make a collage or repeat the same pose. "
             "Keep the entire head visible with safe margins, no text, "
             "no watermark. Preserve consistent recognizable facial traits. "
             f"Genre: {plan.genre.value}. "

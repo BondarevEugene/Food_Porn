@@ -128,6 +128,7 @@ async def inspect_paid_release(
         )).scalars().all()
     draft = StoryDraft.model_validate_json(raw)
     jobs = [IllustrationJob.model_validate_json(payload) for payload in payloads]
+    jobs = [job for job in jobs if not job.likeness_rejected]
     return assess_paid_release(
         quote_id=quote_id, draft=draft, payment_verified=verified,
         fulfillment_status=status, art_jobs=jobs,

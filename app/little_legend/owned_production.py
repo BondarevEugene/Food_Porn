@@ -70,6 +70,7 @@ async def load_owned_production(*, owner_id: int, story_id: int) -> OwnedProduct
         decision.parent_final_approval,
     ))
     jobs = [IllustrationJob.model_validate_json(payload) for payload in rows]
+    jobs = [job for job in jobs if not job.likeness_rejected]
     return OwnedProduction(
         owner_id=owner_id, story_id=story_id,
         title=draft.title, dedication=draft.dedication,

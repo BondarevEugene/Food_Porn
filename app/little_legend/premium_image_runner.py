@@ -5,16 +5,20 @@ dispatch fence. No provider call occurs before the durable fence commits.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from app.little_legend.generated_art_store import (
     GeneratedArtStore,
+    illustration_key,
     save_generated_illustration,
+    validate_generated_art,
 )
 from app.little_legend.illustration_provider_receipts import IllustrationProviderResult
 from app.little_legend.illustration_queue_store import IllustrationJob
 from app.little_legend.image_safety import sanitize_image
+from app.little_legend.likeness_review import COVER, art_digest
 from app.little_legend.premium_batch_manifest import (
     PremiumArtRequest,
     PremiumBatchManifest,
@@ -71,10 +75,24 @@ async def run_premium_image_job(
             or request.estimated_micro_usd
             != round(job.estimated_cost_usd * 1_000_000)):
         raise PermissionError("Premium request revision or cost changed")
-    reference = await load_private_premium_reference(
-        reader=reference_reader, owner_id=job.owner_id,
-        story_id=job.story_id, request=request,
-    )
+    if job.likeness_review and job.scene_id != COVER:
+        if not job.likeness_cover_job_id or not job.likeness_digest:
+            raise PermissionError("An approved cover is required")
+        key = illustration_key(
+            owner_id=job.owner_id, story_id=job.story_id, job_id=job.likeness_cover_job_id,
+        )
+        data = await asyncio.to_thread(store.get, key=key)
+        validate_generated_art(data)
+        if art_digest(data) != job.likeness_digest:
+            raise PermissionError("Approved visual reference has changed")
+        reference = PrivatePremiumReference(
+            reference_id=request.reference_id, image_jpeg=data, approved_illustration=True,
+        )
+    else:
+        reference = await load_private_premium_reference(
+            reader=reference_reader, owner_id=job.owner_id,
+            story_id=job.story_id, request=request,
+        )
     # The durable dispatch fence rechecks the live story, parental consent,
     # identity, budget and lease under database locks before this paid call.
     fenced = await fence_dispatch(
