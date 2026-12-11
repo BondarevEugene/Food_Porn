@@ -15,6 +15,7 @@ from app.bot.handlers.little_legend_context_help import (
 )
 from app.bot.handlers.wallpaper import text_for
 from app.database.session import async_session_maker
+from app.little_legend.pilot_navigation import linear_pilot
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.story_modes import StoryMode
 from app.little_legend.telegram_writer_readiness import chapter_readiness
@@ -103,8 +104,15 @@ async def show_outline(callback: CallbackQuery) -> None:
         )
     else:
         status = "\n\n✅ План уже утверждён." if draft.outline_approved and draft.entry.plan_approved else ""
-        keyboard.inline_keyboard.insert(-1, [help_button(lang, "outline", story_id)])
-        message = escape(_preview(draft) + status) + "\n\n" + stage_message(lang, "outline")
+        if linear_pilot(story_id):
+            if draft.outline_approved and draft.entry.plan_approved:
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="▶ Проверить героя", callback_data=f"ll_hero_review:{story_id}"),
+                ]])
+            message = escape(_preview(draft) + status)
+        else:
+            keyboard.inline_keyboard.insert(-1, [help_button(lang, "outline", story_id)])
+            message = escape(_preview(draft) + status) + "\n\n" + stage_message(lang, "outline")
     await callback.message.answer(
         message, parse_mode="HTML", reply_markup=keyboard,
     )
@@ -152,7 +160,8 @@ async def approve_outline(callback: CallbackQuery) -> None:
         "✅ План утверждён. Это не запускает платную генерацию. "
         "Для написания глав ещё нужны профиль героя и согласие на AI.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="▶ Продолжить создание книги", callback_data=f"ll_book:{story_id}")],
+            [InlineKeyboardButton(text="▶ Проверить героя" if linear_pilot(story_id) else "▶ Продолжить создание книги",
+                                callback_data=f"ll_hero_review:{story_id}" if linear_pilot(story_id) else f"ll_book:{story_id}")],
         ]),
     )
     await callback.answer()

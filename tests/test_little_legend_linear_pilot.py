@@ -1,0 +1,167 @@
+"""Walk the actual Telegram callbacks on an isolated database, no providers."""
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import MetaData, func, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.bot.handlers import little_legend as books
+from app.bot.handlers import little_legend_editorial as editorial
+from app.bot.handlers import little_legend_illustrations as art
+from app.bot.handlers import little_legend_manuscript as review
+from app.bot.handlers import little_legend_outline as outline
+from app.bot.handlers import little_legend_pilot_flow as entry
+from app.bot.handlers import little_legend_writer_start as writer
+from app.little_legend import (
+    manuscript_repository,
+    pilot_language,
+    sketch_enqueue,
+    writer_queue_status,
+)
+from app.little_legend.book_budget_store import book_budgets
+from app.little_legend.illustration_queue_store import IllustrationJob
+from app.little_legend.pilot_intake import intakes
+from app.little_legend.pilot_language import preferences
+from app.little_legend.release_delivery import DeliveryStatus
+from app.little_legend.router import StoryDraft, stories
+from app.little_legend.story_writer import ChapterDraft, StoryManuscript
+from app.little_legend.writer_queue_store import writer_jobs
+
+
+def button(message):
+    return message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["original", "classic"])
+async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, mode, tmp_path):
+    monkeypatch.setenv("APP_ENV", "pilot")
+    monkeypatch.setenv("LL_PILOT_COVER_STORY_ID", "2")
+    for key, value in {
+        "PROVIDER": "Test model", "LEGAL_ENTITY": "Test company", "COUNTRIES": "Ukraine",
+        "RETENTION": "Test retention", "PRIVACY_URL": "https://example.com/privacy", "CONSENT_ENABLED": "true",
+    }.items():
+        monkeypatch.setenv(f"LL_TEXT_AI_{key}", value)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'linear.db'}")
+    metadata = MetaData()
+    for table in (stories, book_budgets, intakes, preferences, writer_jobs):
+        table.to_metadata(metadata)
+    async with engine.begin() as conn:
+        await conn.run_sync(metadata.create_all)
+    sessions = async_sessionmaker(engine)
+    for module in (books, outline, writer, entry, review, art, editorial, manuscript_repository, pilot_language, sketch_enqueue, writer_queue_status):
+        monkeypatch.setattr(module, "async_session_maker", sessions)
+    monkeypatch.setattr(books, "get_release_manifest", AsyncMock(return_value=None))
+    monkeypatch.setattr(books, "load_owned_production", AsyncMock(side_effect=PermissionError))
+    monkeypatch.setattr(books, "little_legend_language", AsyncMock(return_value="ru"))
+
+    user = SimpleNamespace(id=80)
+    msg = SimpleNamespace(from_user=user, chat=SimpleNamespace(id=80, type="private"), answer=AsyncMock())
+
+    async def tap(handler, action=None):
+        await handler(SimpleNamespace(
+            data=action or button(msg), from_user=user, message=msg, answer=AsyncMock(), bot=None,
+        ))
+
+    try:
+        await entry.start(msg)
+        await tap(entry.choose, f"llp:{mode}")
+        if mode == "classic":
+            await tap(entry.action)
+        msg.text = "Мира"
+        await entry.receive_answer(msg)
+        if mode == "original":
+            msg.text = "Мира находит тропу к маяку."
+            await entry.receive_answer(msg)
+        await tap(entry.action)  # Skip optional secret, then save exactly one book.
+        await tap(entry.action)
+        await tap(outline.show_outline)
+        await tap(outline.approve_outline)
+        assert button(msg) == "ll_hero_review:1"
+        await tap(books.little_legend_hero_review)
+        await tap(books.little_legend_hero_approve)
+        await tap(writer.show_terms)
+        await tap(writer.accept_terms)
+        await tap(books.little_legend_text_notice)
+        await tap(books.little_legend_text_accept)
+        await tap(writer.show_writer_start)
+        assert button(msg) == "ll_writer_confirm:1"
+        async with sessions() as session:
+            assert await session.scalar(select(func.count()).select_from(writer_jobs)) == 0
+        await tap(writer.confirm_writer_start)
+        assert "очередь запускается оператором" in msg.answer.await_args.args[0]
+        assert button(msg) == "ll_books"
+        await entry.start(msg)  # Resume the saved book, not the two creation choices.
+        assert button(msg) == "ll_manuscript_review:1"
+        await tap(review.show_review)
+        assert "очередь запускается оператором" in msg.answer.await_args.args[0]
+        assert button(msg) == "ll_books"
+        await tap(writer.confirm_writer_start, "ll_writer_confirm:1")  # A stale tap does not duplicate requests.
+        async with sessions() as session:
+            draft = StoryDraft.model_validate_json(await session.scalar(select(stories.c.data)))
+            assert await session.scalar(select(func.count()).select_from(writer_jobs)) == len(draft.graph.nodes)
+            draft.manuscript = StoryManuscript(hero_name="Мира", chapters=[
+                ChapterDraft(scene_id=n.id, text="Вымышленная глава для сквозной проверки.")
+                for n in draft.graph.nodes
+            ])
+            await session.execute(update(stories).values(data=draft.model_dump_json()))
+            await session.execute(update(writer_jobs).values(status="completed"))
+            await session.commit()
+
+        await entry.start(msg)
+        await tap(review.show_review)
+        for index in range(len(draft.graph.nodes)):
+            assert button(msg) == f"ll_chapter:1:{index}"
+            await tap(review.show_chapter)
+            await tap(review.approve_one_chapter)
+        assert button(msg) == "ll_manuscript_final:1"
+        await tap(review.approve_final)
+        assert button(msg) == "ll_art_ready:1"
+        # Replaying an old chapter approval cannot unset the final approval.
+        await tap(review.approve_one_chapter, "ll_chapter_approve:1:0")
+        async with sessions() as session:
+            draft = StoryDraft.model_validate_json(await session.scalar(select(stories.c.data)))
+            assert draft.manuscript.parent_approved
+
+        # Stub only the already-produced art and release storage: no provider or Telegram calls.
+        completed = [
+            IllustrationJob(
+                job_id=f"test-art-{i}", story_id=1, owner_id=80, scene_id=chapter.scene_id,
+                expected_revision=chapter.revision, estimated_cost_usd=0,
+                status="completed", provider_dispatched_at=datetime.now(UTC),
+            )
+            for i, chapter in enumerate(draft.manuscript.chapters)
+        ]
+        monkeypatch.setattr(art, "list_owner_illustration_jobs", AsyncMock(return_value=completed))
+        await tap(art.show_art_readiness)
+        assert button(msg) == "ll_editorial:1"
+        await tap(editorial.show_editorial)
+        await tap(editorial.accept_editorial)
+        assert button(msg) == "ll_prepare:1"
+        monkeypatch.setattr(books, "configured_generated_art_store", object)
+        monkeypatch.setattr(books, "configured_private_pdf_store", object)
+        prepared = AsyncMock(return_value=SimpleNamespace(status=DeliveryStatus.READY))
+        monkeypatch.setattr(books, "prepare_owned_release", prepared)
+        await tap(books.prepare_little_legend_book)
+        assert button(msg) == "ll_send:1"
+        monkeypatch.setattr(books, "get_release_manifest", AsyncMock(return_value=prepared.return_value))
+        monkeypatch.setattr(books, "AiogramPDFSender", lambda _: None)
+        delivered = AsyncMock(return_value=SimpleNamespace(status=DeliveryStatus.SENT))
+        monkeypatch.setattr(books, "send_owned_release", delivered)
+        await tap(books.send_little_legend_book)
+        delivered.assert_awaited_once()
+        assert delivered.await_args.kwargs["story_id"] == 1
+        assert delivered.await_args.kwargs["owner_id"] == 80
+    finally:
+        await engine.dispose()
+
+
+def test_queue_status_does_not_confuse_failure_or_waiting_with_generation():
+    waiting = writer_queue_status.WriterProgress(queued=3)
+    blocked = writer_queue_status.WriterProgress(queued=2, failed=1)
+    finished = writer_queue_status.WriterProgress(completed=3)
+    assert "ждут запуска: 3" in waiting.message()
+    assert "Нужна проверка" in blocked.message()
+    assert finished.started and not finished.active

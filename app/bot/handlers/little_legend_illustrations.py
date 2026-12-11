@@ -39,6 +39,7 @@ from app.little_legend.image_ai_consent import (
     consent_allows_image_ai,
 )
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
+from app.little_legend.pilot_navigation import linear_pilot
 from app.little_legend.pilot_pdf import (
     approved_pilot_pdf_assets,
     assemble_pilot_pdf,
@@ -48,6 +49,7 @@ from app.little_legend.pilot_pdf_client import request_pilot_pdf
 from app.little_legend.pilot_pdf_delivery import dispatch_pilot_pdf, get_pilot_delivery
 from app.little_legend.pilot_pdf_events import record_pdf_outcome
 from app.little_legend.production_effect_ledger import EffectStatus
+from app.little_legend.production_readiness import ProductionStage, assess_production
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -139,7 +141,34 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
             job.status == JobStatus.COMPLETED and job.premium_manifest_fingerprint is None
             for job in jobs
         )
-        if jobs:
+        if jobs and linear_pilot(story_id):
+            decision = draft.editorial_decision
+            reviewed = all((
+                decision.hero_fidelity_reviewed, decision.age_appropriateness_reviewed,
+                decision.narrative_continuity_reviewed, decision.parent_final_approval,
+            ))
+            report = assess_production(
+                graph=draft.graph, manuscript=draft.manuscript, jobs=jobs, editorial_approved=reviewed,
+            )
+            text = f"🎨 Актуальных иллюстраций: {report.completed_scenes} из {report.total_scenes}."
+            art_ready = not any(issue.stage == ProductionStage.ILLUSTRATIONS for issue in report.issues)
+            if report.ready_for_export:
+                rows.append([InlineKeyboardButton(text="📘 Собрать PDF", callback_data=f"ll_prepare:{story_id}")])
+            elif art_ready:
+                rows.append([InlineKeyboardButton(
+                    text="▶ Финальная проверка", callback_data=f"ll_editorial:{story_id}",
+                )])
+            elif any(job.status == JobStatus.RUNNING for job in jobs):
+                text += "\nИллюстрации создаются. Книга сохранена."
+            elif any(job.status in (JobStatus.QUEUED, JobStatus.RETRY_WAIT) for job in jobs):
+                text += "\nЗадания сохранены. На пилоте очередь запускается оператором."
+            else:
+                text += "\nНе все изображения готовы. Нужна проверка на стороне пилота."
+            if report.completed_scenes:
+                rows.append([InlineKeyboardButton(
+                    text="Посмотреть иллюстрации", callback_data=f"ll_art_view:{story_id}",
+                )])
+        elif jobs:
             text = f"🎨 Готово иллюстраций: {completed} из {len(jobs)}."
             if completed:
                 rows.append([InlineKeyboardButton(
@@ -173,6 +202,9 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                 f"🎨 Рукопись утверждена. {scope} "
                 "Подтвердите постановку в очередь."
             )
+            if linear_pilot(story_id):
+                text += " На пилоте работу запускает оператор; возможны расходы на AI."
+
             rows.append([InlineKeyboardButton(
                 text="🎨 Подтвердить генерацию иллюстраций",
                 callback_data=f"ll_art_confirm:{story_id}",
@@ -181,7 +213,10 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
         lang = await selected_language(callback.from_user)
         rows.append([help_button(lang, "art", story_id)])
         text += "\n\n" + stage_message(lang, "art")
-    rows.extend(_navigation(story_id).inline_keyboard)
+    if linear_pilot(story_id):
+        rows.append([InlineKeyboardButton(text="📚 Мои книги", callback_data="ll_books")])
+    else:
+        rows.extend(_navigation(story_id).inline_keyboard)
     await callback.message.answer(
         text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
@@ -411,6 +446,16 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
             "Запуск недоступен: проверьте согласия, профиль и статус заказа",
             show_alert=True,
         )
+        return
+    if linear_pilot(story_id):
+        await callback.message.answer(
+            f"🎨 Заданий на изображения: {len(job_ids)}. На пилоте очередь запускается оператором. "
+            "Книга сохранена; повторный запуск не нужен.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📚 Мои книги", callback_data="ll_books"),
+            ]]),
+        )
+        await callback.answer()
         return
     await callback.message.answer(
         f"🎨 В очередь поставлено изображений: {len(job_ids)}. "

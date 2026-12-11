@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 
 from app.database.session import async_session_maker
 from app.little_legend.editorial_review import EditorialDecision
+from app.little_legend.pilot_navigation import linear_pilot
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.story_writer import manuscript_review
 
@@ -141,6 +142,16 @@ async def accept_editorial(callback: CallbackQuery) -> None:
             stories.c.owner_id == callback.from_user.id,
         ).values(data=draft.model_dump_json(), updated_at=datetime.now(UTC)))
         await session.commit()
+    if linear_pilot(story_id):
+        # The assembly action rechecks art freshness and every approval before building.
+        await callback.message.answer(
+            "✅ Финальная проверка сохранена.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📘 Собрать PDF", callback_data=f"ll_prepare:{story_id}"),
+            ]]),
+        )
+        await callback.answer()
+        return
     await callback.message.answer(
         "✅ Финальная проверка сохранена. "
         "Теперь вернитесь к этапам книги: сборка PDF будет доступна "
