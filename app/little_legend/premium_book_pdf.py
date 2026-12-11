@@ -97,6 +97,10 @@ def assemble_premium_book_pdf(
         output, pagesize=A5, leftMargin=45, rightMargin=45,
         topMargin=44, bottomMargin=44, title=title,
         author="Little Legend",
+        # The Telegram delivery ledger keys on the final PDF bytes. Timestamp
+        # metadata must not turn another tap on the same book into a new send.
+        # Preserve existing non-likeness book bytes for already recorded effects.
+        invariant=1 if ordered[0].likeness_review else None,
     )
     heading = ParagraphStyle(
         "PremiumHeading", fontName=font, fontSize=20, leading=29,

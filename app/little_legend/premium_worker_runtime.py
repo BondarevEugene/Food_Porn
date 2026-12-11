@@ -18,6 +18,7 @@ from app.little_legend.illustration_queue_store import (
     IllustrationJob,
     complete_illustration_job,
 )
+from app.little_legend.likeness_review import COVER
 from app.little_legend.premium_dispatch_store import (
     claim_next_premium_illustration_job,
     fence_premium_illustration_dispatch,
@@ -106,12 +107,15 @@ async def run_premium_worker_once(
         reference_ids = {
             request.reference_id for request in context.manifest.requests
         }
-        # Check ALL references before the irreversible provider fence.
-        await dependencies.references.check_access(
-            owner_id=job.owner_id,
-            story_id=job.story_id,
-            reference_ids=reference_ids,
-        )
+        # Likeness chapters need only the approved generated cover. Their
+        # transactional fence still checks current ownership/source/consent,
+        # but must not fetch the original photo bytes again.
+        if not job.likeness_review or job.scene_id == COVER:
+            await dependencies.references.check_access(
+                owner_id=job.owner_id,
+                story_id=job.story_id,
+                reference_ids=reference_ids,
+            )
         await run_restored_premium_image_job(
             job=job,
             provider=dependencies.provider,
