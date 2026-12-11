@@ -56,36 +56,44 @@ def home(lang: str, *, latest: int | None = None) -> tuple[str, InlineKeyboardMa
 
 
 def prompt(key: str, draft: pilot_intake.Intake) -> tuple[str, InlineKeyboardMarkup | None]:
+    text, buttons = _prompt_body(key, draft)
+    steps = ("source", "hero", "secret", "review") if draft.mode == "classic" else (
+        "hero", "idea", "secret", "review",
+    )
+    # Only the intake steps are counted, not production or parental approvals.
+    number = steps.index(draft.step) + 1 if draft.step in steps else 1
+    caption = text_for(draft.lang, "Чернетка", "Черновик", "Draft")
+    return f"{caption} · {number}/{len(steps)}\n\n{text}", buttons
+
+
+def _prompt_body(key: str, draft: pilot_intake.Intake) -> tuple[str, InlineKeyboardMarkup | None]:
     lang = draft.lang
     if draft.step == "source":
-        return text_for(lang, "Оберіть історію.", "Выбери историю.", "Choose a story."), keyboard(*[
+        return text_for(lang, "Оберіть казку зі списку.", "Выбери сказку из списка.", "Pick a tale."), keyboard(*[
             (value[0][draft.locale], f"llp:{key}:{slug}") for slug, value in pilot_intake.CATALOG.items()
         ])
     if draft.step == "hero":
         return text_for(
-            lang, "Як звати героя? Можна вигадане ім’я.", "Как зовут героя? Можно вымышленное имя.",
-            "What is the hero's name? A made-up name is fine.",
+            lang, "Напиши ім’я героя. Можна вигадане.", "Напиши имя героя. Можно вымышленное.",
+            "Type the hero’s name. It can be made up.",
         ), None
     if draft.step == "idea":
         return text_for(
-            lang, "Що має статися? Напиши ідею в кількох реченнях.",
-            "Что должно случиться? Напиши идею в нескольких предложениях.",
-            "What should happen? Describe your idea in a few sentences.",
+            lang, "Що має статися? Опиши це в кількох реченнях.",
+            "Что должно случиться? Опиши в нескольких предложениях.",
+            "What should happen? Describe it in a few sentences.",
         ), None
     if draft.step == "secret":
         return text_for(
-            lang, "Є секрет героя? Назви одну річ або звичку. Без особистих даних.",
-            "Есть секрет героя? Назови одну вещь или привычку. Без личных данных.",
-            "Want a hero's secret? Name one object or habit. Leave out personal details.",
+            lang, "Додай звичку чи улюблену річ героя. Цей крок можна пропустити.",
+            "Добавь привычку или любимую вещь героя. Этот шаг можно пропустить.",
+            "Add a habit or favorite object for the hero. You can skip this step.",
         ), keyboard((text_for(lang, "Пропустити", "Пропустить", "Skip"), f"llp:{key}:skip"))
-    label = text_for(lang, "Секрет додано.", "Секрет добавлен.", "Secret added.") if draft.secret else ""
-    title = draft.title
     return text_for(
-        lang, f"{title}. {label}\nЗбережемо чернетку? Генерація не запуститься.",
-        f"{title}. {label}\nСохраним черновик? Генерация не запустится.",
-        f"{title}. {label}\nSave this draft? This will not start generation.",
-    ), keyboard((text_for(lang, "Зберегти й відкрити план", "Сохранить и открыть план", "Save and review outline"),
-                 f"llp:{key}:save"))
+        lang, "Чернетка готова. Збережи її, щоб переглянути план.",
+        "Черновик готов. Сохрани его, чтобы посмотреть план.",
+        "Your draft is ready. Save it to review the outline.",
+    ), keyboard((text_for(lang, "Зберегти чернетку", "Сохранить черновик", "Save draft"), f"llp:{key}:save"))
 
 
 async def _reply(message: Message, response: tuple[str, InlineKeyboardMarkup | None]) -> None:
@@ -216,7 +224,8 @@ async def action(callback: CallbackQuery) -> None:
             logger.info("little_legend_flow event=saved mode=%s story_id=%d", draft.mode, story_id)
             await callback.answer()
             await _reply(callback.message, (
-                text_for(draft.lang, "Чернетка збережена.", "Черновик сохранён.", "Draft saved."),
+                text_for(draft.lang, "Чернетку збережено. Тепер переглянь план.",
+                         "Черновик сохранён. Теперь посмотри план.", "Draft saved. Next, review the outline."),
                 keyboard((text_for(draft.lang, "Перевірити план", "Проверить план", "Review outline"),
                           f"ll_outline:{story_id}")),
             ))

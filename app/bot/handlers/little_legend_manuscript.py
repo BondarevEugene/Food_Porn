@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -95,9 +96,11 @@ def _pilot_review(story_id: int, draft: StoryDraft, progress: WriterProgress) ->
         for index, node in enumerate(nodes):
             chapter = chapters.get(node.id)
             if chapter is None:
-                text += "\n" + (progress.message() or "Следующая глава пока не готова. Книга сохранена.")
+                text += "\n" + (progress.message() or "Следующая глава пока не готова.")
+                label, action = "Проверить статус", f"ll_chapter_status:{story_id}"
                 break
             if not chapter.approved:
+                text += f"\nТеперь прочитай главу {node.order}."
                 label, action = f"📖 Читать главу {node.order}", f"ll_chapter:{story_id}:{index}"
                 break
         else:
@@ -146,19 +149,53 @@ async def show_review(callback: CallbackQuery) -> None:
         await callback.answer("Книга не найдена", show_alert=True)
 
 
-async def _send_review(message, owner: int, story_id: int) -> bool:
+async def _review_response(owner: int, story_id: int) -> tuple[str, InlineKeyboardMarkup] | None:
     draft = await _owned(story_id, owner)
     if draft is None:
-        return False
+        return None
     if linear_pilot(story_id):
         progress = WriterProgress()
         if draft.manuscript is None or not draft.manuscript.parent_approved:
             progress = await writer_progress(owner_id=owner, story_id=story_id)
-        text, markup = _pilot_review(story_id, draft, progress)
-    else:
-        text, markup = review_text(draft), _markup(story_id, draft)
+        return _pilot_review(story_id, draft, progress)
+    return review_text(draft), _markup(story_id, draft)
+
+
+async def _send_review(message, owner: int, story_id: int) -> bool:
+    result = await _review_response(owner, story_id)
+    if result is None:
+        return False
+    text, markup = result
     await message.answer(text, reply_markup=markup)
     return True
+
+
+@router.callback_query(F.data.startswith("ll_chapter_status:"))
+async def refresh_chapter_status(callback: CallbackQuery) -> None:
+    """Refresh one pilot message instead of adding another waiting screen."""
+    ids = _parse(callback, 1)
+    message = callback.message
+    if (
+        ids is None or message is None or message.chat.type != "private"
+        or message.chat.id != callback.from_user.id or not linear_pilot(ids[0])
+    ):
+        await callback.answer("Открой свою книгу в личном чате.", show_alert=True)
+        return
+    result = await _review_response(callback.from_user.id, ids[0])
+    if result is None:
+        await callback.answer("Книга не найдена", show_alert=True)
+        return
+    text, markup = result
+    try:
+        await message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as error:
+        if "message is not modified" in error.message.casefold():
+            await callback.answer("Пока без изменений")
+            return
+        if "message can't be edited" not in error.message.casefold():
+            raise
+        await message.answer(text, reply_markup=markup)
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("ll_chapter:"))
@@ -204,7 +241,10 @@ async def show_chapter(callback: CallbackQuery) -> None:
             callback_data=f"ll_manuscript_review:{story_id}",
         )])
     await callback.message.answer(
-        "✅ Глава утверждена." if chapter.approved else "Проверьте текст перед утверждением.",
+        "✅ Глава утверждена." if chapter.approved else (
+            "Текст подходит? Утверди главу, чтобы перейти дальше."
+            if linear_pilot(story_id) else "Проверьте текст перед утверждением."
+        ),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
     await callback.answer()

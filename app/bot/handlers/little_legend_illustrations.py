@@ -161,7 +161,7 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
             elif any(job.status == JobStatus.RUNNING for job in jobs):
                 text += "\nИллюстрации создаются. Книга сохранена."
             elif any(job.status in (JobStatus.QUEUED, JobStatus.RETRY_WAIT) for job in jobs):
-                text += "\nЗадания сохранены. На пилоте очередь запускается оператором."
+                text += "\nЗадания сохранены. Картинки ещё не готовы."
             else:
                 text += "\nНе все изображения готовы. Нужна проверка на стороне пилота."
             if report.completed_scenes:
@@ -449,10 +449,9 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
         return
     if linear_pilot(story_id):
         await callback.message.answer(
-            f"🎨 Заданий на изображения: {len(job_ids)}. На пилоте очередь запускается оператором. "
-            "Книга сохранена; повторный запуск не нужен.",
+            f"🎨 Ждём иллюстрации: {len(job_ids)}. Повторно запускать не нужно.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="📚 Мои книги", callback_data="ll_books"),
+                InlineKeyboardButton(text="Проверить иллюстрации", callback_data=f"ll_art_ready:{story_id}"),
             ]]),
         )
         await callback.answer()
