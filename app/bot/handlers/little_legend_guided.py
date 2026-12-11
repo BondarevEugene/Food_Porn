@@ -5,8 +5,12 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import select
 
-from app.little_legend.router import StoryDraft, create_story
+from app.bot.handlers.little_legend_context_help import selected_language
+from app.bot.handlers.wallpaper import text_for
+from app.database.session import async_session_maker
+from app.little_legend.router import StoryDraft, create_story, stories
 from app.little_legend.story_modes import (
     ClassicSource,
     SimpleBrief,
@@ -58,6 +62,58 @@ async def start_guided(callback: CallbackQuery, state: FSMContext) -> None:
         "📖 Шаг 2/5 · Как зовут ребёнка — главного героя?\n"
         "Напишите имя одним сообщением.",
         reply_markup=_buttons(("✖️ Отменить", "ll_intake_cancel")),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("ll_outline_original:"))
+async def start_original_from_classic(callback: CallbackQuery, state: FSMContext) -> None:
+    """Start a separate brief; don't change rights, source draft or photo permissions."""
+    if callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Open this in a private chat.", show_alert=True)
+        return
+    try:
+        story_id = int((callback.data or "").split(":", 1)[1])
+        if story_id <= 0:
+            raise ValueError
+    except (IndexError, ValueError):
+        await callback.answer("Invalid book", show_alert=True)
+        return
+    lang = await selected_language(callback.from_user)
+    async with async_session_maker() as session:
+        raw = await session.scalar(select(stories.c.data).where(
+            stories.c.id == story_id, stories.c.owner_id == callback.from_user.id,
+        ))
+    if raw is None:
+        await callback.answer(
+            text_for(lang, "Книгу не знайдено.", "Книга не найдена.", "Book not found."),
+            show_alert=True,
+        )
+        return
+    draft = StoryDraft.model_validate_json(raw)
+    source = draft.entry.classic
+    if draft.entry.mode != StoryMode.CLASSIC or source is None or source.public_domain_verified:
+        await callback.answer(
+            text_for(lang, "Поверніться до плану книги.", "Вернитесь к плану книги.", "Return to the story plan."),
+            show_alert=True,
+        )
+        return
+
+    await state.clear()
+    # Only the hero name is reused. Don't carry over source text, photos or approvals.
+    await state.update_data(mode=StoryMode.BRIEF, hero=source.child_hero)
+    await state.set_state(BookIntake.characters)
+    await callback.message.answer(
+        text_for(
+            lang,
+            "Ім’я героя збережено. Хто ще буде у вашій історії? Перелічіть через кому.",
+            "Имя героя уже есть. Кто ещё будет в твоей истории? Перечисли через запятую.",
+            "We kept the hero’s name. Who else is in your story? List them separated by commas.",
+        ),
+        reply_markup=_buttons((
+            text_for(lang, "✖️ Скасувати", "✖️ Отменить", "✖️ Cancel"),
+            "ll_intake_cancel",
+        )),
     )
     await callback.answer()
 
