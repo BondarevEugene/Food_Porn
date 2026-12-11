@@ -5,8 +5,11 @@ import asyncio
 import logging
 import os
 import secrets
+import socket
+import sys
 from typing import Annotated
 
+import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -96,9 +99,25 @@ async def _smoke() -> None:
     print(f"PDF smoke passed: story_id={story_id}, bytes={len(pdf)}", flush=True)
 
 
+def _serve() -> None:
+    # Railway and private clients can reach different address families.
+    port = int(os.environ.get("PORT", "8080"))
+    config = uvicorn.Config(app, port=port, access_log=False)
+    with socket.create_server(
+        ("::", port), family=socket.AF_INET6, dualstack_ipv6=True, backlog=32,
+    ) as listener:
+        print(f"PDF API listening (IPv4/IPv6) on port {port}", flush=True)
+        uvicorn.Server(config).run(sockets=[listener])
+
+
 if __name__ == "__main__":
-    try:
-        asyncio.run(asyncio.wait_for(_smoke(), timeout=45))
-    except Exception as exc:
-        print(f"PDF smoke failed: {type(exc).__name__}", flush=True)
-        raise SystemExit(1) from None
+    if sys.argv[1:] == ["--serve"]:
+        _serve()
+    elif not sys.argv[1:]:
+        try:
+            asyncio.run(asyncio.wait_for(_smoke(), timeout=45))
+        except Exception as exc:
+            print(f"PDF smoke failed: {type(exc).__name__}", flush=True)
+            raise SystemExit(1) from None
+    else:
+        raise SystemExit("Usage: pilot_pdf_worker [--serve]")
