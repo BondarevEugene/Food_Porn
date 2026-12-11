@@ -299,7 +299,16 @@ async def test_main_cancellation_stops_real_dispatcher(monkeypatch):
     await bot.session.close()
 
 
-async def test_bookcheck_is_advertised_in_pilot_only():
+async def test_pilot_command_menu_has_only_customer_book_actions():
     bot = SimpleNamespace(set_my_commands=AsyncMock(), set_chat_menu_button=AsyncMock())
     await bootstrap.configure_telegram(bot, SimpleNamespace(miniapp_url="", app_env="pilot"))
-    assert "bookcheck" in {item.command for item in bot.set_my_commands.await_args.args[0]}
+    commands = bot.set_my_commands.await_args.args[0]
+    assert [item.command for item in commands] == ["start", "books", "language"]
+    assert commands[0].description == "Продолжить книгу"
+
+
+async def test_food_porn_keeps_its_own_command_menu():
+    bot = SimpleNamespace(set_my_commands=AsyncMock(), set_chat_menu_button=AsyncMock())
+    await bootstrap.configure_telegram(bot, SimpleNamespace(miniapp_url="", app_env="production"))
+    commands = bot.set_my_commands.await_args.args[0]
+    assert [item.command for item in commands] == ["start", "history", "admin"]

@@ -5,6 +5,8 @@ messages and no mutations of a book or paid-production state.
 """
 from __future__ import annotations
 
+import os
+
 from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
@@ -65,6 +67,10 @@ STAGES = {
 
 async def selected_language(user: object) -> str:
     user_id = getattr(user, "id", None)
+    if os.getenv("APP_ENV") == "pilot" and user_id is not None:
+        from app.little_legend.pilot_language import load_pilot_language
+
+        return await load_pilot_language(user_id)
     if user_id is not None:
         async with async_session_maker() as session:
             saved = (await session.execute(

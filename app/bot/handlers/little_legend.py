@@ -5,7 +5,13 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    WebAppInfo,
+)
 from sqlalchemy import select, update
 
 from app.bot.handlers.little_legend_checkpoint import router as checkpoint_router
@@ -86,6 +92,10 @@ def little_legend_studio_url(configured_url: str) -> str | None:
 async def little_legend_language(user: object) -> str:
     """Use the persisted customer selection, not Telegram device language."""
     user_id = getattr(user, "id", None)
+    if os.getenv("APP_ENV") == "pilot" and user_id is not None:
+        from app.little_legend.pilot_language import load_pilot_language
+
+        return await load_pilot_language(user_id)
     if user_id is not None:
         async with async_session_maker() as session:
             saved = (await session.execute(
@@ -323,20 +333,16 @@ async def show_little_legend_mode(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-@router.callback_query(F.data == "ll_books")
-async def list_my_little_legend_books(callback: CallbackQuery) -> None:
-    """Telegram-native owner-scoped list; no child profile or manuscript leaks."""
-    if callback.message is None or callback.message.chat.type != "private":
-        await callback.answer("Только в личном чате", show_alert=True)
-        return
-    owner_id = callback.from_user.id
+async def send_little_legend_book_list(message: Message, user) -> None:
+    """Telegram-native owner-scoped list; no profiles or manuscripts exposed."""
+    owner_id = user.id
     async with async_session_maker() as session:
         rows = (await session.execute(
             select(stories.c.id, stories.c.title).where(
                 stories.c.owner_id == owner_id,
             ).order_by(stories.c.id.desc()).limit(10)
         )).all()
-    lang = await little_legend_language(callback.from_user)
+    lang = await little_legend_language(user)
     buttons = [
         [InlineKeyboardButton(
             text=f"📖 #{story_id} · {title[:36]}",
@@ -344,18 +350,30 @@ async def list_my_little_legend_books(callback: CallbackQuery) -> None:
         )]
         for story_id, title in rows
     ]
+    pilot = os.getenv("APP_ENV") == "pilot"
     buttons.append([InlineKeyboardButton(
-        text=text_for(lang, "⬅️ До продуктів", "⬅️ К продуктам", "⬅️ Back to products"),
-        callback_data="prod_little_legend" if os.getenv("APP_ENV") == "pilot" else "back_to_products",
+        text=(
+            text_for(lang, "⬅️ До створення книги", "⬅️ К созданию книги", "⬅️ Book creation")
+            if pilot else text_for(lang, "⬅️ До продуктів", "⬅️ К продуктам", "⬅️ Back to products")
+        ),
+        callback_data="prod_little_legend" if pilot else "back_to_products",
     )])
-    message = text_for(
+    caption = text_for(
         lang, "📚 Ваші книги", "📚 Ваши книги", "📚 Your books",
     ) if rows else text_for(
         lang, "Поки немає книг.", "Пока нет книг.", "No books yet.",
     )
-    await callback.message.answer(
-        message, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    await message.answer(
+        caption, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
+
+
+@router.callback_query(F.data == "ll_books")
+async def list_my_little_legend_books(callback: CallbackQuery) -> None:
+    if callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    await send_little_legend_book_list(callback.message, callback.from_user)
     await callback.answer()
 
 
