@@ -39,3 +39,30 @@
 .storage-fill{height:100%;background:linear-gradient(90deg,#70c5b2,#91a8ed);border-radius:inherit}
 @media(max-width:900px){.storage-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:540px){.storage-kpis{gap:8px}.storage-kpi{padding:12px}.storage-kpi strong{font-size:19px}.storage-section-head{align-items:flex-start;flex-direction:column}.storage-table{min-width:660px}}
+
+/* Little Legend operator diagnosis */
+.ll-ops {margin:0 0 20px;}
+.ll-ops-form {display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:0 0 12px;}
+.ll-ops-form label {width:100%;margin:0;}
+.ll-ops-form input {width:min(100%,190px);}
+.ll-ops-result {margin-top:22px;}
+.ll-ops-summary {display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;}
+.ll-ops-summary h3,.ll-ops-summary p {margin:0 0 6px;}
+.ll-ops-stages {margin:14px 0 0;padding:0;list-style:none;display:grid;gap:8px;}
+.ll-ops-stages li {border:1px solid #7585a64d;border-radius:12px;padding:10px 12px;min-width:0;}
+.ll-ops-stages li div {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+.ll-ops-stages li p {margin:6px 0 0;overflow-wrap:anywhere;}
+@media (max-width:480px){
+  .ll-ops-form input,.ll-ops-form button {width:100%;}
+}
+.ll-ops-form input {background:var(--surface2);color:var(--ink);border-color:var(--border);}
+.ll-ops-form input::placeholder {color:var(--muted);opacity:1;}
+.ll-ops-stages .badge {background:var(--surface2);color:var(--ink);}
+.ll-ops-stages .badge.green {background:#234236;color:#d5fae6;}
+.ll-ops-stages .badge.amber {background:#504024;color:#ffe1a1;}
+.ll-ops-stages .badge.red {background:#542b34;color:#ffd5db;}
+@media (prefers-color-scheme:light){
+  .ll-ops-stages .badge.green {background:#e7f6ec;color:#18583a;}
+  .ll-ops-stages .badge.amber {background:#fff1cf;color:#694200;}
+  .ll-ops-stages .badge.red {background:#fce8ed;color:#8a263b;}
+}
