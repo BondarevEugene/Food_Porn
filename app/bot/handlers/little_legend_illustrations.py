@@ -39,6 +39,7 @@ from app.little_legend.pilot_pdf import (
     assemble_pilot_pdf,
     pilot_pdf_labels,
 )
+from app.little_legend.pilot_pdf_client import request_pilot_pdf
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -419,12 +420,15 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
     _pdf_in_progress.add(identity)
     try:
         await callback.answer("Собираю PDF из готовых материалов")
-        jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
         try:
-            data = await asyncio.to_thread(
-                assemble_pilot_pdf, draft, owner_id=owner, story_id=story_id, jobs=jobs,
-                store=configured_generated_art_store(),
-            )
+            if os.getenv("LL_PILOT_PDF_WORKER_URL"):
+                data = await request_pilot_pdf(story_id=story_id, owner_id=owner)
+            else:
+                jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
+                data = await asyncio.to_thread(
+                    assemble_pilot_pdf, draft, owner_id=owner, story_id=story_id, jobs=jobs,
+                    store=configured_generated_art_store(),
+                )
         except PermissionError:
             await callback.message.answer("Нужны утверждённые главы, обложка и четыре готовые картинки.")
             return
