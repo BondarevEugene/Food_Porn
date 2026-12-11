@@ -33,6 +33,7 @@ from app.little_legend.image_ai_consent import (
     configured_image_ai_disclosure,
     consent_allows_image_ai,
 )
+from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -56,6 +57,13 @@ def approved_scene_ids(draft: StoryDraft) -> list[str]:
     ):
         return []
     return expected
+
+
+def _pilot_cover_enabled(story_id: int) -> bool:
+    return (
+        os.getenv("APP_ENV") == "pilot"
+        and os.getenv("LL_PILOT_COVER_STORY_ID") == str(story_id)
+    )
 
 
 def _parse_id(callback: CallbackQuery) -> int | None:
@@ -124,8 +132,13 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                 text="▶ Согласие на AI-изображения", callback_data=f"ll_art_notice:{story_id}",
             )])
         else:
+            scope = (
+                f"Обложка и {len(scenes)} иллюстрации к главам."
+                if _pilot_cover_enabled(story_id)
+                else f"Иллюстраций для подготовки: {len(scenes)}."
+            )
             text = (
-                f"🎨 Рукопись утверждена. Иллюстраций для подготовки: {len(scenes)}. "
+                f"🎨 Рукопись утверждена. {scope} "
                 "Подтвердите постановку в очередь."
             )
             rows.append([InlineKeyboardButton(
@@ -253,6 +266,10 @@ async def show_saved_art(callback: CallbackQuery) -> None:
         for node in sorted(draft.graph.nodes, key=lambda item: item.order)
         if node.id in completed
     ]
+    if PILOT_COVER_SCENE_ID in completed:
+        rows.insert(0, [InlineKeyboardButton(
+            text="📕 Обложка", callback_data=f"ll_art_photo:{story_id}:0",
+        )])
     rows.append([InlineKeyboardButton(
         text="⬅️ К иллюстрациям", callback_data=f"ll_art_ready:{story_id}",
     )])
@@ -270,7 +287,7 @@ async def read_saved_art(callback: CallbackQuery) -> None:
     try:
         _, raw_id, raw_order = (callback.data or "").split(":")
         story_id, order = int(raw_id), int(raw_order)
-        if story_id <= 0 or order <= 0:
+        if story_id <= 0 or order < 0:
             raise ValueError
     except ValueError:
         await callback.answer("Неверная иллюстрация", show_alert=True)
@@ -282,7 +299,8 @@ async def read_saved_art(callback: CallbackQuery) -> None:
         return
     scene = next((node for node in draft.graph.nodes if node.order == order), None)
     jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
-    job = next((job for job in jobs if scene is not None and job.scene_id == scene.id
+    scene_id = PILOT_COVER_SCENE_ID if order == 0 else (scene.id if scene is not None else None)
+    job = next((job for job in jobs if job.scene_id == scene_id
                 and job.status == JobStatus.COMPLETED
                 and job.premium_manifest_fingerprint is None), None)
     if job is None:
@@ -293,12 +311,14 @@ async def read_saved_art(callback: CallbackQuery) -> None:
         store = configured_generated_art_store()
         key = illustration_key(owner_id=owner, story_id=story_id, job_id=job.job_id)
         data = await asyncio.to_thread(store.get, key=key)
+        if order == 0:
+            data = await asyncio.to_thread(typeset_cover, data, draft.title)
     except Exception:
         await callback.message.answer("Не удалось прочитать сохранённую иллюстрацию.")
         return
     await callback.message.answer_document(
-        BufferedInputFile(data, filename=f"chapter-{order}.jpg"),
-        caption=f"Иллюстрация к главе {order}",
+        BufferedInputFile(data, filename="cover.jpg" if order == 0 else f"chapter-{order}.jpg"),
+        caption="Обложка" if order == 0 else f"Иллюстрация к главе {order}",
     )
 
 
@@ -332,6 +352,7 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
             owner_id=callback.from_user.id,
             scene_ids=scenes,
             estimated_cost_usd=0.12 if os.getenv("APP_ENV") == "pilot" else 0.05,
+            include_pilot_cover=_pilot_cover_enabled(story_id),
         )
     except (PermissionError, ValueError):
         await callback.answer(
@@ -340,7 +361,7 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
         )
         return
     await callback.message.answer(
-        f"🎨 Иллюстрации поставлены в очередь: {len(job_ids)}. "
+        f"🎨 В очередь поставлено изображений: {len(job_ids)}. "
         "Повторная постановка защищена на уровне базы данных.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(

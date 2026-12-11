@@ -136,3 +136,49 @@ async def test_stale_image_notice_cannot_record_consent(monkeypatch):
     await ui.accept_art_notice(callback)
     db.assert_not_called()
     assert "изменились" in callback.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_cover_claim_is_scoped_and_ordered_first(monkeypatch):
+    from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    monkeypatch.setattr(illustration_queue_store, "async_session_maker", async_sessionmaker(engine))
+    now = datetime.now(UTC)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(illustration_queue_store.illustration_metadata.create_all)
+            for name, scene in [("lli_chapter", "scene"), ("lli_z_cover", PILOT_COVER_SCENE_ID)]:
+                job = illustration_queue_store.IllustrationJob(
+                    job_id=name, story_id=2, owner_id=9,
+                    scene_id=scene, expected_revision=1, estimated_cost_usd=0.12,
+                )
+                await conn.execute(insert(illustration_queue_store.illustration_jobs).values(
+                    job_id=job.job_id, story_id=2, owner_id=9, scene_id=scene,
+                    status=job.status.value, payload=job.model_dump_json(),
+                    created_at=now, updated_at=now,
+                ))
+        snapshot = illustration_queue_store.snapshot_pilot_illustrations
+        with pytest.raises(PermissionError, match="cover"):
+            await snapshot(story_id=2, expected_count=2)
+        assert await snapshot(
+            story_id=2, expected_count=2, require_cover=True,
+        ) == ("lli_z_cover", "lli_chapter")
+        assert (await illustration_queue_store.claim_next_illustration_job(JobPolicy())).scene_id == "scene"
+        assert await illustration_queue_store.claim_next_illustration_job(JobPolicy()) is None
+    finally:
+        await engine.dispose()
+
+
+def test_cover_preview_renders_cyrillic_title_without_editing_original():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from app.little_legend.pilot_cover import typeset_cover
+
+    original = BytesIO()
+    Image.new("RGB", (480, 720), (75, 120, 162)).save(original, format="JPEG")
+    output = typeset_cover(original.getvalue(), "Мира и тайна красного поезда")
+    assert output != original.getvalue()
+    assert Image.open(BytesIO(output)).size == (480, 720)

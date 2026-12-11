@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, cover_source, direct_cover
 from app.little_legend.router import StoryDraft
 
 
@@ -17,18 +18,20 @@ def art_dispatch_fingerprint(draft: StoryDraft, scene_id: str) -> str:
 
     if draft.graph is None or draft.manuscript is None:
         raise PermissionError("Art source is unavailable")
-    scene = next((item for item in draft.graph.nodes if item.id == scene_id), None)
+    is_cover = scene_id == PILOT_COVER_SCENE_ID
+    source_id = cover_source(draft).id if is_cover else scene_id
+    scene = next((item for item in draft.graph.nodes if item.id == source_id), None)
     chapter = next(
-        (item for item in draft.manuscript.chapters if item.scene_id == scene_id), None
+        (item for item in draft.manuscript.chapters if item.scene_id == source_id), None
     )
     if scene is None or chapter is None:
         raise PermissionError("Art scene or chapter is unavailable")
     directed = next(
         item for item in plan_book_shots(draft.graph).shots
-        if item.scene_id == scene_id
+        if item.scene_id == source_id
     )
     payload = {
-        "scene": directed.prompt,
+        "scene": direct_cover(draft).summary if is_cover else directed.prompt,
         "hero": draft.hero,
         "style": (
             draft.blueprint.controls.illustration_style
