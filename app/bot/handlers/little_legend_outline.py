@@ -87,7 +87,7 @@ async def show_outline(callback: CallbackQuery) -> None:
     )
     approvable = (
         draft.graph is not None and draft.parent_sketch is not None
-        and not draft.outline_approved and not classic_blocked
+        and not (draft.outline_approved and draft.entry.plan_approved) and not classic_blocked
     )
     lang = await selected_language(callback.from_user)
     keyboard = _keyboard(story_id, approvable=approvable, classic_blocked=classic_blocked, lang=lang)
@@ -102,7 +102,7 @@ async def show_outline(callback: CallbackQuery) -> None:
             "You can start an original story with the same hero. Your adaptation draft stays in My books.",
         )
     else:
-        status = "\n\n✅ План уже утверждён." if draft.outline_approved else ""
+        status = "\n\n✅ План уже утверждён." if draft.outline_approved and draft.entry.plan_approved else ""
         keyboard.inline_keyboard.insert(-1, [help_button(lang, "outline", story_id)])
         message = escape(_preview(draft) + status) + "\n\n" + stage_message(lang, "outline")
     await callback.message.answer(

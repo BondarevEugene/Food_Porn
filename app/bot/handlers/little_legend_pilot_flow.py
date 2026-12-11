@@ -1,0 +1,244 @@
+"""Telegram-first Little Legend pilot: two starts and one durable next step."""
+from __future__ import annotations
+
+import logging
+
+from aiogram import F, Router
+from aiogram.filters import BaseFilter, Command, CommandStart
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pydantic import ValidationError
+from sqlalchemy import select
+
+from app.bot.handlers.little_legend import little_legend_language
+from app.bot.handlers.wallpaper import text_for
+from app.database.session import async_session_maker
+from app.little_legend import pilot_intake
+from app.little_legend.hero_secret import HeroSecret
+from app.little_legend.router import insert_story_with_budget, stories
+
+logger = logging.getLogger(__name__)
+router = Router(name="little_legend_pilot_flow")
+
+
+def keyboard(*buttons: tuple[str, str]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=title, callback_data=value),
+    ] for title, value in buttons])
+
+
+def home(lang: str, *, latest: int | None = None) -> tuple[str, InlineKeyboardMarkup]:
+    actions = [
+        (text_for(lang, "Книга за класикою", "Книга по классике", "Book based on a classic"), "llp:classic"),
+        (text_for(lang, "Моя історія", "Моя история", "My story"), "llp:original"),
+        (text_for(lang, "📚 Мої книги", "📚 Мои книги", "📚 My books"), "ll_books"),
+    ]
+    if latest is not None:
+        actions.insert(0, (text_for(
+            lang, f"Відкрити книгу №{latest}", f"Открыть книгу №{latest}", f"Open book #{latest}",
+        ), f"ll_book:{latest}"))
+    return text_for(lang, "Яку книгу створимо?", "Какую книгу сделаем?", "What kind of book shall we make?"), keyboard(
+        *actions,
+    )
+
+
+def prompt(key: str, draft: pilot_intake.Intake) -> tuple[str, InlineKeyboardMarkup | None]:
+    lang = draft.lang
+    if draft.step == "source":
+        return text_for(lang, "Оберіть історію.", "Выбери историю.", "Choose a story."), keyboard(*[
+            (value[0][draft.locale], f"llp:{key}:{slug}") for slug, value in pilot_intake.CATALOG.items()
+        ])
+    if draft.step == "hero":
+        return text_for(
+            lang, "Як звати героя? Можна вигадане ім’я.", "Как зовут героя? Можно вымышленное имя.",
+            "What is the hero's name? A made-up name is fine.",
+        ), None
+    if draft.step == "idea":
+        return text_for(
+            lang, "Що має статися? Напиши ідею в кількох реченнях.",
+            "Что должно случиться? Напиши идею в нескольких предложениях.",
+            "What should happen? Describe your idea in a few sentences.",
+        ), None
+    if draft.step == "secret":
+        return text_for(
+            lang, "Є секрет героя? Назви одну річ або звичку. Без особистих даних.",
+            "Есть секрет героя? Назови одну вещь или привычку. Без личных данных.",
+            "Want a hero's secret? Name one object or habit. Leave out personal details.",
+        ), keyboard((text_for(lang, "Пропустити", "Пропустить", "Skip"), f"llp:{key}:skip"))
+    label = text_for(lang, "Секрет додано.", "Секрет добавлен.", "Secret added.") if draft.secret else ""
+    title = draft.title
+    return text_for(
+        lang, f"{title}. {label}\nЗбережемо чернетку? Генерація не запуститься.",
+        f"{title}. {label}\nСохраним черновик? Генерация не запустится.",
+        f"{title}. {label}\nSave this draft? This will not start generation.",
+    ), keyboard((text_for(lang, "Зберегти й відкрити план", "Сохранить и открыть план", "Save and review outline"),
+                 f"llp:{key}:save"))
+
+
+async def _reply(message: Message, response: tuple[str, InlineKeyboardMarkup | None]) -> None:
+    title, buttons = response
+    await message.answer(title, reply_markup=buttons, parse_mode=None)
+
+
+async def _home_or_resume(message: Message, user) -> None:
+    lang = await little_legend_language(user)
+    async with async_session_maker() as session:
+        result = await pilot_intake.load(session, user.id)
+        latest = None
+        if result is None:
+            latest = await session.scalar(select(stories.c.id).where(
+                stories.c.owner_id == user.id,
+            ).order_by(stories.c.updated_at.desc(), stories.c.id.desc()).limit(1))
+    if result is None:
+        logger.info("little_legend_flow event=home")
+        await _reply(message, home(lang, latest=latest))
+    else:
+        key, draft = result
+        logger.info("little_legend_flow event=resume mode=%s step=%s", draft.mode, draft.step)
+        await _reply(message, prompt(key, draft))
+
+
+@router.message(CommandStart(), F.chat.type == "private", F.from_user)
+async def start(message: Message) -> None:
+    await _home_or_resume(message, message.from_user)
+
+
+@router.callback_query(F.data.in_({"prod_little_legend", "ll_choose_mode", "ll_home:help", "ll_home:hide"}))
+async def open_home(callback: CallbackQuery) -> None:
+    if not _owner_chat(callback):
+        await callback.answer(show_alert=True)
+        return
+    await callback.answer()
+    await _home_or_resume(callback.message, callback.from_user)
+
+
+def _owner_chat(callback: CallbackQuery) -> bool:
+    return bool(
+        callback.message is not None and callback.message.chat.type == "private"
+        and callback.message.chat.id == callback.from_user.id
+    )
+
+
+@router.callback_query(F.data.in_({
+    "llp:original", "llp:classic", "ll_mode:brief", "ll_mode:director", "ll_mode:classic",
+}))
+async def choose(callback: CallbackQuery) -> None:
+    if not _owner_chat(callback):
+        await callback.answer(show_alert=True)
+        return
+    classic = (callback.data or "").endswith(":classic")
+    lang = await little_legend_language(callback.from_user)
+    async with async_session_maker() as session:
+        key, intake = await pilot_intake.open_intake(session, callback.from_user.id, pilot_intake.Intake(
+            mode="classic" if classic else "original", step="source" if classic else "hero", lang=lang,
+        ))
+        await session.commit()
+    logger.info("little_legend_flow event=open mode=%s step=%s", intake.mode, intake.step)
+    await callback.answer()
+    await _reply(callback.message, prompt(key, intake))
+
+
+@router.callback_query(F.data.startswith("llp:"))
+async def action(callback: CallbackQuery) -> None:
+    if not _owner_chat(callback):
+        await callback.answer(show_alert=True)
+        return
+    parts = (callback.data or "").split(":")
+    if len(parts) != 3:
+        await callback.answer()
+        return
+    _, key, operation = parts
+    owner = callback.from_user.id
+    async with async_session_maker() as session:
+        current = await pilot_intake.load(session, owner, lock=True)
+        if current is None or current[0] != key:
+            await callback.answer("Открой актуальный шаг через /start.", show_alert=True)
+            return
+        _, draft = current
+        if draft.step == "source" and operation in pilot_intake.CATALOG:
+            draft = draft.model_copy(update={"classic": operation, "step": "hero"})
+        elif draft.step == "secret" and operation == "skip":
+            draft = draft.model_copy(update={"step": "review"})
+        elif draft.step == "review" and operation == "save":
+            story_id = await insert_story_with_budget(session, draft.to_draft(), owner=owner)
+            await pilot_intake.remove(session, owner, key)
+            await session.commit()
+            logger.info("little_legend_flow event=saved mode=%s story_id=%d", draft.mode, story_id)
+            await callback.answer()
+            await _reply(callback.message, (
+                text_for(draft.lang, "Чернетка збережена.", "Черновик сохранён.", "Draft saved."),
+                keyboard((text_for(draft.lang, "Відкрити план", "Открыть план", "Review outline"),
+                          f"ll_outline:{story_id}")),
+            ))
+            return
+        else:
+            await callback.answer()
+            await _reply(callback.message, prompt(key, draft))
+            return
+        await pilot_intake.store(session, owner, key, draft)
+        await session.commit()
+    logger.info("little_legend_flow event=advance mode=%s step=%s", draft.mode, draft.step)
+    await callback.answer()
+    await _reply(callback.message, prompt(key, draft))
+
+
+class HasPilotIntake(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if message.from_user is None or not message.text or message.text.startswith("/"):
+            return False
+        async with async_session_maker() as session:
+            return await pilot_intake.load(session, message.from_user.id) is not None
+
+
+def apply_answer(draft: pilot_intake.Intake, answer: str) -> pilot_intake.Intake:
+    answer = answer.strip()
+    if draft.step == "hero" and 1 <= len(answer) <= 60:
+        hero = HeroSecret(favorite_thing=answer).favorite_thing
+        return draft.model_copy(update={"hero": hero, "step": "secret" if draft.mode == "classic" else "idea"})
+    if draft.step == "idea" and 2 <= len(answer) <= 900 and 1 <= len(pilot_intake.story_moments(answer)) <= 12:
+        return draft.model_copy(update={"idea": answer, "step": "secret"})
+    if draft.step == "secret" and len(answer) <= 100:
+        secret = HeroSecret(funny_habit=answer)
+        return draft.model_copy(update={"secret": secret, "step": "review"})
+    raise ValueError("Invalid answer for current step")
+
+
+@router.message(F.chat.type == "private", F.text, HasPilotIntake())
+async def receive_answer(message: Message) -> None:
+    owner = message.from_user.id
+    async with async_session_maker() as session:
+        result = await pilot_intake.load(session, owner, lock=True)
+        if result is None:
+            return
+        key, draft = result
+        try:
+            following = apply_answer(draft, message.text)
+        except (ValueError, ValidationError):
+            lang = draft.lang
+            reason = {
+                "hero": text_for(lang, "Коротке ім’я, до 60 символів.", "Короткое имя, до 60 символов.",
+                                 "Use a short name, up to 60 characters."),
+                "idea": text_for(lang, "Скоротіть ідею до кількох речень.", "Сократи идею до нескольких предложений.",
+                                 "Shorten your idea to a few sentences."),
+                "secret": text_for(lang, "Одна коротка деталь або «Пропустити».",
+                                   "Одна короткая деталь или «Пропустить».", "One short detail, or tap Skip."),
+            }.get(draft.step)
+            title, buttons = prompt(key, draft)
+            await _reply(message, (f"{reason}\n\n{title}" if reason else title, buttons))
+            return
+        await pilot_intake.store(session, owner, key, following)
+        await session.commit()
+    logger.info("little_legend_flow event=advance mode=%s step=%s", following.mode, following.step)
+    await _reply(message, prompt(key, following))
+
+
+@router.message(Command("cancel"), F.chat.type == "private", F.from_user)
+async def cancel(message: Message) -> None:
+    owner = message.from_user.id
+    async with async_session_maker() as session:
+        saved = await pilot_intake.load(session, owner, lock=True)
+        if saved is not None:
+            await pilot_intake.remove(session, owner, saved[0])
+            await session.commit()
+    lang = await little_legend_language(message.from_user)
+    logger.info("little_legend_flow event=cancel_unsaved")
+    await _reply(message, home(lang))
