@@ -37,7 +37,9 @@ from app.database.models import (
 )
 from app.little_legend.illustration_queue_store import IllustrationJob, illustration_jobs
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID
+from app.little_legend.pilot_pdf_delivery import pilot_delivery_identity
 from app.little_legend.pilot_pdf_events import ACTOR, audit_action
+from app.little_legend.production_effect_ledger import EffectStatus, production_effects
 from app.little_legend.release_manifest_store import release_manifests
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.story_graph import build_graph
@@ -791,7 +793,7 @@ async def test_book_diagnostics_uses_current_assets_and_verified_delivery(crm, m
     monkeypatch.setenv("APP_ENV", "pilot")
     monkeypatch.setenv("LL_PILOT_COVER_STORY_ID", "2")
     metadata = MetaData()
-    for table in (stories, writer_jobs, illustration_jobs, release_manifests):
+    for table in (stories, writer_jobs, illustration_jobs, release_manifests, production_effects):
         table.to_metadata(metadata)
     async with crm.engine.begin() as connection:
         await connection.run_sync(metadata.create_all)
@@ -848,6 +850,16 @@ async def test_book_diagnostics_uses_current_assets_and_verified_delivery(crm, m
     response = await crm.client.get(path, headers=signed())
     assert response.json()["stages"][-2]["status"] == "done"
     assert response.json()["stages"][-1]["status"] == "check"
+    async with crm.factory() as session:
+        await session.execute(insert(production_effects).values(
+            **pilot_delivery_identity(owner_id=98765, story_id=2),
+            status=EffectStatus.CONFIRMED, provider_reference="private-telegram-message",
+            created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
+        ))
+        await session.commit()
+    verified = await crm.client.get(path, headers=signed())
+    assert verified.json()["stages"][-1]["status"] == "done"
+    assert "private-telegram-message" not in verified.text
     audit = await crm.client.get("/crm/api/audit", headers=signed())
     assert audit.json()["total"] == 0
     assert (await crm.client.get(path.replace("/2/", "/3/"), headers=signed())).status_code == 404
