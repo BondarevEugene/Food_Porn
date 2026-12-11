@@ -39,6 +39,7 @@ from app.little_legend.commercial_catalog import crm_book_catalog
 from app.little_legend.consent import consent_status
 from app.little_legend.owned_production import load_owned_production
 from app.little_legend.pdf_storage_config import configured_private_pdf_store
+from app.little_legend.pilot_navigation import linear_pilot
 from app.little_legend.release_manifest_store import get_release_manifest
 from app.little_legend.release_orchestrator import prepare_owned_release, send_owned_release
 from app.little_legend.router import StoryDraft, stories
@@ -380,6 +381,9 @@ async def list_my_little_legend_books(callback: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("ll_book:"))
 async def show_little_legend_book(callback: CallbackQuery) -> None:
     """Never reveal whether a foreign story ID exists."""
+    if callback.message is None:
+        await callback.answer("Откройте книгу в личном чате", show_alert=True)
+        return
     try:
         story_id = int((callback.data or "").split(":", 1)[1])
     except (IndexError, ValueError):
@@ -388,15 +392,21 @@ async def show_little_legend_book(callback: CallbackQuery) -> None:
     if story_id <= 0:
         await callback.answer("Invalid book", show_alert=True)
         return
-    owner_id = callback.from_user.id
+    if await send_little_legend_book_step(callback.message, callback.from_user, story_id):
+        await callback.answer()
+    else:
+        await callback.answer("Book not found", show_alert=True)
+
+
+async def send_little_legend_book_step(message: Message, user, story_id: int) -> bool:
+    owner_id = user.id
     async with async_session_maker() as session:
         owned = (await session.execute(select(stories.c.data).where(
             stories.c.id == story_id, stories.c.owner_id == owner_id,
         ))).scalar_one_or_none()
     if owned is None:
-        await callback.answer("Book not found", show_alert=True)
-        return
-    lang = await little_legend_language(callback.from_user)
+        return False
+    lang = await little_legend_language(user)
     manifest = await get_release_manifest(owner_id=owner_id, story_id=story_id)
     status = manifest.status if manifest else None
     status_labels = {
@@ -458,7 +468,7 @@ async def show_little_legend_book(callback: CallbackQuery) -> None:
         f"{'✅' if done else '❌'} {label}" for label, done, _ in steps
     )
     buttons = []
-    if callback.message.chat.type == "private":
+    if message.chat.type == "private":
         if status == DeliveryStatus.SENT:
             primary = ("✅ Книга уже доставлена", f"ll_release_review:{story_id}")
         elif status in (DeliveryStatus.SENDING, DeliveryStatus.UNCERTAIN):
@@ -471,18 +481,15 @@ async def show_little_legend_book(callback: CallbackQuery) -> None:
             primary = (f"▶ Продолжить: {first[0]}", first[1])
         else:
             primary = ("📊 Проверить производство", f"ll_checkpoint:{story_id}")
-        pilot = (
-            os.getenv("APP_ENV") == "pilot"
-            and os.getenv("LL_PILOT_COVER_STORY_ID") != str(story_id)
-        )
+        pilot = linear_pilot(story_id)
         extra = ""
-        if pilot and primary[1].startswith("ll_writer_start:"):
-            from app.little_legend.writer_queue_status import active_writer_chapters
+        if pilot and not manuscript_done and first is not None and first[0] == "Рукопись":
+            from app.little_legend.writer_queue_status import writer_progress
 
-            waiting = await active_writer_chapters(owner_id=owner_id, story_id=story_id)
-            if waiting:
-                primary = ("📖 Проверить главы", f"ll_manuscript_review:{story_id}")
-                extra = f"В очереди: {waiting}. Повторно запускать не нужно."
+            progress = await writer_progress(owner_id=owner_id, story_id=story_id)
+            if progress.started or draft.writer_job_ids:
+                primary = ("📖 Продолжить с главами", f"ll_manuscript_review:{story_id}")
+                extra = progress.message()
         buttons.append([InlineKeyboardButton(text=primary[0], callback_data=primary[1])])
         if pilot:
             # Keep optional production tools off the main customer path.
@@ -491,24 +498,23 @@ async def show_little_legend_book(callback: CallbackQuery) -> None:
             text = f"📖 Книга №{story_id} · {draft.title}\n{status_text}\n\n{primary[0]}"
             if extra:
                 text += "\n" + extra
-            await callback.message.answer(
+            await message.answer(
                 text, parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
             )
-            await callback.answer()
-            return
+            return True
         buttons.append([InlineKeyboardButton(
             text="⚙️ Дополнительные действия",
             callback_data=f"ll_book_tools:{story_id}",
         )])
     buttons.append([InlineKeyboardButton(text="⬅️ Мои книги", callback_data="ll_books")])
-    await callback.message.answer(
+    await message.answer(
         f"📖 Книга №{story_id} · {status_text}\n"
         f"Выполнено {complete} из {len(steps)} обязательных этапов\n\n"
         f"{checklist}\n\n"
         + "Нажмите основную кнопку, чтобы продолжить.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
-    await callback.answer()
+    return True
 
 
 @router.callback_query(F.data.startswith("ll_hero_review:"))
@@ -596,8 +602,8 @@ async def little_legend_hero_approve(callback: CallbackQuery) -> None:
         "✅ Профиль героя утверждён и сохранён. Фото и AI-согласия не изменены.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(
-                text="▶ Продолжить создание книги",
-                callback_data=f"ll_book:{story_id}",
+                text="▶ Условия книги" if linear_pilot(story_id) else "▶ Продолжить создание книги",
+                callback_data=f"ll_terms:{story_id}" if linear_pilot(story_id) else f"ll_book:{story_id}",
             )],
         ]),
     )
@@ -640,7 +646,8 @@ async def little_legend_text_notice(callback: CallbackQuery) -> None:
         await callback.message.answer(
             "✅ Согласие на обработку текста уже сохранено.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="▶ Продолжить", callback_data=f"ll_book:{story_id}"),
+                InlineKeyboardButton(text="▶ К написанию глав" if linear_pilot(story_id) else "▶ Продолжить",
+                                   callback_data=f"ll_writer_start:{story_id}" if linear_pilot(story_id) else f"ll_book:{story_id}"),
             ]]),
         )
         await callback.answer()
@@ -725,8 +732,8 @@ async def little_legend_text_accept(callback: CallbackQuery) -> None:
         "✅ Согласие на обработку текста сохранено. Генерация не запущена.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
-                text="▶ Продолжить создание книги",
-                callback_data=f"ll_book:{story_id}",
+                text="▶ К написанию глав" if linear_pilot(story_id) else "▶ Продолжить создание книги",
+                callback_data=f"ll_writer_start:{story_id}" if linear_pilot(story_id) else f"ll_book:{story_id}",
             ),
         ]]),
     )
@@ -885,11 +892,12 @@ async def prepare_little_legend_book(callback: CallbackQuery) -> None:
     if manifest.status == DeliveryStatus.READY:
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
-                text="📥 Get PDF", callback_data=f"ll_send:{story_id}",
+                text="📥 Получить PDF" if linear_pilot(story_id) else "📥 Get PDF", callback_data=f"ll_send:{story_id}",
             ),
         ]])
         await callback.message.answer(
-            "📘 Your book is ready for delivery.", reply_markup=keyboard,
+            "📘 Книга собрана." if linear_pilot(story_id) else "📘 Your book is ready for delivery.",
+            reply_markup=keyboard,
         )
     else:
         await callback.message.answer(

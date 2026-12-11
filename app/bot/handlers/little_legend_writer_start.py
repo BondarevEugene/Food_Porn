@@ -18,10 +18,11 @@ from app.little_legend.consent import (
     consent_status,
     record_decision,
 )
+from app.little_legend.pilot_navigation import linear_pilot
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.sketch_enqueue import enqueue_sketch_chapters
 from app.little_legend.telegram_writer_readiness import chapter_readiness
-from app.little_legend.writer_queue_status import active_writer_chapters
+from app.little_legend.writer_queue_status import active_writer_chapters, writer_progress
 
 router = Router(name="little_legend_writer_start")
 router.include_router(child_plot_router)
@@ -66,7 +67,10 @@ async def show_terms(callback: CallbackQuery) -> None:
         _button("✅ Принимаю условия и подтверждаю полномочия родителя",
                 f"ll_terms_accept:{story_id}"),
     ]
-    rows.append(_button("⬅️ К книге", f"ll_book:{story_id}"))
+    rows.append(
+        _button("▶ Согласие на AI-текст", f"ll_text_notice:{story_id}")
+        if accepted and linear_pilot(story_id) else _button("⬅️ К книге", f"ll_book:{story_id}")
+    )
     await callback.message.answer(
         ("✅ Условия уже приняты." if accepted else TERMS),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
@@ -103,7 +107,8 @@ async def accept_terms(callback: CallbackQuery) -> None:
         "✅ Условия и полномочия родителя сохранены. "
         "Это не является согласием на обработку фотографий или текста AI.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            _button("▶ Продолжить", f"ll_book:{story_id}"),
+            _button("▶ Согласие на AI-текст", f"ll_text_notice:{story_id}")
+            if linear_pilot(story_id) else _button("▶ Продолжить", f"ll_book:{story_id}"),
         ]),
     )
     await callback.answer()
@@ -128,10 +133,14 @@ async def show_writer_start(callback: CallbackQuery) -> None:
         )
         await callback.answer()
         return
-    pending = 0
-    if os.getenv("APP_ENV") == "pilot":
-        pending = await active_writer_chapters(owner_id=callback.from_user.id, story_id=story_id)
-    if pending:
+    if linear_pilot(story_id):
+        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
+        if progress.started:
+            await _existing_writer_queue(callback, story_id)
+            return
+    elif os.getenv("APP_ENV") == "pilot" and await active_writer_chapters(
+        owner_id=callback.from_user.id, story_id=story_id,
+    ):
         await _existing_writer_queue(callback, story_id)
         return
     if draft.writer_job_ids:
@@ -160,6 +169,8 @@ async def show_writer_start(callback: CallbackQuery) -> None:
             "Платёж клиенту здесь не списывается.\n\n"
             "Нажмите кнопку только если хотите начать."
         )
+        if linear_pilot(story_id):
+            message += "\n\nНа пилоте очередь запускается оператором. Главы не появятся сразу после нажатия."
         if draft.parent_sketch is not None:
             picked = draft.parent_sketch.child_plot_choice
             if picked is None:
@@ -181,12 +192,26 @@ async def show_writer_start(callback: CallbackQuery) -> None:
 
 
 async def _existing_writer_queue(callback: CallbackQuery, story_id: int) -> None:
+    if linear_pilot(story_id):
+        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
+        await _pilot_writer_receipt(callback, story_id, progress.message())
+        return
     await callback.message.answer(
         "Главы уже в очереди. Повторно запускать не нужно.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             _button("📖 Проверить главы", f"ll_manuscript_review:{story_id}"),
             _button("⬅️ К книге", f"ll_book:{story_id}"),
         ]),
+    )
+    await callback.answer()
+
+
+async def _pilot_writer_receipt(callback: CallbackQuery, story_id: int, message: str) -> None:
+    await callback.message.answer(
+        message or "Заявка на написание глав сохранена.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            _button("📚 Мои книги", "ll_books"),
+        ] if message else [_button("📖 Продолжить с главами", f"ll_manuscript_review:{story_id}")]),
     )
     await callback.answer()
 
@@ -207,6 +232,11 @@ async def confirm_writer_start(callback: CallbackQuery) -> None:
     if not chapter_readiness(draft)["ready"]:
         await callback.answer("Условия запуска изменились. Проверьте книгу.", show_alert=True)
         return
+    if linear_pilot(story_id):
+        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
+        if progress.started:
+            await _existing_writer_queue(callback, story_id)
+            return
     try:
         ids = await enqueue_sketch_chapters(
             story_id=story_id, owner_id=callback.from_user.id,
@@ -223,6 +253,10 @@ async def confirm_writer_start(callback: CallbackQuery) -> None:
             ]),
         )
         await callback.answer()
+        return
+    if linear_pilot(story_id):
+        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
+        await _pilot_writer_receipt(callback, story_id, progress.message())
         return
     await callback.message.answer(
         f"✅ В очередь поставлено глав: {len(ids)}. "

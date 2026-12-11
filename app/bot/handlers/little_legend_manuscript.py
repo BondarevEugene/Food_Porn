@@ -12,8 +12,10 @@ from app.little_legend.manuscript_repository import (
     approve_chapter,
     mutate_owned_manuscript,
 )
+from app.little_legend.pilot_navigation import linear_pilot
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.story_writer import StoryManuscript, manuscript_review
+from app.little_legend.writer_queue_status import WriterProgress, writer_progress
 
 router = Router(name="little_legend_manuscript")
 
@@ -77,6 +79,37 @@ def _markup(story_id: int, draft: StoryDraft) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _pilot_review(story_id: int, draft: StoryDraft, progress: WriterProgress) -> tuple[str, InlineKeyboardMarkup]:
+    manuscript = draft.manuscript
+    label, action = "📚 Мои книги", "ll_books"
+    if draft.graph is None:
+        text = "Сначала проверьте план истории."
+        label, action = "▶ К плану", f"ll_outline:{story_id}"
+    elif manuscript is not None and manuscript.parent_approved:
+        text = "Рукопись утверждена."
+        label, action = "▶ К иллюстрациям", f"ll_art_ready:{story_id}"
+    else:
+        nodes = sorted(draft.graph.nodes, key=lambda node: node.order)
+        chapters = {chapter.scene_id: chapter for chapter in manuscript.chapters} if manuscript else {}
+        text = f"📖 Готово глав: {sum(node.id in chapters for node in nodes)} из {len(nodes)}."
+        for index, node in enumerate(nodes):
+            chapter = chapters.get(node.id)
+            if chapter is None:
+                text += "\n" + (progress.message() or "Следующая глава пока не готова. Книга сохранена.")
+                break
+            if not chapter.approved:
+                label, action = f"📖 Читать главу {node.order}", f"ll_chapter:{story_id}:{index}"
+                break
+        else:
+            if manuscript and manuscript_review(manuscript, draft.graph)["unexpected_scenes"]:
+                text += "\nРукопись не совпадает с планом. Нужна проверка на стороне пилота."
+            elif chapters and nodes:
+                label, action = "✅ Утвердить рукопись", f"ll_manuscript_final:{story_id}"
+    return text, InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=label, callback_data=action),
+    ]])
+
+
 async def _owned(story_id: int, owner_id: int) -> StoryDraft | None:
     async with async_session_maker() as session:
         raw = (await session.execute(select(stories.c.data).where(
@@ -107,14 +140,25 @@ async def show_review(callback: CallbackQuery) -> None:
     if callback.message.chat.type != "private":
         await callback.answer("Только в личном чате", show_alert=True)
         return
-    draft = await _owned(ids[0], callback.from_user.id)
-    if draft is None:
+    if await _send_review(callback.message, callback.from_user.id, ids[0]):
+        await callback.answer()
+    else:
         await callback.answer("Книга не найдена", show_alert=True)
-        return
-    await callback.message.answer(
-        review_text(draft), reply_markup=_markup(ids[0], draft),
-    )
-    await callback.answer()
+
+
+async def _send_review(message, owner: int, story_id: int) -> bool:
+    draft = await _owned(story_id, owner)
+    if draft is None:
+        return False
+    if linear_pilot(story_id):
+        progress = WriterProgress()
+        if draft.manuscript is None or not draft.manuscript.parent_approved:
+            progress = await writer_progress(owner_id=owner, story_id=story_id)
+        text, markup = _pilot_review(story_id, draft, progress)
+    else:
+        text, markup = review_text(draft), _markup(story_id, draft)
+    await message.answer(text, reply_markup=markup)
+    return True
 
 
 @router.callback_query(F.data.startswith("ll_chapter:"))
@@ -144,20 +188,21 @@ async def show_chapter(callback: CallbackQuery) -> None:
         return
     # Telegram messages are limited to 4096 characters.
     await callback.message.answer(
-        f"📖 Глава {nodes[index].order}: {nodes[index].title}",
+        f"📖 Глава {nodes[index].order}: {nodes[index].title}", parse_mode=None,
     )
     for start in range(0, len(chapter.text), 3500):
-        await callback.message.answer(chapter.text[start:start + 3500])
+        await callback.message.answer(chapter.text[start:start + 3500], parse_mode=None)
     rows = []
     if not chapter.approved:
         rows.append([InlineKeyboardButton(
             text="✅ Утвердить эту главу",
             callback_data=f"ll_chapter_approve:{story_id}:{index}",
         )])
-    rows.append([InlineKeyboardButton(
-        text="⬅️ К рукописи",
-        callback_data=f"ll_manuscript_review:{story_id}",
-    )])
+    if chapter.approved or not linear_pilot(story_id):
+        rows.append([InlineKeyboardButton(
+            text="▶ К следующей главе" if linear_pilot(story_id) else "⬅️ К рукописи",
+            callback_data=f"ll_manuscript_review:{story_id}",
+        )])
     await callback.message.answer(
         "✅ Глава утверждена." if chapter.approved else "Проверьте текст перед утверждением.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
@@ -182,6 +227,8 @@ async def approve_one_chapter(callback: CallbackQuery) -> None:
         nodes = sorted(draft.graph.nodes, key=lambda item: item.order)
         if index >= len(nodes):
             raise ValueError("Unknown chapter")
+        if any(chapter.scene_id == nodes[index].id and chapter.approved for chapter in manuscript.chapters):
+            return manuscript
         return approve_chapter(manuscript, nodes[index].id, True)
 
     try:
@@ -191,6 +238,10 @@ async def approve_one_chapter(callback: CallbackQuery) -> None:
         )
     except HTTPException:
         await callback.answer("Утверждение недоступно", show_alert=True)
+        return
+    if linear_pilot(story_id):
+        await _send_review(callback.message, callback.from_user.id, story_id)
+        await callback.answer()
         return
     await callback.message.answer(
         "✅ Глава утверждена. Вернитесь к проверке всей рукописи.",
@@ -239,6 +290,15 @@ async def approve_final(callback: CallbackQuery) -> None:
         await callback.answer(
             "Сначала проверьте и утвердите все главы", show_alert=True,
         )
+        return
+    if linear_pilot(ids[0]):
+        await callback.message.answer(
+            "✅ Рукопись утверждена.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="▶ К иллюстрациям", callback_data=f"ll_art_ready:{ids[0]}"),
+            ]]),
+        )
+        await callback.answer()
         return
     await callback.message.answer(
         "✅ Рукопись утверждена. Иллюстрации и выпуск PDF "
