@@ -12,7 +12,9 @@ def test_crm_production_api_is_present():
 
 def test_legend_console_loads_both_queues():
     source = (STATIC / "crm.js").read_text(encoding="utf-8")
-    assert "Promise.all([get('/little-legend/delivery-queue')" in source
+    assert "get('/little-legend/delivery-queue')" in source
+    assert "Promise.allSettled(tasks)" in source
+    assert "bookDiagnosticsPanel(data.bookError)" in source
     assert "get('/little-legend/paid-production?limit=100')" in source
     assert "possibly_stalled_render" in source
     assert "telegram_delivery_requires_reconciliation" in source
@@ -21,7 +23,7 @@ def test_legend_console_loads_both_queues():
 
 def test_crm_assets_cache_busted():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert "crm-legend-operations-20261119" in html
+    assert "crm-legend-diagnostics-20261211" in html
     assert "Little Legend · производство" in html
 
 
