@@ -24,6 +24,7 @@ from sqlalchemy import (
 )
 
 from app.database.session import async_session_maker
+from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, cover_source
 from app.little_legend.writer_queue import (
     JobPolicy,
     JobStatus,
@@ -63,7 +64,7 @@ class IllustrationQueuePolicy(BaseModel):
 async def enqueue_illustration_jobs(
     *, story_id: int, owner_id: int, scene_ids: list[str],
     estimated_cost_usd: float = 0.05,
-    policy: IllustrationQueuePolicy | None = None,
+    policy: IllustrationQueuePolicy | None = None, include_pilot_cover: bool = False,
 ) -> list[str]:
     """Atomically enqueue one job per approved scene; never call AI here."""
     from app.little_legend.image_ai_consent import (
@@ -73,12 +74,13 @@ async def enqueue_illustration_jobs(
     from app.little_legend.router import StoryDraft, stories
 
     policy = policy or IllustrationQueuePolicy()
-    if not scene_ids or len(scene_ids) > policy.max_scene_jobs:
+    if not scene_ids or len(scene_ids) + int(include_pilot_cover) > policy.max_scene_jobs:
         raise ValueError("Invalid number of illustration scenes")
-    if len(set(scene_ids)) != len(scene_ids):
+    if PILOT_COVER_SCENE_ID in scene_ids or len(set(scene_ids)) != len(scene_ids):
         raise ValueError("Duplicate scene IDs")
     if estimated_cost_usd <= 0 or (
-        estimated_cost_usd * len(scene_ids) > policy.max_estimated_total_usd
+        estimated_cost_usd * len(scene_ids) + (0.24 if include_pilot_cover else 0)
+        > policy.max_estimated_total_usd
     ):
         raise ValueError("Illustration budget exceeds limit")
     now = datetime.now(UTC)
@@ -113,12 +115,15 @@ async def enqueue_illustration_jobs(
         if existing:
             raise PermissionError("Illustration batch already exists")
         ids = []
-        for scene_id in scene_ids:
+        requested = [PILOT_COVER_SCENE_ID, *scene_ids] if include_pilot_cover else scene_ids
+        for scene_id in requested:
+            is_cover = scene_id == PILOT_COVER_SCENE_ID
+            source_id = cover_source(draft).id if is_cover else scene_id
             job = IllustrationJob(
                 job_id="lli_" + secrets.token_urlsafe(24),
                 story_id=story_id, owner_id=owner_id,
-                scene_id=scene_id, expected_revision=chapters[scene_id].revision,
-                estimated_cost_usd=estimated_cost_usd,
+                scene_id=scene_id, expected_revision=chapters[source_id].revision,
+                estimated_cost_usd=0.24 if is_cover else estimated_cost_usd,
             )
             await session.execute(insert(illustration_jobs).values(
                 job_id=job.job_id, story_id=story_id, owner_id=owner_id,
@@ -201,21 +206,26 @@ async def enqueue_premium_illustration_jobs(
 
 
 async def snapshot_pilot_illustrations(
-    *, story_id: int, expected_count: int,
+    *, story_id: int, expected_count: int, require_cover: bool = False,
 ) -> tuple[str, ...]:
     """Require an exact fresh batch rather than processing an arbitrary queue."""
     async with async_session_maker() as session:
         rows = (await session.execute(
-            select(illustration_jobs.c.job_id, illustration_jobs.c.status)
+            select(illustration_jobs.c.job_id, illustration_jobs.c.status, illustration_jobs.c.scene_id)
             .where(illustration_jobs.c.story_id == story_id)
             .order_by(illustration_jobs.c.created_at, illustration_jobs.c.job_id)
             .limit(expected_count + 1)
         )).all()
     if len(rows) != expected_count or any(
-        status != JobStatus.QUEUED.value for _, status in rows
+        status != JobStatus.QUEUED.value for _, status, _ in rows
     ):
         raise PermissionError("Pilot requires exactly the authorized fresh batch")
-    return tuple(job_id for job_id, _ in rows)
+    covers = [job_id for job_id, _, scene in rows if scene == PILOT_COVER_SCENE_ID]
+    if len(covers) != int(require_cover):
+        raise PermissionError("Pilot cover is missing or outside the authorized scope")
+    return tuple(covers + [
+        job_id for job_id, _, scene in rows if scene != PILOT_COVER_SCENE_ID
+    ])
 
 
 async def claim_next_illustration_job(
@@ -228,7 +238,7 @@ async def claim_next_illustration_job(
     if story_id is None:
         query = query.where(illustration_jobs.c.status.in_([
             JobStatus.QUEUED.value, JobStatus.RETRY_WAIT.value, JobStatus.RUNNING.value,
-        ]))
+        ]), illustration_jobs.c.scene_id != PILOT_COVER_SCENE_ID)
     else:
         query = query.where(
             illustration_jobs.c.story_id == story_id,
@@ -245,6 +255,7 @@ async def claim_next_illustration_job(
             if story_id is not None and (
                 job.story_id != story_id or job.job_id != job_id
                 or job.owner_id != row["owner_id"] or job.attempt != 0
+                or job.scene_id != row["scene_id"]
             ):
                 raise PermissionError("Scoped image job does not match a fresh queue record")
             if job.premium_manifest_fingerprint is not None:
@@ -312,14 +323,16 @@ async def fence_illustration_dispatch(
             raise PermissionError("Image AI consent was revoked")
         if draft.graph is None or draft.manuscript is None:
             raise PermissionError("Approved story is unavailable")
+        source_id = (cover_source(draft).id if job.scene_id == PILOT_COVER_SCENE_ID
+                     else job.scene_id)
         chapter = next((
             chapter for chapter in draft.manuscript.chapters
-            if chapter.scene_id == job.scene_id
+            if chapter.scene_id == source_id
         ), None)
         if (not draft.manuscript.parent_approved or chapter is None
                 or not chapter.approved
                 or chapter.revision != job.expected_revision
-                or job.scene_id not in {node.id for node in draft.graph.nodes}):
+                or source_id not in {node.id for node in draft.graph.nodes}):
             raise PermissionError("Story approval or revision changed")
         # Parent edits may invalidate the visual identity or another chapter
         # after queueing. Revalidate the entire book under the story row lock

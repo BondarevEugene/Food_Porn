@@ -10,7 +10,9 @@ from app.little_legend.image_ai_consent import configured_image_ai_disclosure
 MAX_PILOT_IMAGES = 4
 
 
-async def run_pilot(*, story_id: int, count: int, execute: bool) -> tuple[str, int]:
+async def run_pilot(
+    *, story_id: int, count: int, execute: bool, with_cover: bool = False,
+) -> tuple[str, int]:
     if os.getenv("APP_ENV") != "pilot" or story_id < 1 or not 1 <= count <= MAX_PILOT_IMAGES:
         raise PermissionError("An explicit pilot story and count are required")
     if not execute:
@@ -34,7 +36,12 @@ async def run_pilot(*, story_id: int, count: int, execute: bool) -> tuple[str, i
     )
 
     store = configured_generated_art_store()
-    job_ids = await snapshot_pilot_illustrations(story_id=story_id, expected_count=count)
+    if with_cover:
+        job_ids = await snapshot_pilot_illustrations(
+            story_id=story_id, expected_count=count + 1, require_cover=True,
+        )
+    else:
+        job_ids = await snapshot_pilot_illustrations(story_id=story_id, expected_count=count)
     await asyncio.to_thread(store.verify_bucket_access)
     completed = 0
     async with AsyncOpenAI(
@@ -44,12 +51,21 @@ async def run_pilot(*, story_id: int, count: int, execute: bool) -> tuple[str, i
             client=client,
             settings=IllustrationSettings(
                 enabled=True, model="gpt-image-2-2026-04-21", quality="medium", size="1536x1024",
+                max_prompt_bytes=10_000,
             ),
         )
-        for job_id in job_ids:
+        cover_provider = OpenAIIllustrationProvider(
+            client=client,
+            settings=IllustrationSettings(
+                enabled=True, model="gpt-image-2-2026-04-21", quality="high", size="1024x1536",
+                max_prompt_bytes=10_000,
+            ),
+        ) if with_cover else provider
+        for index, job_id in enumerate(job_ids):
             try:
                 done = await process_next_illustration(
-                    illustrator=provider, store=store, story_id=story_id, job_id=job_id,
+                    illustrator=cover_provider if index == 0 else provider,
+                    store=store, story_id=story_id, job_id=job_id,
                 )
             except Exception:
                 return "stopped", completed
@@ -63,11 +79,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Little Legend single-book image pilot")
     parser.add_argument("--story-id", type=int, required=True)
     parser.add_argument("--count", type=int, required=True)
+    parser.add_argument("--with-cover", action="store_true")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     try:
         status, count = asyncio.run(run_pilot(
-            story_id=args.story_id, count=args.count, execute=args.execute,
+            story_id=args.story_id, count=args.count, execute=args.execute, with_cover=args.with_cover,
         ))
     except Exception:
         print("Little Legend image pilot: stopped before dispatch; check configuration")

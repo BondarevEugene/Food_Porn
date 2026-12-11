@@ -25,6 +25,7 @@ from app.little_legend.illustration_worker import (
     run_illustration_job,
 )
 from app.little_legend.image_ai_consent import configured_image_ai_disclosure
+from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, cover_source, direct_cover
 from app.little_legend.registered_artifact_writes import register_generated_illustration
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.story_graph import SceneNode
@@ -123,10 +124,12 @@ async def process_next_illustration(
     draft = StoryDraft.model_validate_json(raw)
     if draft.graph is None or draft.manuscript is None:
         raise PermissionError("Story manuscript is unavailable")
-    scene = next((node for node in draft.graph.nodes if node.id == job.scene_id), None)
+    is_cover = job.scene_id == PILOT_COVER_SCENE_ID
+    source_id = cover_source(draft).id if is_cover else job.scene_id
+    scene = next((node for node in draft.graph.nodes if node.id == source_id), None)
     chapter = next((
         item for item in draft.manuscript.chapters
-        if item.scene_id == job.scene_id
+        if item.scene_id == source_id
     ), None)
     if scene is None or chapter is None:
         raise PermissionError("Illustration scene is no longer available")
@@ -141,10 +144,11 @@ async def process_next_illustration(
 
     shot = next(
         item for item in plan_book_shots(draft.graph).shots
-        if item.scene_id == job.scene_id
+        if item.scene_id == source_id
     )
     context = IllustrationContext(
-        scene=directed_scene_from_plan(scene, shot), hero=draft.hero,
+        scene=direct_cover(draft) if is_cover else directed_scene_from_plan(scene, shot),
+        hero=draft.hero,
         style=(draft.blueprint.controls.illustration_style
                if draft.blueprint else "storybook"),
         consent=draft.image_ai_consent,
