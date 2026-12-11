@@ -1,8 +1,11 @@
+import hashlib
+import hmac
 from datetime import UTC, datetime
 from decimal import Decimal
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import MetaData, func, insert, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -112,8 +115,6 @@ async def test_pilot_refuses_live_book_checkout(factory, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hosted_bridge_does_not_present_second_payment_while_processing(factory, monkeypatch):
-    from fastapi import FastAPI
-
     async with factory() as session:
         session.add(attempt("pending", provider="InProcessing"))
         await session.commit()
@@ -172,3 +173,89 @@ async def test_refund_journal_partial_full_duplicate_and_attempt_isolation(facto
         assert sorted(a["increment_minor"] for a in report["refund_history"]) == [2000, 5000, 7900]
         assert "test:owner" not in repr(report)
         assert not await session.scalar(select(func.count(receipts.c.quote_id)))
+
+
+def signed_book_event(name, *, secret, status="Approved"):
+    payload = {
+        "merchantAccount": "local_fixture_merchant",
+        "orderReference": f"internal-provider-ref-{name}",
+        "amount": "129.00",
+        "currency": "UAH",
+        "authCode": "LOCAL_FIXTURE",
+        "cardPan": "411111******1111",
+        "transactionStatus": status,
+        "reasonCode": "1100",
+    }
+    payload["merchantSignature"] = hmac.new(
+        secret.encode(), ";".join(payload.values()).encode(), hashlib.md5,
+    ).hexdigest()
+    return payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment,test_mode", [
+    ("pilot", False), ("pilot", True), ("production", True), ("production", False),
+])
+async def test_book_payment_http_mode_and_receipt(factory, monkeypatch, environment, test_mode):
+    secret = "local-fixture-only"
+    settings = Settings(
+        _env_file=None, app_env=environment, wayforpay_test_mode=test_mode,
+        public_base_url="https://example.org",
+        wayforpay_merchant_account="local_fixture_merchant",
+        wayforpay_merchant_secret_key=secret,
+    )
+    monkeypatch.setattr(transport, "get_settings", lambda: settings)
+    monkeypatch.setattr(transport, "async_session_maker", factory)
+    app = FastAPI()
+    app.include_router(transport.router)
+    async with factory.begin() as session:
+        primary, duplicate = attempt("primary"), attempt("duplicate")
+        sandbox, sandbox_no_grant = attempt("sandbox", test=True), attempt("sandbox-no-grant", test=True)
+        sandbox_no_grant.grants_entitlement = False
+        session.add_all([primary, duplicate, sandbox, sandbox_no_grant])
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async def callback(name, **changes):
+            payload = signed_book_event(name, secret=secret)
+            payload.update(changes)
+            return await client.post("/payments/wayforpay/webhook", json=payload)
+
+        async def checkout(name):
+            return await client.get(f"/payments/wayforpay/checkout/private-token-{name}")
+
+        allow_live = environment != "pilot" and not test_mode
+        assert (await callback("primary", merchantSignature="invalid")).status_code == (400 if allow_live else 409)
+        cases = [
+            ("primary", allow_live), ("duplicate", allow_live),
+            ("sandbox", test_mode), ("sandbox-no-grant", test_mode),
+        ]
+        for name, permitted in cases:
+            assert (await checkout(name)).status_code == (200 if permitted else 409)
+        for name, permitted in cases:
+            if name == "duplicate" and allow_live:
+                assert (await checkout(name)).status_code == 409
+            for _ in range(2):
+                response = await callback(name)
+                assert response.status_code == (200 if permitted else 409)
+                if permitted:
+                    assert response.json()["status"] == "accept"
+
+        if allow_live:
+            assert "Оплату вже підтверджено" in (await checkout("primary")).text
+            reviewed = await checkout("duplicate")
+            assert "Не сплачуйте повторно" in reviewed.text
+            assert reviewed.headers["cache-control"] == "no-store"
+        if test_mode:
+            sample = await checkout("sandbox")
+            assert "створення книги не запущено" in sample.text
+            assert sample.headers["referrer-policy"] == "no-referrer"
+
+    async with factory() as session:
+        assert await session.scalar(select(func.count(receipts.c.quote_id))) == int(allow_live)
+        assert await session.scalar(select(func.count(fulfillment_jobs.c.quote_id))) == int(allow_live)
+        assert await session.scalar(select(func.count(refund_entries.c.payment_id))) == 0
+        stored = await session.get(WayForPayPayment, sandbox_no_grant.id)
+        if test_mode:
+            assert stored.error_message == "sandbox_only_no_entitlement"
+        else:
+            assert stored.status == "pending"
