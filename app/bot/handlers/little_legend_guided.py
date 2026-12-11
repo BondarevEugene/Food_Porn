@@ -4,12 +4,14 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.bot.handlers.little_legend_context_help import selected_language
 from app.bot.handlers.wallpaper import text_for
 from app.database.session import async_session_maker
+from app.little_legend.hero_secret import HeroSecret
 from app.little_legend.router import StoryDraft, create_story, stories
 from app.little_legend.story_modes import (
     ClassicSource,
@@ -28,6 +30,7 @@ class BookIntake(StatesGroup):
     characters = State()
     events = State()
     moral = State()
+    hero_secret = State()
     classic_title = State()
     classic_original_hero = State()
     photo_consent = State()
@@ -171,8 +174,11 @@ async def receive_events(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(BookIntake.moral, F.data == "ll_intake_skip_moral")
 async def skip_moral(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.message is None or callback.message.chat.type != "private":
+        await callback.answer()
+        return
     await state.update_data(moral="")
-    await _request_photo_consent(callback.message, state)
+    await _request_hero_secret(callback.message, state, callback.from_user)
     await callback.answer()
 
 
@@ -184,6 +190,64 @@ async def receive_moral(message: Message, state: FSMContext) -> None:
         await message.answer("Сократите мораль до 1000 символов.")
         return
     await state.update_data(moral=message.text.strip())
+    await _request_hero_secret(message, state, message.from_user)
+
+
+async def _request_hero_secret(message: Message, state: FSMContext, user: User) -> None:
+    lang = await selected_language(user)
+    await state.set_state(BookIntake.hero_secret)
+    await message.answer(
+        text_for(
+            lang,
+            "✨ Секрет героя (необов’язково). Напишіть трьома рядками: улюблена річ, "
+            "смішна звичка, чим герой пишається. Поставте «-», щоб пропустити рядок. "
+            "Одна деталь змінить хід казки. Не вказуйте прізвища, школу, адреси чи контакти.",
+            "✨ Секрет героя (необязательно). Напишите тремя строками: любимая вещь, "
+            "смешная привычка, чем герой гордится. Поставьте «-», чтобы пропустить строку. "
+            "Одна деталь изменит ход сказки. Не указывайте фамилии, школу, адреса или контакты.",
+            "✨ Hero’s secret (optional). Use three lines: a favorite thing, a funny habit, "
+            "and something the hero is proud of. Enter “-” to skip a line. One detail will change "
+            "the story. Leave out surnames, schools, addresses and contact details.",
+        ),
+        reply_markup=_buttons((
+            text_for(lang, "Пропустити", "Пропустить", "Skip"), "ll_hero_secret_skip",
+        ), (
+            text_for(lang, "✖️ Скасувати", "✖️ Отменить", "✖️ Cancel"), "ll_intake_cancel",
+        )),
+    )
+
+
+@router.callback_query(BookIntake.hero_secret, F.data == "ll_hero_secret_skip")
+async def skip_hero_secret(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.message is None or callback.message.chat.type != "private":
+        await callback.answer()
+        return
+    await state.update_data(hero_secret=None)
+    await _request_photo_consent(callback.message, state)
+    await callback.answer()
+
+
+@router.message(BookIntake.hero_secret, F.text)
+async def receive_hero_secret(message: Message, state: FSMContext) -> None:
+    if not await _private(message):
+        return
+    lines = message.text.strip().splitlines()
+    try:
+        if len(lines) > 3:
+            raise ValueError
+        parts = [line.strip() if line.strip() not in {"-", "—"} else "" for line in lines]
+        parts.extend([""] * (3 - len(parts)))
+        secret = HeroSecret(favorite_thing=parts[0], funny_habit=parts[1], strength=parts[2])
+    except (ValidationError, ValueError):
+        lang = await selected_language(message.from_user)
+        await message.answer(text_for(
+            lang,
+            "Вкажіть до трьох рядків по 100 символів, без контактів і посилань. Або натисніть «Пропустити».",
+            "Укажите до трёх строк по 100 символов, без контактов и ссылок. Или нажмите «Пропустить».",
+            "Enter up to three lines, 100 characters each, without contacts or links. Or tap Skip.",
+        ))
+        return
+    await state.update_data(hero_secret=secret.model_dump())
     await _request_photo_consent(message, state)
 
 
@@ -285,6 +349,8 @@ async def _review(message: Message, state: FSMContext) -> None:
             f"События: {len(data['events'])}\n"
             f"Мораль: {data.get('moral') or 'на усмотрение автора'}"
         )
+        if data.get("hero_secret"):
+            description += "\n✨ Секрет героя добавлен."
     else:
         description = (
             f"🏰 Герой: {data['hero']}\n"
@@ -330,6 +396,7 @@ async def save_intake(callback: CallbackQuery, state: FSMContext) -> None:
             characters=data["characters"],
             events=data["events"],
             moral=data.get("moral", ""),
+            hero_secret=data.get("hero_secret"),
         )
         outline = brief_outline(brief, chapter_count=max(3, len(brief.events)))
         draft = StoryDraft(

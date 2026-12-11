@@ -706,7 +706,7 @@ class WayForPayPaymentRepository:
         test_mode: bool,
         grants_entitlement: bool,
     ) -> WayForPayPayment:
-        if product not in {"menu", "wallpaper", "video_story", "gift_purchase"}:
+        if product not in {"menu", "wallpaper", "video_story", "gift_purchase", "little_legend"}:
             raise ValueError("Unsupported WayForPay product")
         payment = WayForPayPayment(
             telegram_user_id=telegram_user_id,

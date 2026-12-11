@@ -33,6 +33,7 @@ fulfillment_jobs = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     Column("asset_key", String(128), nullable=True),
+    Column("gift_audio_source_sha256", String(64), nullable=True),
     Column("delivery_started_at", DateTime(timezone=True), nullable=True),
     Column("delivered_at", DateTime(timezone=True), nullable=True),
     Column("telegram_message_id", BigInteger, nullable=True),

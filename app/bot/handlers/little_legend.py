@@ -11,6 +11,8 @@ from sqlalchemy import select, update
 from app.bot.handlers.little_legend_checkpoint import router as checkpoint_router
 from app.bot.handlers.little_legend_context_help import router as context_help_router
 from app.bot.handlers.little_legend_editorial import router as editorial_router
+from app.bot.handlers.little_legend_gift import router as gift_router
+from app.bot.handlers.little_legend_gift_audio import router as gift_audio_router
 from app.bot.handlers.little_legend_guided import router as guided_router
 from app.bot.handlers.little_legend_illustrations import router as illustrations_router
 from app.bot.handlers.little_legend_manuscript import router as manuscript_router
@@ -46,6 +48,7 @@ logger = logging.getLogger(__name__)
 router = Router(name="little_legend")
 router.include_router(context_help_router)
 router.include_router(editorial_router)
+router.include_router(gift_audio_router)
 router.include_router(palette_router)
 router.include_router(photo_router)
 router.include_router(checkpoint_router)
@@ -54,6 +57,7 @@ router.include_router(illustrations_router)
 router.include_router(release_preflight_router)
 router.include_router(outline_router)
 router.include_router(guided_router)
+router.include_router(gift_router)
 router.include_router(writer_start_router)
 
 

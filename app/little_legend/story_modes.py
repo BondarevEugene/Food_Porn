@@ -6,6 +6,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field, model_validator
 
 from app.little_legend.client_sketch import ParentSketch, SketchOutline, outline_from_sketch
+from app.little_legend.hero_secret import HeroSecret
 
 
 class StoryMode(StrEnum):
@@ -34,6 +35,7 @@ class SimpleBrief(BaseModel):
     characters: list[str] = Field(min_length=1, max_length=20)
     events: list[str] = Field(min_length=1, max_length=12)
     moral: str = Field(default="", max_length=1000)
+    hero_secret: HeroSecret | None = None
     exclusions: list[str] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
@@ -88,6 +90,7 @@ def brief_parent_sketch(brief: SimpleBrief) -> ParentSketch:
         premise=premise,
         moments=brief.events,
         lesson=brief.moral,
+        hero_secret=brief.hero_secret,
         avoid=brief.exclusions,
     )
 

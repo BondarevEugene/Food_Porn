@@ -50,6 +50,12 @@ from app.little_legend.consent import (
 )
 from app.little_legend.editorial import audit_story
 from app.little_legend.editorial_review import EditorialDecision, editorial_preflight
+from app.little_legend.gift_package import (
+    BookPackage,
+    gift_prices,
+    package_checkout_allowed,
+    test_gift_checkout_enabled,
+)
 from app.little_legend.hero_contract import (
     audit_hero_presence,
     contract_from_blueprint,
@@ -73,7 +79,13 @@ from app.little_legend.manuscript_repository import (
     upsert_generated_chapter,
 )
 from app.little_legend.narrative_design import StoryDesign, design_guidance
-from app.little_legend.order_quotes import BookOrderQuote, create_order_quote, order_quotes
+from app.little_legend.order_quotes import (
+    BookOrderQuote,
+    completed_cover_exists,
+    create_order_quote,
+    order_quotes,
+    owned_digital_quote,
+)
 from app.little_legend.palette_catalog import PaletteCatalog, book_palette_catalog
 from app.little_legend.portfolio_cost_summary import get_portfolio_cost_summary
 from app.little_legend.portrait_studio import PortraitPlan, portrait_preflight
@@ -268,17 +280,62 @@ async def create_story(draft: StoryDraft, owner: Annotated[int, Depends(_owner)]
     return {"id": story_id}
 
 
+class BookPackageSelection(BaseModel):
+    package: BookPackage
+    dedication: str | None = Field(default=None, max_length=280)
+    expected_base_minor: int = Field(gt=0, le=10_000_000)
+    expected_surcharge_minor: int = Field(ge=0, le=10_000_000)
+
+
+@router.get("/api/stories/{story_id}/gift-options")
+async def read_book_gift_options(story_id: int, owner: Annotated[int, Depends(_owner)]):
+    await _owned_draft(story_id, owner)
+    if not package_checkout_allowed(story_id):
+        raise HTTPException(409, "sample_book_not_for_sale")
+    async with async_session_maker() as session:
+        current = await owned_digital_quote(session, story_id=story_id, owner_id=owner)
+        if current is not None:
+            return {"quote": current, "offers": []}
+        if not await completed_cover_exists(session, story_id=story_id, owner_id=owner):
+            raise HTTPException(409, "cover_not_ready")
+        try:
+            base, gift = await gift_prices(session)
+        except ValueError as exc:
+            raise HTTPException(409, "price_not_configured") from exc
+    offers = []
+    if base is not None:
+        offers.append({
+            "package": BookPackage.STANDARD, "base_price_minor": base,
+            "gift_surcharge_minor": 0, "price_minor": base, "currency": "UAH",
+        })
+    if gift is not None:
+        offers.append({
+            "package": BookPackage.GIFT, "base_price_minor": gift.base_minor,
+            "gift_surcharge_minor": gift.surcharge_minor,
+            "price_minor": gift.total_minor, "currency": "UAH",
+        })
+    return {"quote": None, "offers": offers}
+
+
 @router.post("/api/stories/{story_id}/order-quotes/{edition}", response_model=BookOrderQuote)
 async def create_book_order_quote(
     story_id: int, edition: BookEdition,
     owner: Annotated[int, Depends(_owner)],
+    selection: BookPackageSelection | None = None,
 ) -> BookOrderQuote:
     """Freeze CRM price for an owned story; no charge or generation starts."""
     await _owned_draft(story_id, owner)
     try:
-        return await create_order_quote(owner_id=owner, story_id=story_id, edition=edition)
+        if selection is None:
+            return await create_order_quote(owner_id=owner, story_id=story_id, edition=edition)
+        return await create_order_quote(
+            owner_id=owner, story_id=story_id, edition=edition, require_cover=True,
+            **selection.model_dump(),
+        )
     except PermissionError as exc:
         raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/api/order-quotes/{quote_id}/checkout")
@@ -302,7 +359,10 @@ async def start_book_checkout(
             raise HTTPException(404, "Quote not found")
         if quote["edition"] != "digital" or quote["status"] != "quoted":
             raise HTTPException(409, "Edition is not payable")
-        service = WayForPayService(get_settings())
+        settings = get_settings()
+        if quote["package"] == BookPackage.GIFT and not test_gift_checkout_enabled(settings):
+            raise HTTPException(409, "Gift checkout is limited to the test merchant")
+        service = WayForPayService(settings)
         try:
             payment, url = await service.create_checkout(
                 session,
@@ -686,6 +746,10 @@ async def save_parent_sketch(
             raise HTTPException(409, "Approve or archive the existing manuscript first")
         if draft.writer_job_ids:
             raise HTTPException(409, "Story has writer checkpoints")
+        # The optional child choice is write-once, through the owner Telegram action.
+        sketch.child_plot_choice = (
+            draft.parent_sketch.child_plot_choice if draft.parent_sketch is not None else None
+        )
         draft.parent_sketch = sketch
         draft.outline_approved = False
         draft.graph = outline.graph

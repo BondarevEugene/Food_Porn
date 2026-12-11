@@ -10,6 +10,7 @@ from app.little_legend.generated_art_store import (
 )
 from app.little_legend.illustrated_pdf import render_illustrated_proof
 from app.little_legend.illustration_queue_store import IllustrationJob
+from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
 from app.little_legend.release_quality_engine import audit_book_release
 from app.little_legend.story_graph import StoryGraph
 from app.little_legend.story_writer import StoryManuscript
@@ -22,6 +23,7 @@ def assemble_stored_book_proof(
     manuscript: StoryManuscript, jobs: list[IllustrationJob],
     edition: str = "editorial_proof",
     palette: str = "lavender",
+    cover_job: IllustrationJob | None = None,
 ) -> bytes:
     """Require a complete approved, revision-matched batch before storage reads."""
     if owner_id <= 0 or story_id <= 0:
@@ -50,10 +52,22 @@ def assemble_stored_book_proof(
         image = store.get(key=key)
         validate_generated_art(image)
         images[job.scene_id] = image
+    cover_art = None
+    if cover_job is not None:
+        first = min(nodes, key=lambda node: node.order)
+        if (cover_job.scene_id != PILOT_COVER_SCENE_ID
+                or cover_job.owner_id != owner_id or cover_job.story_id != story_id
+                or cover_job.status != JobStatus.COMPLETED
+                or cover_job.expected_revision != chapters[first.id].revision):
+            raise PermissionError("Cover ownership, completed status or revision mismatch")
+        raw = store.get(key=illustration_key(owner_id=owner_id, story_id=story_id, job_id=cover_job.job_id))
+        validate_generated_art(raw)
+        cover_art = typeset_cover(raw, title)
     pdf = render_illustrated_proof(
         title=title, dedication=dedication, graph=graph,
         manuscript=manuscript, illustrations=images,
         approved_scene_ids=expected, edition=edition, palette=palette,
+        typeset_cover_art=cover_art,
     )
     quality = inspect_illustrated_book(
         pdf=pdf, illustrations=images, expected_min_pages=len(expected) + 2,
