@@ -4,16 +4,25 @@ from __future__ import annotations
 import logging
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter, Command, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BotCommandScopeChat,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.bot.handlers.little_legend import little_legend_language
+from app.bot.handlers.little_legend import send_little_legend_book_list
 from app.bot.handlers.wallpaper import text_for
+from app.bot.pilot_commands import pilot_commands
 from app.database.session import async_session_maker
 from app.little_legend import pilot_intake
 from app.little_legend.hero_secret import HeroSecret
+from app.little_legend.pilot_language import read_pilot_language, save_pilot_language
 from app.little_legend.router import insert_story_with_budget, stories
 
 logger = logging.getLogger(__name__)
@@ -80,8 +89,8 @@ async def _reply(message: Message, response: tuple[str, InlineKeyboardMarkup | N
 
 
 async def _home_or_resume(message: Message, user) -> None:
-    lang = await little_legend_language(user)
     async with async_session_maker() as session:
+        lang = await read_pilot_language(session, user.id)
         result = await pilot_intake.load(session, user.id)
         latest = None
         if result is None:
@@ -94,7 +103,41 @@ async def _home_or_resume(message: Message, user) -> None:
     else:
         key, draft = result
         logger.info("little_legend_flow event=resume mode=%s step=%s", draft.mode, draft.step)
-        await _reply(message, prompt(key, draft))
+        await _reply(message, prompt(key, draft.model_copy(update={"lang": lang})))
+
+
+@router.message(Command("books"), F.chat.type == "private", F.from_user)
+async def my_books(message: Message) -> None:
+    await send_little_legend_book_list(message, message.from_user)
+
+
+@router.message(Command("language"), F.chat.type == "private", F.from_user)
+async def choose_language(message: Message) -> None:
+    async with async_session_maker() as session:
+        language = await read_pilot_language(session, message.from_user.id)
+    await _reply(message, (
+        text_for(language, "Обери мову.", "Выбери язык.", "Choose a language."),
+        keyboard(("Русский", "llplang:ru"), ("Українська", "llplang:uk"), ("English", "llplang:en")),
+    ))
+
+
+@router.callback_query(F.data.in_({"llplang:ru", "llplang:uk", "llplang:en"}))
+async def apply_language(callback: CallbackQuery) -> None:
+    if not _owner_chat(callback):
+        await callback.answer(show_alert=True)
+        return
+    language = (callback.data or "").split(":", 1)[1]
+    async with async_session_maker() as session:
+        await save_pilot_language(session, callback.from_user.id, language)
+        await session.commit()
+    await callback.answer()
+    try:
+        await callback.bot.set_my_commands(
+            pilot_commands(language), scope=BotCommandScopeChat(chat_id=callback.from_user.id),
+        )
+    except TelegramAPIError:
+        logger.warning("little_legend_flow event=language_commands_not_updated")
+    await _home_or_resume(callback.message, callback.from_user)
 
 
 @router.message(CommandStart(), F.chat.type == "private", F.from_user)
@@ -126,15 +169,15 @@ async def choose(callback: CallbackQuery) -> None:
         await callback.answer(show_alert=True)
         return
     classic = (callback.data or "").endswith(":classic")
-    lang = await little_legend_language(callback.from_user)
     async with async_session_maker() as session:
+        lang = await read_pilot_language(session, callback.from_user.id)
         key, intake = await pilot_intake.open_intake(session, callback.from_user.id, pilot_intake.Intake(
             mode="classic" if classic else "original", step="source" if classic else "hero", lang=lang,
         ))
         await session.commit()
     logger.info("little_legend_flow event=open mode=%s step=%s", intake.mode, intake.step)
     await callback.answer()
-    await _reply(callback.message, prompt(key, intake))
+    await _reply(callback.message, prompt(key, intake.model_copy(update={"lang": lang})))
 
 
 @router.callback_query(F.data.startswith("llp:"))
@@ -154,6 +197,7 @@ async def action(callback: CallbackQuery) -> None:
             await callback.answer("Открой актуальный шаг через /start.", show_alert=True)
             return
         _, draft = current
+        draft = draft.model_copy(update={"lang": await read_pilot_language(session, owner)})
         if draft.step == "source" and operation in pilot_intake.CATALOG:
             draft = draft.model_copy(update={"classic": operation, "step": "hero"})
         elif draft.step == "secret" and operation == "skip":
@@ -210,6 +254,7 @@ async def receive_answer(message: Message) -> None:
         if result is None:
             return
         key, draft = result
+        draft = draft.model_copy(update={"lang": await read_pilot_language(session, owner)})
         try:
             following = apply_answer(draft, message.text)
         except (ValueError, ValidationError):
@@ -239,6 +284,5 @@ async def cancel(message: Message) -> None:
         if saved is not None:
             await pilot_intake.remove(session, owner, saved[0])
             await session.commit()
-    lang = await little_legend_language(message.from_user)
     logger.info("little_legend_flow event=cancel_unsaved")
-    await _reply(message, home(lang))
+    await _home_or_resume(message, message.from_user)
