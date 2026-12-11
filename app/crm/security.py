@@ -140,7 +140,7 @@ def _crm_session_identity(request: Request, settings) -> dict[str, Any] | None:
     }
 
 
-def _require_crm_csrf(request: Request) -> None:
+def require_crm_csrf(request: Request) -> None:
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
     expected = request.session.get("crm_csrf")
@@ -178,7 +178,7 @@ async def crm_identity(
         and type(admin_issued) is int
         and 0 <= time.time() - admin_issued < 8 * 3600
     ):
-        _require_crm_csrf(request)
+        require_crm_csrf(request)
         return {
             "actor": "web:admin", "owner": True, "first_name": "Администратор"
         }
@@ -187,7 +187,7 @@ async def crm_identity(
     # may retain after a WebView reopen.
     cached = _crm_session_identity(request, settings)
     if cached is not None:
-        _require_crm_csrf(request)
+        require_crm_csrf(request)
         return _enforce_crm_scope(cached, request)
 
     if authorization:

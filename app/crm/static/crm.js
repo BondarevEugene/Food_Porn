@@ -310,6 +310,24 @@
       <button type="submit" class="primary">Сверить</button></form>
       <div id="ll-payment-result" aria-live="polite"></div></div></section>`;
   }
+  function refundJournal(data){
+    const eligible=data.attempts.filter(a=>a.refundable_minor>0 && a.refunded_minor<a.refundable_minor);
+    const history=data.refund_history||[];
+    const entries=data.attempts.filter(a=>a.refunded_minor>0);
+    return `<section class="ll-refund-journal" aria-label="Журнал возвратов">
+      <h3>Журнал возвратов</h3><p class="sub">Только записи по ручной сверке. Деньги отсюда не переводятся.</p>
+      ${entries.length?`<ol class="ll-ops-stages">${entries.map(a=>`<li><div><strong>Попытка №${esc(a.id)}</strong><span class="badge ${a.refunded_minor===a.refundable_minor?'green':'amber'}">${a.refunded_minor===a.refundable_minor?'Полный':'Частичный'}</span></div><p>Записано: ${num(a.refunded_minor/100)} ${esc(a.currency)} · Остаток: ${num(Math.max(0,a.amount_minor-a.refunded_minor)/100)} ${esc(a.currency)}</p></li>`).join('')}</ol>`:'<p>Возвраты пока не записаны.</p>'}
+      ${history.length?`<details class="ll-refund-history"><summary>История записей</summary><ol>${history.map(row=>`<li>Попытка №${esc(row.payment_id)} · +${num(row.increment_minor/100)} UAH · ${date(row.recorded_at)}</li>`).join('')}</ol></details>`:''}
+      ${eligible.length?`<details class="ll-refund-history"><summary>Записать возврат</summary>
+      <form id="ll-refund-form" data-quote="${esc(data.quote_id)}">
+      <label for="ll-refund-attempt">Попытка оплаты</label><select id="ll-refund-attempt" name="payment_id" required>
+      ${eligible.map(a=>`<option value="${esc(a.id)}" data-previous="${esc(a.refunded_minor)}" data-limit="${esc(a.refundable_minor)}">№${esc(a.id)} · уже записано ${num(a.refunded_minor/100)} из ${num(a.refundable_minor/100)} UAH</option>`).join('')}</select>
+      <label for="ll-refund-total">Общая сумма возврата по попытке, UAH</label><input id="ll-refund-total" name="total" type="text" inputmode="decimal" maxlength="11" required placeholder="Например, 40,00">
+      <p class="sub">Введите сумму всех подтверждённых возвратов, не только последнего.</p>
+      <label class="check"><input type="checkbox" name="confirmed" required> Сумму сверил в кабинете WayForPay</label>
+      <button class="primary" type="submit">Сохранить запись</button>
+      <p class="sub" data-refund-message role="status"></p></form></details>`:''}</section>`;
+  }
   function paymentReview(data){
     const labels={
       sandbox:['Тестовый платёж','waiting'], verified:['Подтверждён','done'], processing:['Проверяется банком','active'],
@@ -337,7 +355,7 @@
         return `<li><div><strong>Попытка №${esc(a.id)}</strong><span class="badge ${classes[tone]}">${label}</span></div>
           <p>${num(a.amount_minor/100)} ${esc(a.currency)}${a.created_at?' · '+esc(date(a.created_at)):''}</p></li>`;
       }).join('')}</ol>
-      ${data.attempts.length?'':'<p>Попыток оплаты пока нет.</p>'}${data.limited?'<p>Показаны 40 последних попыток.</p>':''}</div>`;
+      ${data.attempts.length?'':'<p>Попыток оплаты пока нет.</p>'}${data.limited?'<p>Показаны 40 последних попыток.</p>':''}${refundJournal(data)}</div>`;
   }
   function legend(data){
     const items=data.items||[];
@@ -424,6 +442,30 @@
   document.addEventListener('change',async event=>{if(event.target.id==='finance-period'){state.financePeriod=event.target.value;state.financeIndex=1;}else if(event.target.id==='finance-year'){state.financeYear=Number(event.target.value);}else if(event.target.id==='finance-index'){state.financeIndex=Number(event.target.value);}else if(event.target.id==='period')state.days=Number(event.target.value);else if(event.target.id==='product-filter')state.product=event.target.value;else if(event.target.id==='payment-filter')state.payment=event.target.value;else return;state.page=1;await render();});
   document.addEventListener('submit',async event=>{
     const form=event.target;if(!form.matches('form'))return;event.preventDefault();
+    if(form.id==='ll-refund-form'){
+      const message=form.querySelector('[data-refund-message]'), button=form.querySelector('button');
+      const f=new FormData(form), raw=String(f.get('total')).trim();
+      const parts=raw.match(/^([0-9]+)(?:[.,]([0-9]{1,2}))?$/);
+      const option=form.querySelector('select').selectedOptions[0];
+      if(!parts || !option || !f.get('confirmed')){
+        message.textContent='Проверьте сумму и подтверждение.';return;
+      }
+      const cents=Number(parts[1])*100+Number((parts[2]||'').padEnd(2,'0'));
+      if(!Number.isSafeInteger(cents)||cents<=0||cents>Number(option.dataset.limit)){
+        message.textContent='Сумма должна быть не больше суммы выбранной попытки.';return;
+      }
+      const result=document.querySelector('#ll-payment-result'), version=state.version;
+      button.disabled=true;message.textContent='Сохраняем запись…';
+      try{
+        const saved=await write('/little-legend/quotes/'+encodeURIComponent(form.dataset.quote)+'/refund-journal','POST',{
+          payment_id:Number(option.value),cumulative_minor:cents,expected_previous_minor:Number(option.dataset.previous),confirmed_in_portal:true
+        });
+        if(version!==state.version || !result.isConnected)return;
+        result.innerHTML=paymentReview(saved.review);
+        toast(saved.recorded?'Запись возврата сохранена':'Такая сумма уже записана');
+      }catch(error){message.textContent=error.message;}finally{button.disabled=false;}
+      return;
+    }
     if(form.id==='ll-payment-form'){
       const result=document.querySelector('#ll-payment-result'),button=form.querySelector('button');
       const number=new FormData(form).get('quote_id');
