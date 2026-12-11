@@ -826,6 +826,10 @@ async def test_book_diagnostics_uses_current_assets_and_verified_delivery(crm, m
             created_at=now-timedelta(days=1),
         ))
         await session.commit()
+    async with crm.factory() as session:
+        assert await router.little_legend_diagnostics.load_book_diagnostics(
+            session, 2, pilot=True, owner_id=98764,
+        ) is None
     path = "/crm/api/little-legend/books/2/diagnostics"
     assert (await crm.client.get(path)).status_code == 401
     assert (await crm.client.get(path, headers=signed(43, "VipPerson"))).status_code == 403

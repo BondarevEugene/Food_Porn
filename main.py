@@ -146,6 +146,8 @@ async def configure_telegram(bot: Bot, settings: Settings) -> None:
         BotCommand(command="history", description="Мої гастрономічні замовлення"),
         BotCommand(command="admin", description="Панель керування"),
     ]
+    if settings.app_env == "pilot":
+        commands.append(BotCommand(command="bookcheck", description="Перевірити етапи своєї книги"))
     await bot.set_my_commands(commands)
     # The native command button remains visible even when the Mini App is configured.
     await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
