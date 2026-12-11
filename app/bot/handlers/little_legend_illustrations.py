@@ -40,6 +40,7 @@ from app.little_legend.pilot_pdf import (
     pilot_pdf_labels,
 )
 from app.little_legend.pilot_pdf_client import request_pilot_pdf
+from app.little_legend.pilot_pdf_events import record_pdf_outcome
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.writer_queue import JobStatus
 
@@ -430,14 +431,21 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
                     store=configured_generated_art_store(),
                 )
         except PermissionError:
+            await record_pdf_outcome(story_id, "not_ready")
             await callback.message.answer("Нужны утверждённые главы, обложка и четыре готовые картинки.")
             return
         except Exception:
+            await record_pdf_outcome(story_id, "pdf_error")
             await callback.message.answer("Не удалось собрать PDF. Материалы книги сохранены.")
             return
-        await callback.message.answer_document(
-            BufferedInputFile(data, filename=f"Little-Legend-{story_id}-v2.pdf"),
-            caption="Готовая книга: обложка и четыре иллюстрированные главы.",
-        )
+        try:
+            await callback.message.answer_document(
+                BufferedInputFile(data, filename=f"Little-Legend-{story_id}-v2.pdf"),
+                caption="Готовая книга: обложка и четыре иллюстрированные главы.",
+            )
+        except Exception:
+            await record_pdf_outcome(story_id, "delivery_unconfirmed")
+            return
+        await record_pdf_outcome(story_id, "sent")
     finally:
         _pdf_in_progress.discard(identity)

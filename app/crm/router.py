@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import secrets
 import shutil
@@ -13,13 +14,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.crm import (
     integrations,
+    little_legend_diagnostics,
     r2_book_inventory,
     r2_storage,
     service,
@@ -34,6 +36,7 @@ from app.crm.models import Audit, CustomerNote, Expense, Integration
 from app.crm.security import crm_identity, decrypt_credentials, encrypt_credentials, require_owner
 from app.database.models import AppSetting, Customer, WallpaperOrder
 from app.database.session import async_session_maker
+from app.little_legend.pilot_pdf_events import ACTOR as PDF_TELEMETRY_ACTOR
 from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
 from app.services.gift_cleanup import cleanup_scratch
@@ -749,14 +752,38 @@ async def sync_advertising(
         return integration_public(row)
 
 
+@router.get("/api/little-legend/books/{story_id}/diagnostics")
+async def book_diagnostics(story_id: int, identity: Identity, response: Response):
+    require_owner(identity)
+    if not 0 < story_id <= 2_147_483_647:
+        raise HTTPException(404, "Книга не найдена")
+    async with async_session_maker() as session:
+        try:
+            result = await little_legend_diagnostics.load_book_diagnostics(
+                session, story_id, pilot=(
+                    os.getenv("APP_ENV") == "pilot"
+                    and os.getenv("LL_PILOT_COVER_STORY_ID") == str(story_id)
+                ),
+            )
+        except ValidationError:
+            raise HTTPException(409, "Не удалось прочитать статус книги.") from None
+    if result is None:
+        raise HTTPException(404, "Книга не найдена")
+    response.headers["Cache-Control"] = "no-store, private"
+    return result
+
+
 @router.get("/api/audit")
 async def audit_log(identity: Identity, page: Page = 1):
     async with async_session_maker() as session:
-        total = await session.scalar(select(func.count(Audit.id)))
+        total = await session.scalar(
+            select(func.count(Audit.id)).where(Audit.actor != PDF_TELEMETRY_ACTOR)
+        )
         rows = (
             (
                 await session.execute(
                     select(Audit)
+                    .where(Audit.actor != PDF_TELEMETRY_ACTOR)
                     .order_by(Audit.created_at.desc())
                     .offset((page - 1) * 30)
                     .limit(30)

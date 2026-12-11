@@ -234,14 +234,14 @@
         '</thead><tbody>'+reconcileRows+'</tbody></table></div>':
         '<p class="sub">'+(reconciliation?.status==='complete'?'Расхождений не обнаружено.':'Нет подтверждённых результатов сверки.')+'</p>')+
       '</section>';
-    const connectionRows = (data.connectionList||[]).map((c,i)=>
+    const editableConnectionRows = (data.connectionList||[]).map((c,i)=>
       '<tr><td>'+esc(c.bot_id)+'</td><td>'+esc(c.name)+'</td>'+
       '<td>'+esc(c.prefix)+'</td><td><button class="secondary" data-action="storage-remove-connection" data-index="'+i+'">✕ Убрать</button></td></tr>').join('');
     const connectionEditor = '<details class="panel"><summary>⚙ Управление подключениями · Neon</summary>'+
       '<p class="sub">Добавляйте подключения по именам переменных Railway. Секретные ключи здесь вводить нельзя.</p>'+
       (data.connectionError?'<p role="alert">Не удалось загрузить настройки подключений.</p>':'')+
       '<div style="overflow-x:auto"><table><thead><tr><th>Бот</th><th>Подключение</th><th>Префикс</th><th></th></tr></thead><tbody>'+
-      connectionRows+'</tbody></table></div>'+
+      editableConnectionRows+'</tbody></table></div>'+
       '<form id="storage-connection-form"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">'+
       [['bot_id','Код бота (food_porn)'],['name','Название подключения'],['prefix','Префикс (food-porn/)'],
       ['endpoint_env','ENV адреса S3'],['bucket_env','ENV бакета'],['region_env','ENV региона'],
@@ -269,12 +269,38 @@
       if(state.tab==='finance')data=await Promise.all([get('/dashboard?days='+state.days),get('/expenses?days='+state.days+'&page='+state.page),get('/ledger'),get('/finance/calendar?period='+state.financePeriod+'&year='+state.financeYear+'&index='+state.financeIndex)]);
       else if(state.tab==='ads')data=await get('/integrations');
       else if(state.tab==='storage'){const [local,cloud,connections,checks,reconciliation]=await Promise.allSettled([get('/storage'),get('/storage/r2'),get('/storage/connections'),get('/storage/r2/preflight/history'),get('/storage/r2/reconcile')]);if(local.status!=='fulfilled')throw local.reason;data={...local.value,cloud:cloud.status==='fulfilled'?cloud.value:{providers:[],total_used_bytes:0},cloud_error:cloud.status==='rejected'?cloud.reason.message:'',connectionList:connections.status==='fulfilled'?connections.value.connections:[],connectionError:connections.status==='rejected',preflightHistory:checks.status==='fulfilled'?checks.value.items:[],historyError:checks.status==='rejected',reconciliation:reconciliation.status==='fulfilled'?reconciliation.value:null,reconciliationError:reconciliation.status==='rejected'};}
-      else if(state.tab==='legend'){const [delivery,production,retention]=await Promise.all([get('/little-legend/delivery-queue'),get('/little-legend/paid-production?limit=100'),get('/little-legend/retention-operations?limit=20')]);data={...delivery,production,retention};}
+      else if(state.tab==='legend'){
+        const tasks=[get('/little-legend/delivery-queue'),get('/little-legend/paid-production?limit=100'),get('/little-legend/retention-operations?limit=20')];
+        if(state.bookNumber)tasks.push(get('/little-legend/books/'+encodeURIComponent(state.bookNumber)+'/diagnostics'));
+        const [delivery,production,retention,book]=await Promise.allSettled(tasks);
+        if(version!==state.version)return;
+        if(book)state.bookDiagnostics=book.status==='fulfilled'?book.value:null;
+        data={...delivery.value,production:production.value,retention:retention.value,
+              sectionsUnavailable:[delivery,production,retention].some(item=>item.status==='rejected'),
+              bookError:book?.status==='rejected'?book.reason.message:''};
+      }
       else if(state.tab==='products')data=await get('/settings');
       else if(state.tab==='dashboard'){const [overview,calendar,productScope,productMetrics,legendProduction]=await Promise.allSettled([get('/dashboard?days='+state.days),get('/finance/calendar?period=month&year='+now.getFullYear()+'&index='+(now.getMonth()+1)),get('/product-scope'),get('/product-metrics?days='+state.days),get('/little-legend/paid-production?limit=100')]);if(overview.status!=='fulfilled')throw overview.reason;if(calendar.status!=='fulfilled')throw calendar.reason;data={...overview.value,calendar:calendar.value,productScope:productScope.status==='fulfilled'?productScope.value:null,productMetrics:productMetrics.status==='fulfilled'?productMetrics.value:null,legendProduction:legendProduction.status==='fulfilled'?legendProduction.value:null};}
       else data=await get('/'+(state.tab==='audit'?'audit':state.tab)+'?'+query);
       if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,finance,products,ads:advertising,storage,settings,audit,legend}[state.tab])(data);
     }catch(error){if(version!==state.version)return;content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Рабочее пространство недоступно</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><button class="secondary" data-action="refresh" style="margin-left:10px">Повторить</button></div>`;}
+  }
+  function bookDiagnostics(data) {
+    const labels = {done:'Готово', active:'В работе', waiting:'Ожидает', check:'Проверить', error:'Ошибка'};
+    const styles = {done:'green', active:'', waiting:'', check:'amber', error:'red'};
+    return `<div class="ll-ops-result"><div class="ll-ops-summary">
+      <div><h3>Книга №${esc(data.story_id)}</h3><p>${data.first_blocker ? 'Первый незавершённый этап: <strong>'+esc(data.first_blocker)+'</strong>' : 'Все этапы подтверждены.'}</p></div>
+      <small>Проверено ${esc(new Date(data.checked_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}))}</small>
+      </div><ol class="ll-ops-stages">${data.stages.map(stage=>`<li><div><strong>${esc(stage.name)}</strong><span class="badge ${esc(styles[stage.status]||'')}">${esc(labels[stage.status]||'Неизвестно')}</span></div><p>${esc(stage.detail)}</p></li>`).join('')}</ol></div>`;
+  }
+  function bookDiagnosticsPanel(error) {
+    return `<section class="panel ll-ops"><div class="panel-head"><div><h2>Диагностика книги</h2>
+      <p>Найдите первый незавершённый этап по номеру книги. Без запуска задач.</p></div></div>
+      <div class="panel-body"><form id="ll-ops-form" class="ll-ops-form">
+      <label for="ll-book-number">Номер книги</label><input id="ll-book-number" name="story_id" inputmode="numeric" type="number" min="1" max="2147483647" step="1" required placeholder="Например, 2" value="${esc(state.bookNumber||'')}">
+      <button type="submit" class="primary">Проверить</button></form>
+      <div id="ll-ops-result" aria-live="polite">${state.bookDiagnostics ? bookDiagnostics(state.bookDiagnostics) : esc(error)}</div>
+      </div></section>`;
   }
   function legend(data){
     const items=data.items||[];
@@ -291,7 +317,8 @@
     const diagnosisLabels={waiting_for_worker:'Ожидает worker',render_in_progress:'Идёт сборка',possibly_stalled_render:'Возможное зависание',review_story_illustrations_or_storage:'Проверить иллюстрации и S3',ready_for_telegram:'Ожидает Telegram',telegram_delivery_requires_reconciliation:'Сверить Telegram вручную',delivered:'Доставлено',manual_failure_review:'Разобрать ошибку'};
     const orderRows=orders.map(item=>`<tr><td>#${esc(item.quote_id)}</td><td>${esc(labels[item.status]||item.status)}</td><td>${item.has_pdf?'PDF сохранён':'Нет PDF'}</td><td>${esc(diagnosisLabels[item.diagnosis]||item.diagnosis)}</td><td>${date(item.updated_at)}</td></tr>`).join('');
     const rows=items.map(item=>`<tr><td>#${esc(item.story_id)}</td><td>${esc(item.owner_id)}</td><td>${badge(item.effect_status)}</td><td>${date(item.updated_at)}</td><td>${item.requires_manual_review?'⚠ Требуется проверка':'Ожидает обработки'}</td><td><button class="secondary" data-action="legend-detail" data-owner="${esc(item.owner_id)}" data-story="${esc(item.story_id)}">Диагностика</button></td></tr>`).join('');
-    return heading('Производство оплаченных книг, готовые PDF и контроль доставки. Без повторных отправок.')+
+    return heading('Производство оплаченных книг, готовые PDF и контроль доставки. Без повторных отправок.')+bookDiagnosticsPanel(data.bookError)+
+      (data.sectionsUnavailable?'<p class="note warning" role="status">Некоторые сводки недоступны. Поиск по книге работает отдельно.</p>':'')+
       `<div class="legend-metrics">${[['pending','Ожидают'],['processing','В работе'],['blocked','Блокировки'],['ready','PDF готовы'],['failed','Ошибки']].map(([key,label])=>`<article class="card legend-metric"><p class="label">${label}</p><strong>${num(counts[key]||0)}</strong></article>`).join('')}</div>
       <section class="panel"><div class="panel-head"><div><h2>Оплаченные книги · ${orders.length}</h2><p>Последние 100 заказов из Neon. Содержимое детских книг не загружается.</p></div></div><div class="legend-table-scroll"><table><thead><tr><th>Заказ</th><th>Производство</th><th>Файл</th><th>Диагностика</th><th>Обновлено</th></tr></thead><tbody>${orderRows||'<tr><td colspan="5">Оплаченных книг пока нет</td></tr>'}</tbody></table></div></section>
       <section class="panel"><div class="panel-head"><div><h2>Сверка Telegram · ${items.length}</h2><p>Неопределённые доставки. Повторная отправка запрещена.</p></div></div><div class="legend-table-scroll"><table><thead><tr><th>Книга</th><th>Telegram ID</th><th>Состояние</th><th>Обновлено</th><th>Действие</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="6">Незавершённых доставок нет</td></tr>'}</tbody></table></div></section>
@@ -360,6 +387,22 @@
   document.addEventListener('change',async event=>{if(event.target.id==='finance-period'){state.financePeriod=event.target.value;state.financeIndex=1;}else if(event.target.id==='finance-year'){state.financeYear=Number(event.target.value);}else if(event.target.id==='finance-index'){state.financeIndex=Number(event.target.value);}else if(event.target.id==='period')state.days=Number(event.target.value);else if(event.target.id==='product-filter')state.product=event.target.value;else if(event.target.id==='payment-filter')state.payment=event.target.value;else return;state.page=1;await render();});
   document.addEventListener('submit',async event=>{
     const form=event.target;if(!form.matches('form'))return;event.preventDefault();
+    if(form.id==='ll-ops-form'){
+      const result=document.querySelector('#ll-ops-result'), button=form.querySelector('button');
+      const number=new FormData(form).get('story_id');
+      const requestVersion=state.version;
+      button.disabled=true; result.textContent='Проверяем этапы…';
+      try{
+        const data=await get('/little-legend/books/'+encodeURIComponent(number)+'/diagnostics');
+        if(requestVersion!==state.version)return;
+        state.bookNumber=number;state.bookDiagnostics=data;
+        result.innerHTML=bookDiagnostics(data);
+      }catch(error){
+        if(requestVersion!==state.version)return;
+        state.bookNumber=number;state.bookDiagnostics=null;result.textContent=error.message;
+      }finally{button.disabled=false;}
+      return;
+    }
     if(form.id==='search-form'){state.search=new FormData(form).get('search').trim();state.page=1;await render();return;}
     const data=Object.fromEntries(new FormData(form));const submit=form.querySelector('[type="submit"],button.primary');if(submit)submit.disabled=true;
     try{

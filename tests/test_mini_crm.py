@@ -7,7 +7,7 @@ import hmac
 import json
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,7 +17,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import MetaData, func, insert, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.admin_app as webadmin
@@ -35,6 +35,15 @@ from app.database.models import (
     MenuStatus,
     WallpaperOrder,
 )
+from app.little_legend.illustration_queue_store import IllustrationJob, illustration_jobs
+from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID
+from app.little_legend.pilot_pdf_events import ACTOR, audit_action
+from app.little_legend.release_manifest_store import release_manifests
+from app.little_legend.router import StoryDraft, stories
+from app.little_legend.story_graph import build_graph
+from app.little_legend.story_writer import ChapterDraft, StoryManuscript
+from app.little_legend.writer_queue import JobStatus, WriterJob
+from app.little_legend.writer_queue_store import writer_jobs
 from app.miniapp import api, auth
 from app.services.admin_access import crm_url, has_admin_access
 
@@ -776,3 +785,81 @@ async def test_secure_telegram_crm_ticket_expiration(crm, monkeypatch):
     assert (await crm.client.get(
         "/" + url.split("/", 3)[3], follow_redirects=False,
     )).status_code == 401
+
+@pytest.mark.asyncio
+async def test_book_diagnostics_uses_current_assets_and_verified_delivery(crm, monkeypatch):
+    monkeypatch.setenv("APP_ENV", "pilot")
+    monkeypatch.setenv("LL_PILOT_COVER_STORY_ID", "2")
+    metadata = MetaData()
+    for table in (stories, writer_jobs, illustration_jobs, release_manifests):
+        table.to_metadata(metadata)
+    async with crm.engine.begin() as connection:
+        await connection.run_sync(metadata.create_all)
+    graph = build_graph(["Мира идёт в лес", "Мира находит друга"])
+    draft = StoryDraft(
+        title="Private story title", hero="Private hero", graph=graph,
+        manuscript=StoryManuscript(
+            hero_name="Private hero", parent_approved=True, chapters=[
+                ChapterDraft(scene_id=node.id, text="Unshared chapter prose", approved=True)
+                for node in graph.nodes
+            ],
+        ),
+    )
+    now = datetime.now(UTC)
+    async with crm.factory() as session:
+        await session.execute(insert(stories).values(
+            id=2, owner_id=98765, title=draft.title, hero=draft.hero,
+            updated_at=now, data=draft.model_dump_json(),
+        ))
+        for i, scene_id in enumerate([PILOT_COVER_SCENE_ID, *(n.id for n in graph.nodes)]):
+            job = IllustrationJob(
+                story_id=2, owner_id=98765, job_id=f"lli_diag_{i}", scene_id=scene_id,
+                status=JobStatus.COMPLETED, expected_revision=1 if i != 2 else 9,
+                estimated_cost_usd=0,
+            )
+            await session.execute(insert(illustration_jobs).values(
+                story_id=2, owner_id=98765, job_id=job.job_id, scene_id=scene_id,
+                status=job.status.value, payload=job.model_dump_json(), updated_at=now, created_at=now,
+            ))
+        session.add(Audit(
+            actor=ACTOR, action=audit_action(2), details={"outcome": "sent"},
+            created_at=now-timedelta(days=1),
+        ))
+        await session.commit()
+    path = "/crm/api/little-legend/books/2/diagnostics"
+    assert (await crm.client.get(path)).status_code == 401
+    assert (await crm.client.get(path, headers=signed(43, "VipPerson"))).status_code == 403
+    incomplete = await crm.client.get(path, headers=signed())
+    assert incomplete.status_code == 200
+    payload = incomplete.json()
+    assert payload["first_blocker"] == "Illustrator"
+    assert "2 из 3" in payload["stages"][2]["detail"]
+    assert payload["stages"][-1]["status"] == "waiting"
+    assert "no-store" in incomplete.headers["cache-control"]
+    for secret in ("Private", "Unshared", "98765", "lli_diag_"):
+        assert secret not in incomplete.text
+    async with crm.factory() as session:
+        session.add(Audit(actor=ACTOR, action=audit_action(2), details={"outcome": "delivery_unconfirmed"}))
+        await session.commit()
+    response = await crm.client.get(path, headers=signed())
+    assert response.json()["stages"][-2]["status"] == "done"
+    assert response.json()["stages"][-1]["status"] == "check"
+    audit = await crm.client.get("/crm/api/audit", headers=signed())
+    assert audit.json()["total"] == 0
+    assert (await crm.client.get(path.replace("/2/", "/3/"), headers=signed())).status_code == 404
+
+
+def test_dispatched_job_timeout_requires_manual_reconciliation():
+    from app.crm.little_legend_diagnostics import _queue_stage
+
+    now = datetime.now(UTC)
+    job = WriterJob(
+        story_id=2, owner_id=14, job_id="writer_diag_1", scene_id="scene-1",
+        status=JobStatus.RUNNING, expected_revision=1, estimated_cost_usd=0,
+        lease_token="test-token-that-must-not-be-returned",
+        lease_expires_at=now-timedelta(seconds=1), provider_dispatched_at=now-timedelta(seconds=9),
+    )
+    result = _queue_stage("Writer", [job], done=0, expected=1, unit="глав", now=now)
+    assert result.status == "check"
+    assert "не запускайте повтор" in result.detail
+    assert "test-token" not in result.detail
