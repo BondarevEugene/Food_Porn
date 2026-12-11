@@ -64,6 +64,7 @@ def prepare_claimed_chapter(job: WriterJob, draft: object) -> dict:
 
 async def run_one_writer_job(
     provider: ChapterProvider, *, policy: JobPolicy | None = None,
+    story_id: int | None = None, scene_id: str | None = None,
 ) -> dict:
     """Claim, preflight, write and atomically commit one chapter.
 
@@ -73,7 +74,11 @@ async def run_one_writer_job(
     from app.little_legend.router import StoryDraft, stories
 
     policy = policy or JobPolicy()
-    job = await claim_next_writer_job(policy)
+    job = (
+        await claim_next_writer_job(policy)
+        if story_id is None and scene_id is None
+        else await claim_next_writer_job(policy, story_id=story_id, scene_id=scene_id)
+    )
     if job is None:
         return {"status": "idle"}
     if job.lease_token is None:
