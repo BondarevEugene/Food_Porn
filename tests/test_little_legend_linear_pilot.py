@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import EditMessageText
 from sqlalchemy import MetaData, func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -58,7 +60,7 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
     monkeypatch.setattr(books, "little_legend_language", AsyncMock(return_value="ru"))
 
     user = SimpleNamespace(id=80)
-    msg = SimpleNamespace(from_user=user, chat=SimpleNamespace(id=80, type="private"), answer=AsyncMock())
+    msg = SimpleNamespace(from_user=user, chat=SimpleNamespace(id=80, type="private"), answer=AsyncMock(), edit_text=AsyncMock())
 
     async def tap(handler, action=None):
         await handler(SimpleNamespace(
@@ -91,13 +93,14 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         async with sessions() as session:
             assert await session.scalar(select(func.count()).select_from(writer_jobs)) == 0
         await tap(writer.confirm_writer_start)
-        assert "очередь запускается оператором" in msg.answer.await_args.args[0]
-        assert button(msg) == "ll_books"
+        assert "Главы ждут запуска" in msg.answer.await_args.args[0]
+        assert button(msg) == "ll_chapter_status:1"
         await entry.start(msg)  # Resume the saved book, not the two creation choices.
-        assert button(msg) == "ll_manuscript_review:1"
-        await tap(review.show_review)
-        assert "очередь запускается оператором" in msg.answer.await_args.args[0]
-        assert button(msg) == "ll_books"
+        assert button(msg) == "ll_chapter_status:1"
+        count_before_refresh = msg.answer.await_count
+        await tap(review.refresh_chapter_status)
+        assert "Главы ждут запуска" in msg.edit_text.await_args.args[0]
+        assert msg.answer.await_count == count_before_refresh
         await tap(writer.confirm_writer_start, "ll_writer_confirm:1")  # A stale tap does not duplicate requests.
         async with sessions() as session:
             draft = StoryDraft.model_validate_json(await session.scalar(select(stories.c.data)))
@@ -110,6 +113,9 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
             await session.execute(update(writer_jobs).values(status="completed"))
             await session.commit()
 
+        # The old waiting card can turn into the first chapter action in-place.
+        await tap(review.refresh_chapter_status, "ll_chapter_status:1")
+        assert msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "ll_chapter:1:0"
         await entry.start(msg)
         await tap(review.show_review)
         for index in range(len(draft.graph.nodes)):
@@ -162,6 +168,27 @@ def test_queue_status_does_not_confuse_failure_or_waiting_with_generation():
     waiting = writer_queue_status.WriterProgress(queued=3)
     blocked = writer_queue_status.WriterProgress(queued=2, failed=1)
     finished = writer_queue_status.WriterProgress(completed=3)
-    assert "ждут запуска: 3" in waiting.message()
-    assert "Нужна проверка" in blocked.message()
+    assert "Главы ждут запуска" in waiting.message()
+    assert "Написание остановилось" in blocked.message()
     assert finished.started and not finished.active
+
+
+
+@pytest.mark.asyncio
+async def test_unchanged_status_does_not_send_more_messages(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "pilot")
+    monkeypatch.setattr(review, "_review_response", AsyncMock(return_value=("Главы ждут запуска.", None)))
+    chat = SimpleNamespace(id=80, type="private")
+    edit = AsyncMock(side_effect=TelegramBadRequest(
+        method=EditMessageText(chat_id=80, message_id=1, text="Главы ждут запуска."),
+        message="Bad Request: message is not modified",
+    ))
+    msg = SimpleNamespace(chat=chat, edit_text=edit, answer=AsyncMock())
+    cb = SimpleNamespace(data="ll_chapter_status:1", message=msg, from_user=SimpleNamespace(id=80), answer=AsyncMock())
+    await review.refresh_chapter_status(cb)
+    cb.answer.assert_awaited_once_with("Пока без изменений")
+    msg.answer.assert_not_awaited()
+    cb.from_user.id = 81
+    msg.edit_text.reset_mock()
+    await review.refresh_chapter_status(cb)
+    msg.edit_text.assert_not_awaited()

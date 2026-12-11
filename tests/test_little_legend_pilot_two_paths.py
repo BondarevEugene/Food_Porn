@@ -118,14 +118,14 @@ async def test_existing_ukrainian_draft_uses_new_russian_default_and_never_loses
             key, _ = await pilot_intake.open_intake(session, 70, draft)
         message = messenger()
         await flow.start(message)
-        assert message.answer.await_args.args[0].startswith("Что должно случиться?")
+        assert message.answer.await_args.args[0].startswith("Черновик · 2/4\n\nЧто должно случиться?")
         change = callback(message, "llplang:uk")
         await flow.apply_language(change)
-        assert message.answer.await_args.args[0].startswith("Що має статися?")
+        assert message.answer.await_args.args[0].startswith("Чернетка · 2/4\n\nЩо має статися?")
         commands = change.bot.set_my_commands.await_args.args[0]
         assert commands[0].description == "Продовжити книгу"
         await flow.start(message)
-        assert message.answer.await_args.args[0].startswith("Що має статися?")
+        assert message.answer.await_args.args[0].startswith("Чернетка · 2/4\n\nЩо має статися?")
         async with new_factory() as session:
             assert await pilot_intake.load(session, 70) == (key, draft)
             assert await read_pilot_language(session, 70) == "uk"

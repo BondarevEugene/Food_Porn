@@ -488,16 +488,31 @@ async def send_little_legend_book_step(message: Message, user, story_id: int) ->
 
             progress = await writer_progress(owner_id=owner_id, story_id=story_id)
             if progress.started or draft.writer_job_ids:
-                primary = ("📖 Продолжить с главами", f"ll_manuscript_review:{story_id}")
-                extra = progress.message()
+                if draft.manuscript and draft.manuscript.chapters:
+                    primary = ("📖 Открыть главы", f"ll_manuscript_review:{story_id}")
+                    extra = "Открой главы, чтобы продолжить чтение."
+                else:
+                    primary = ("Проверить статус", f"ll_chapter_status:{story_id}")
+                    extra = progress.message() or "Главы ещё не готовы."
         buttons.append([InlineKeyboardButton(text=primary[0], callback_data=primary[1])])
         if pilot:
             # Keep optional production tools off the main customer path.
             logger.info("little_legend_flow event=book story_id=%d action=%s", story_id, primary[1].split(":")[0])
             buttons.append([InlineKeyboardButton(text="⬅️ Мои книги", callback_data="ll_books")])
-            text = f"📖 Книга №{story_id} · {draft.title}\n{status_text}\n\n{primary[0]}"
-            if extra:
-                text += "\n" + extra
+            title = draft.hero if draft.title in (f"Сказка про {draft.hero}", f"Казка про {draft.hero}") else draft.title
+            action = primary[1].split(":")[0]
+            hint = {
+                "ll_outline": "Черновик сохранён. Проверь план.",
+                "ll_hero_review": "План утверждён. Проверь героя.",
+                "ll_terms": "Герой утверждён. Прочитай условия.",
+                "ll_text_notice": "Условия приняты. Осталось согласие на AI-текст.",
+                "ll_writer_start": "Всё готово к написанию.",
+                "ll_art_ready": "Текст утверждён. Дальше иллюстрации.",
+                "ll_editorial": "Иллюстрации готовы. Проверь книгу.",
+                "ll_prepare": "Проверка пройдена. Можно собрать PDF.",
+                "ll_send": "PDF готов. Его можно получить здесь.",
+            }.get(action, status_text) if lang == "ru" else status_text
+            text = f"📖 Книга №{story_id} · {title}\n\n{extra or hint}"
             await message.answer(
                 text, parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
             )

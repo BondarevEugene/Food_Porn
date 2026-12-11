@@ -170,7 +170,11 @@ async def show_writer_start(callback: CallbackQuery) -> None:
             "Нажмите кнопку только если хотите начать."
         )
         if linear_pilot(story_id):
-            message += "\n\nНа пилоте очередь запускается оператором. Главы не появятся сразу после нажатия."
+            message = (
+                "План готов. Подтверди отправку глав на написание.\n\n"
+                "Готовый текст появится не сразу. Ориентир расходов на AI: до $0.05 за главу. "
+                "С клиента здесь ничего не списывается."
+            )
         if draft.parent_sketch is not None:
             picked = draft.parent_sketch.child_plot_choice
             if picked is None:
@@ -210,7 +214,7 @@ async def _pilot_writer_receipt(callback: CallbackQuery, story_id: int, message:
     await callback.message.answer(
         message or "Заявка на написание глав сохранена.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            _button("📚 Мои книги", "ll_books"),
+            _button("Проверить статус", f"ll_chapter_status:{story_id}"),
         ] if message else [_button("📖 Продолжить с главами", f"ll_manuscript_review:{story_id}")]),
     )
     await callback.answer()
