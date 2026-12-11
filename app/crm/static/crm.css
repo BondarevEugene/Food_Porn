@@ -77,3 +77,10 @@
 .ll-pay-overview span {display:block;color:var(--muted);font-size:12px;margin-bottom:4px;}
 .ll-pay-result h3 {margin:16px 0 0;}
 @media(max-width:600px){.ll-pay-overview {grid-template-columns:repeat(2,minmax(0,1fr));}.ll-pay-overview>div:first-child {grid-column:1/-1;}}
+
+.ll-refund-journal {border-top:1px solid var(--border);margin-top:18px;padding-top:2px;}
+.ll-refund-history {margin-top:12px;border:1px solid var(--border);border-radius:12px;padding:10px 12px;}
+.ll-refund-history summary {cursor:pointer;font-weight:650;}
+.ll-refund-history form {display:grid;gap:8px;margin:12px 0 0;}
+.ll-refund-history input:not([type=checkbox]),.ll-refund-history select {width:100%;background:var(--surface2);color:var(--ink);border-color:var(--border);}
+.ll-refund-history form p {margin:0;}

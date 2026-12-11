@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
 
@@ -33,7 +33,13 @@ from app.crm import (
 )
 from app.crm.login_tickets import consume_crm_login_ticket
 from app.crm.models import Audit, CustomerNote, Expense, Integration
-from app.crm.security import crm_identity, decrypt_credentials, encrypt_credentials, require_owner
+from app.crm.security import (
+    crm_identity,
+    decrypt_credentials,
+    encrypt_credentials,
+    require_crm_csrf,
+    require_owner,
+)
 from app.database.models import AppSetting, Customer, WallpaperOrder
 from app.database.session import async_session_maker
 from app.little_legend.pilot_pdf_events import ACTOR as PDF_TELEMETRY_ACTOR
@@ -909,6 +915,43 @@ async def little_legend_payment_review(quote_id: int, identity: Identity, respon
         raise HTTPException(404, "Счёт не найден")
     response.headers["Cache-Control"] = "no-store, private"
     return result
+
+
+class RefundObservation(Payload):
+    payment_id: int = Field(strict=True, gt=0, le=2_147_483_647)
+    cumulative_minor: int = Field(strict=True, gt=0, le=9_999_999_999)
+    expected_previous_minor: int = Field(strict=True, ge=0, le=9_999_999_999)
+    confirmed_in_portal: StrictBool
+
+
+@router.post("/api/little-legend/quotes/{quote_id}/refund-journal")
+async def record_little_legend_refund(
+    quote_id: int, payload: RefundObservation, identity: Identity,
+    request: Request, response: Response,
+):
+    require_owner(identity)
+    require_crm_csrf(request)
+    if not payload.confirmed_in_portal:
+        raise HTTPException(422, "Сначала подтвердите сверку в кабинете WayForPay.")
+    if not 0 < quote_id < 2**63:
+        raise HTTPException(404, "Счёт не найден")
+    from app.little_legend.payment_reconciliation import inspect_book_payments
+    from app.little_legend.refund_journal import RefundJournalError, append_refund_observation
+
+    async with async_session_maker() as session:
+        try:
+            created = await append_refund_observation(
+                session, quote_id=quote_id, payment_id=payload.payment_id,
+                cumulative_minor=payload.cumulative_minor,
+                expected_previous_minor=payload.expected_previous_minor,
+                actor=identity["actor"],
+            )
+        except RefundJournalError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        await session.commit()
+        result = await inspect_book_payments(session, quote_id)
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"recorded": created, "review": result}
 
 
 @router.get("/api/little-legend/paid-production")

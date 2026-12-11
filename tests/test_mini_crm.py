@@ -896,3 +896,26 @@ async def test_payment_review_is_owner_only_and_uncached(crm, monkeypatch):
     assert response.json()["quote_id"] == 12
     assert "no-store" in response.headers["cache-control"]
     inspect_book.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_refund_recording_requires_owner_csrf_and_explicit_confirmation(crm, monkeypatch):
+    from app.little_legend import payment_reconciliation, refund_journal
+
+    save = AsyncMock(return_value=True)
+    monkeypatch.setattr(refund_journal, "append_refund_observation", save)
+    monkeypatch.setattr(payment_reconciliation, "inspect_book_payments", AsyncMock(return_value={"quote_id": 12}))
+    path = "/crm/api/little-legend/quotes/12/refund-journal"
+    payload = {"payment_id": 2, "cumulative_minor": 500, "expected_previous_minor": 0, "confirmed_in_portal": True}
+    assert (await crm.client.post(path, json=payload)).status_code == 401
+    assert (await crm.client.post(path, json=payload, headers=signed(43, "VipPerson"))).status_code == 403
+    assert (await crm.client.post(path, json=payload, headers=signed())).status_code == 403
+    auth_response = await crm.client.get("/crm/api/session", headers=signed())
+    headers = {"X-CSRF-Token": auth_response.json()["csrf"]}
+    assert (await crm.client.post(path, json={**payload, "confirmed_in_portal": False}, headers=headers)).status_code == 422
+    assert (await crm.client.post(path, json={**payload, "confirmed_in_portal": 1}, headers=headers)).status_code == 422
+    save.assert_not_awaited()
+    response = await crm.client.post(path, json=payload, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["recorded"] is True
+    assert save.await_args.kwargs["cumulative_minor"] == 500
