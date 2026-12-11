@@ -182,3 +182,112 @@ def test_cover_preview_renders_cyrillic_title_without_editing_original():
     output = typeset_cover(original.getvalue(), "Мира и тайна красного поезда")
     assert output != original.getvalue()
     assert Image.open(BytesIO(output)).size == (480, 720)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_recovery_only_requeues_expired_undispatched_cover(monkeypatch, dispatched):
+    from datetime import timedelta
+
+    from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID
+    from app.little_legend.writer_queue import JobStatus
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    monkeypatch.setattr(illustration_queue_store, "async_session_maker", async_sessionmaker(engine))
+    now = datetime.now(UTC)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(illustration_queue_store.illustration_metadata.create_all)
+            for index, scene in enumerate(["scene", PILOT_COVER_SCENE_ID]):
+                job = illustration_queue_store.IllustrationJob(
+                    job_id=f"lli_recovery_{index}", story_id=2, owner_id=9,
+                    scene_id=scene, expected_revision=1, estimated_cost_usd=0.12,
+                    status=JobStatus.RUNNING if index else JobStatus.QUEUED,
+                    attempt=1 if index else 0,
+                    lease_token="x" * 32 if index else None,
+                    lease_expires_at=now - timedelta(seconds=1) if index else None,
+                    provider_dispatched_at=now - timedelta(minutes=2)
+                    if index and dispatched else None,
+                )
+                await conn.execute(insert(illustration_queue_store.illustration_jobs).values(
+                    job_id=job.job_id, story_id=2, owner_id=9, scene_id=scene,
+                    status=job.status.value, payload=job.model_dump_json(),
+                    created_at=now, updated_at=now,
+                ))
+        if dispatched:
+            with pytest.raises(PermissionError, match="possibly billable"):
+                await illustration_queue_store.recover_undispatched_pilot_cover(
+                    story_id=2, chapter_count=1,
+                )
+        else:
+            assert await illustration_queue_store.recover_undispatched_pilot_cover(
+                story_id=2, chapter_count=1,
+            ) is True
+            assert await illustration_queue_store.snapshot_pilot_illustrations(
+                story_id=2, expected_count=2, require_cover=True,
+            ) == ("lli_recovery_1", "lli_recovery_0")
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cover_uses_cover_identity_and_passes_real_worker_guard(monkeypatch):
+    from datetime import timedelta
+    from io import BytesIO
+
+    from PIL import Image
+
+    from app.little_legend.image_ai_consent import accept_image_ai_consent
+    from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID
+    from app.little_legend.writer_queue import JobStatus
+
+    graph = build_graph(["Мира находит красный поезд", "Поезд возвращается домой"])
+    disclosure = ImageAIDisclosure(
+        provider="OpenAI", legal_entity="Test", processing_countries="Test",
+        retention_policy="Test", privacy_url="https://example.invalid", enabled=True,
+    )
+    draft = StoryDraft(
+        hero="Мира", graph=graph,
+        image_ai_consent=accept_image_ai_consent(
+            provider=disclosure.provider, notice=disclosure.notice(),
+            terms_accepted=True, disclosure=disclosure,
+        ),
+        manuscript=StoryManuscript(hero_name="Мира", parent_approved=True, chapters=[
+            ChapterDraft(scene_id=node.id, text="Текст.", approved=True)
+            for node in graph.nodes
+        ]),
+    )
+    job = illustration_queue_store.IllustrationJob(
+        job_id="lli_cover_test", story_id=2, owner_id=9,
+        scene_id=PILOT_COVER_SCENE_ID, expected_revision=1, estimated_cost_usd=0.24,
+        status=JobStatus.RUNNING, attempt=1, lease_token="x" * 32,
+        lease_expires_at=datetime.now(UTC) + timedelta(minutes=3),
+    )
+    session = MagicMock()
+    session.__aenter__.return_value.execute = AsyncMock(
+        return_value=MagicMock(scalar_one_or_none=lambda: draft.model_dump_json()),
+    )
+    monkeypatch.setattr(illustration_runner, "async_session_maker", lambda: session)
+    monkeypatch.setattr(illustration_runner, "claim_next_illustration_job", AsyncMock(return_value=job))
+    monkeypatch.setattr(illustration_runner, "configured_image_ai_disclosure", lambda: disclosure)
+    fence = AsyncMock()
+    monkeypatch.setattr(illustration_runner, "fence_illustration_dispatch", fence)
+    complete = AsyncMock()
+    monkeypatch.setattr(illustration_runner, "complete_illustration_job", complete)
+    monkeypatch.delenv("LITTLE_LEGEND_S3_BUCKET", raising=False)
+    data = BytesIO()
+    Image.new("RGB", (320, 480), "green").save(data, format="PNG")
+
+    class Provider:
+        async def generate_scene(self, *, scene, **kwargs):
+            assert scene.id == PILOT_COVER_SCENE_ID
+            assert "Portrait front cover" in scene.summary
+            fence.assert_awaited_once()
+            return data.getvalue()
+
+    store = MagicMock()
+    assert await illustration_runner.process_next_illustration(
+        illustrator=Provider(), store=store, story_id=2, job_id=job.job_id,
+    )
+    store.put.assert_called_once()
+    complete.assert_awaited_once()

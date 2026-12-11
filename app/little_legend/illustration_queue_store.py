@@ -205,6 +205,63 @@ async def enqueue_premium_illustration_jobs(
     return ids
 
 
+async def recover_undispatched_pilot_cover(*, story_id: int, chapter_count: int) -> bool:
+    """Return a preflight-only cover lease, never an ambiguous provider call.
+
+    Provider dispatch stamps the job in the same transaction as its effect and
+    budget reservations. A row lock prevents racing that durable fence.
+    """
+    if story_id <= 0 or not 1 <= chapter_count <= 4:
+        raise ValueError("Invalid pilot recovery scope")
+    now = datetime.now(UTC)
+    async with async_session_maker() as session:
+        rows = (await session.execute(
+            select(illustration_jobs)
+            .where(illustration_jobs.c.story_id == story_id)
+            .order_by(illustration_jobs.c.job_id)
+            .limit(chapter_count + 2)
+            .with_for_update()
+        )).mappings().all()
+        if len(rows) != chapter_count + 1:
+            raise PermissionError("Unexpected pilot illustration batch")
+        jobs = [(row, IllustrationJob.model_validate_json(row["payload"])) for row in rows]
+        if any(
+            job.story_id != story_id or job.job_id != row["job_id"]
+            or job.owner_id != row["owner_id"] or job.scene_id != row["scene_id"]
+            or job.status.value != row["status"] or job.premium_manifest_fingerprint is not None
+            for row, job in jobs
+        ) or len({job.owner_id for _, job in jobs}) != 1:
+            raise PermissionError("Unexpected pilot illustration scope")
+        covers = [job for _, job in jobs if job.scene_id == PILOT_COVER_SCENE_ID]
+        if len(covers) != 1 or any(
+            job.status != JobStatus.QUEUED or job.attempt != 0
+            or job.provider_dispatched_at is not None
+            for _, job in jobs if job.scene_id != PILOT_COVER_SCENE_ID
+        ):
+            raise PermissionError("Other pilot images are not fresh")
+        cover = covers[0]
+        if cover.provider_dispatched_at is not None:
+            raise PermissionError("A possibly billable cover cannot be retried")
+        if cover.status == JobStatus.QUEUED and cover.attempt == 0:
+            return False
+        if (
+            cover.status != JobStatus.RUNNING or cover.attempt != 1
+            or cover.lease_expires_at is None or cover.lease_expires_at > now
+        ):
+            raise PermissionError("Cover cannot be recovered from this lease state")
+        fresh = cover.model_copy(update={
+            "status": JobStatus.QUEUED, "attempt": 0, "lease_token": None,
+            "lease_expires_at": None, "retry_after": None, "error_code": None,
+        })
+        await session.execute(update(illustration_jobs).where(
+            illustration_jobs.c.job_id == cover.job_id,
+            illustration_jobs.c.story_id == story_id,
+            illustration_jobs.c.owner_id == cover.owner_id,
+        ).values(status=fresh.status.value, payload=fresh.model_dump_json(), updated_at=now))
+        await session.commit()
+        return True
+
+
 async def snapshot_pilot_illustrations(
     *, story_id: int, expected_count: int, require_cover: bool = False,
 ) -> tuple[str, ...]:

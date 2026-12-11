@@ -147,7 +147,10 @@ async def process_next_illustration(
         if item.scene_id == source_id
     )
     context = IllustrationContext(
-        scene=direct_cover(draft) if is_cover else directed_scene_from_plan(scene, shot),
+        scene=(
+            direct_cover(draft).model_copy(update={"id": PILOT_COVER_SCENE_ID})
+            if is_cover else directed_scene_from_plan(scene, shot)
+        ),
         hero=draft.hero,
         style=(draft.blueprint.controls.illustration_style
                if draft.blueprint else "storybook"),
