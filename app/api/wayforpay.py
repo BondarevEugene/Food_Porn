@@ -36,6 +36,7 @@ from app.services.wayforpay import (
     WayForPayService,
     apply_verified_payment,
     book_payment_in_flight,
+    wayforpay_entitlement_is_active,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,6 +118,19 @@ async def _product_is_paid(payment: WayForPayPayment) -> bool:
         return False
 
 
+_PRIVATE_PAYMENT_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+def _check_book_payment_mode(payment: WayForPayPayment, service: WayForPayService) -> None:
+    if payment.product != "little_legend":
+        return
+    settings = service.settings
+    if settings.app_env == "pilot" and not payment.test_mode:
+        raise HTTPException(409, "Live Little Legend payments are disabled in pilot")
+    if payment.test_mode != settings.wayforpay_test_mode:
+        raise HTTPException(409, "Little Legend payment mode mismatch")
+
+
 @router.get("/checkout/{checkout_token}", response_class=HTMLResponse)
 async def checkout(checkout_token: str) -> HTMLResponse:
     settings = get_settings()
@@ -125,8 +139,15 @@ async def checkout(checkout_token: str) -> HTMLResponse:
         payment = await WayForPayPaymentRepository(session).by_checkout_token(checkout_token)
         if payment is None:
             raise HTTPException(404, "Payment link not found")
-        if payment.product == "little_legend" and settings.app_env == "pilot" and not payment.test_mode:
-            raise HTTPException(409, "Live Little Legend payment links are disabled in pilot")
+        _check_book_payment_mode(payment, service)
+        if payment.product == "little_legend" and payment.status == "approved":
+            if payment.test_mode:
+                message = "Тестовий платіж. Кошти не списано, створення книги не запущено."
+            elif await wayforpay_entitlement_is_active(session, payment):
+                message = "Оплату вже підтверджено. Поверніться до Telegram."
+            else:
+                message = "Платіж потребує звірки. Не сплачуйте повторно."
+            return HTMLResponse(f"<h2>{message}</h2>", headers=_PRIVATE_PAYMENT_HEADERS)
         if payment.status == "approved":
             return HTMLResponse("<h2>Оплату вже підтверджено. Поверніться до Telegram.</h2>")
         if payment.product == "little_legend" and book_payment_in_flight(payment.transaction_status):
@@ -183,7 +204,14 @@ async def webhook(request: Request) -> JSONResponse:
     async with async_session_maker() as session:
         repository = WayForPayPaymentRepository(session)
         payment = await repository.by_order_reference(order_reference, lock=True)
-        if payment is None or not service.verify_provider_payload(payment, payload):
+        if payment is not None:
+            _check_book_payment_mode(payment, service)
+        try:
+            authenticated = payment is not None and service.verify_provider_payload(payment, payload)
+        except WayForPayError as exc:
+            logger.warning("WayForPay callback verification unavailable")
+            raise HTTPException(503, "Payment verification is temporarily unavailable") from exc
+        if payment is None or not authenticated:
             logger.warning("Rejected unsigned or mismatched WayForPay callback: %s", order_reference)
             raise HTTPException(400, "Invalid payment signature")
 

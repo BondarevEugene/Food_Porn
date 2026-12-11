@@ -29,6 +29,7 @@ def settings():
 def payment():
     return SimpleNamespace(
         order_reference="fp_menu_17_abcdef",
+        product="menu",
         amount=Decimal("5.00"),
         currency="UAH",
         status="pending",
