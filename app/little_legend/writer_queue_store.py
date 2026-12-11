@@ -74,23 +74,56 @@ async def enqueue_writer_job(job: WriterJob) -> WriterJob:
     return job
 
 
-async def claim_next_writer_job(policy: JobPolicy) -> WriterJob | None:
-    """Claim one job using SKIP LOCKED for multi-worker concurrency."""
+async def claim_next_writer_job(
+    policy: JobPolicy, *, story_id: int | None = None, scene_id: str | None = None,
+) -> WriterJob | None:
+    """Claim one job; a pilot target never falls back to the general queue."""
+    if (story_id is None) != (scene_id is None):
+        raise ValueError("Story and scene must be provided together")
+    if story_id is not None and (not 0 < story_id <= 2_147_483_647 or not scene_id):
+        raise ValueError("Invalid pilot story or scene")
     now = datetime.now(UTC)
     async with async_session_maker() as session:
-        rows = (await session.execute(
-            select(writer_jobs)
-            .where(writer_jobs.c.status.in_([
-                JobStatus.QUEUED.value,
-                JobStatus.RETRY_WAIT.value,
-                JobStatus.RUNNING.value,
+        query = select(writer_jobs)
+        if story_id is None:
+            query = query.where(writer_jobs.c.status.in_([
+                JobStatus.QUEUED.value, JobStatus.RETRY_WAIT.value, JobStatus.RUNNING.value,
             ]))
-            .order_by(writer_jobs.c.created_at)
-            .with_for_update(skip_locked=True)
-            .limit(50)
-        )).mappings().all()
+        else:
+            from app.little_legend.router import stories
+
+            locked = await session.scalar(
+                select(stories.c.id).where(stories.c.id == story_id).with_for_update(skip_locked=True)
+            )
+            if locked is None:
+                return None
+            # Inspect non-queued attempts too, so a previously dispatched scene
+            # cannot acquire a second job merely because its old lease expired.
+            query = query.where(writer_jobs.c.story_id == story_id)
+        query = query.order_by(writer_jobs.c.created_at, writer_jobs.c.job_id).limit(50)
+        rows = (await session.execute(query.with_for_update(
+            skip_locked=story_id is None,
+        ))).mappings().all()
+        if story_id is not None:
+            # Exactly one matching fresh job, with no fallback to a later scene.
+            # An unknown/leased result is not reset by a restart.
+            if len(rows) >= 50:
+                raise PermissionError("Pilot writer scope exceeds inspection limit")
+            matches = [
+                row for row in rows
+                if WriterJob.model_validate_json(row["payload"]).scene_id == scene_id
+            ]
+            if len(matches) != 1:
+                return None
+            rows = matches
         for row in rows:
             job = WriterJob.model_validate_json(row["payload"])
+            if story_id is not None and (
+                job.story_id != story_id or job.scene_id != scene_id or job.attempt != 0
+                or job.status != JobStatus.QUEUED or job.job_id != row["job_id"]
+                or job.owner_id != row["owner_id"]
+            ):
+                return None
             try:
                 claimed = claim_job(
                     job, token=secrets.token_urlsafe(32),
