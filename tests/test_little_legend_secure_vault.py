@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
+from app.little_legend import secure_vault
 from app.little_legend.secure_vault import (
     AssetState,
     MediaEnvelope,
@@ -24,10 +25,12 @@ def test_no_upload_capability():
     assert status["automatic_cleanup_running"] is False
 
 
-def test_metadata_owner_isolation_and_private_keys():
+def test_metadata_owner_isolation_and_private_keys(monkeypatch):
+    # Random hex can coincidentally contain digits matching a user ID.
+    token = "a1b2c3" * 8
+    monkeypatch.setattr(secure_vault.secrets, "token_hex", lambda size: token)
     asset = new_asset_metadata(owner_id=123, story_id=456)
-    assert asset.object_key.startswith("little-legend/private/")
-    assert "123" not in asset.object_key
+    assert asset.object_key == "little-legend/private/" + token
     authorize_asset(asset, owner_id=123, story_id=456)
     with pytest.raises(PermissionError):
         authorize_asset(asset, owner_id=999, story_id=456)

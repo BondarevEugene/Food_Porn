@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.database.session import async_session_maker
+from app.little_legend.child_plot_choice import BRANCHES
 from app.little_legend.manuscript_repository import (
     approve_chapter,
     mutate_owned_manuscript,
@@ -31,6 +32,12 @@ def review_text(draft: StoryDraft) -> str:
             "✅ Утверждена" if chapter.approved else "📝 Требует проверки"
         )
         lines.append(f"{node.order}. {node.title}: {status}")
+    choice = draft.parent_sketch.child_plot_choice if draft.parent_sketch is not None else None
+    if choice and not manuscript.parent_approved:
+        lines.append(
+            f"🎲 Выбор ребёнка: {BRANCHES[choice].label}. "
+            "Перед утверждением проверьте, что именно он меняет развязку."
+        )
     if report["unexpected_scenes"]:
         lines.append("⚠️ Обнаружены главы вне утверждённого плана.")
     lines.append(

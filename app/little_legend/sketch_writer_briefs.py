@@ -8,8 +8,10 @@ from pydantic import BaseModel, Field
 
 from app.little_legend.blueprint import BookBlueprint
 from app.little_legend.character_arc import plan_character_arc
+from app.little_legend.child_plot_choice import selected_branch
 from app.little_legend.client_sketch import ParentSketch
 from app.little_legend.hero_contract import HeroContract
+from app.little_legend.hero_secret import HeroSecretRole
 from app.little_legend.literary_direction import build_literary_direction
 from app.little_legend.manuscript_studio import chapter_writing_jobs
 from app.little_legend.narrative_design import StoryDesign
@@ -50,6 +52,18 @@ def compose_sketch_chapter_briefs(
         {"scene_id": node.id, "order": node.order, "summary": node.summary}
         for node in sorted(graph.nodes, key=lambda item: item.order)
     ]
+    ordered = sorted(graph.nodes, key=lambda node: node.order)
+    payoff = next(
+        (node.order for node in ordered if node.beat == "climax"),
+        ordered[max(0, len(ordered) - 2)].order,
+    )
+    if sketch.child_plot_choice:
+        final_chapter = max(node.order for node in graph.nodes)
+        decision_chapter = next(
+            (node.order for node in reversed(sorted(graph.nodes, key=lambda item: item.order))
+             if node.beat == "climax"),
+            max(1, final_chapter - 1),
+        )
     briefs = []
     for job in jobs:
         chapter = prior.get(job["scene_id"])
@@ -61,7 +75,7 @@ def compose_sketch_chapter_briefs(
              if node["scene_id"] in prior else ""}
             for node in all_summaries if node["order"] < job["chapter"]
         ]
-        briefs.append({
+        brief = {
             **job,
             "parent_original": {
                 "premise": sketch.premise,
@@ -104,5 +118,34 @@ def compose_sketch_chapter_briefs(
                 "Respect the requested language and reading age.",
                 "Leave unspecified personal facts unspecified.",
             ],
-        })
+        }
+        if sketch.hero_secret is not None:
+            chapter = job["chapter"]
+            role: HeroSecretRole
+            if chapter == payoff:
+                role = "payoff"
+            elif chapter == 1:
+                role = "seed"
+            elif chapter > payoff:
+                role = "consequence"
+            else:
+                role = "continuity"
+            brief["hero_secret"] = sketch.hero_secret.chapter_direction(role)
+        if sketch.child_plot_choice:
+            brief["parent_original"]["child_plot_branch"] = selected_branch(
+                sketch.child_plot_choice, chapter=job["chapter"],
+                decision_chapter=decision_chapter, final_chapter=final_chapter,
+            )
+            brief["editorial_rules"].append(
+                "Use the selected child's choice as the cause of the resolution. "
+                "Do not write alternative versions, menus, unchosen paths or meta commentary. "
+                "Honor the parent's approved ending facts and safety exclusions; the choice changes how "
+                "the hero reaches that ending and one consequence that follows."
+            )
+        if sketch.hero_secret and sketch.child_plot_choice:
+            brief["editorial_rules"].append(
+                "Use the hero secret to give the hero a concrete way to carry out the selected decision; "
+                "it must help cause the result, never replace the child's decision."
+            )
+        briefs.append(brief)
     return briefs

@@ -19,6 +19,8 @@ from app.little_legend.payment_reconciliation import inspect_book_payments
 from app.little_legend.refund_journal import refund_entries
 from app.little_legend.router import stories
 from app.services.wayforpay import (
+    TEST_MERCHANT_ACCOUNT,
+    TEST_MERCHANT_SECRET,
     WayForPayError,
     WayForPayService,
     apply_verified_payment,
@@ -56,7 +58,9 @@ def attempt(name, *, local="pending", provider=None, test=False):
 
 @pytest.mark.asyncio
 async def test_holds_stay_pending_and_reuse_earlier_attempt(factory, monkeypatch):
-    service = WayForPayService(Settings(_env_file=None, public_base_url="https://example.org"))
+    service = WayForPayService(Settings(
+        _env_file=None, public_base_url="https://example.org", little_legend_live_checkout_enabled=True,
+    ))
     monkeypatch.setattr(service, "credentials", lambda: None)
     monkeypatch.setattr(service, "checkout_url", lambda saved: f"/local/{saved.id}")
     async with factory() as session:
@@ -175,9 +179,9 @@ async def test_refund_journal_partial_full_duplicate_and_attempt_isolation(facto
         assert not await session.scalar(select(func.count(receipts.c.quote_id)))
 
 
-def signed_book_event(name, *, secret, status="Approved"):
+def signed_book_event(name, *, account, secret, status="Approved"):
     payload = {
-        "merchantAccount": "local_fixture_merchant",
+        "merchantAccount": account,
         "orderReference": f"internal-provider-ref-{name}",
         "amount": "129.00",
         "currency": "UAH",
@@ -197,12 +201,12 @@ def signed_book_event(name, *, secret, status="Approved"):
     ("pilot", False), ("pilot", True), ("production", True), ("production", False),
 ])
 async def test_book_payment_http_mode_and_receipt(factory, monkeypatch, environment, test_mode):
-    secret = "local-fixture-only"
+    account = TEST_MERCHANT_ACCOUNT if test_mode else "local_fixture_merchant"
+    secret = TEST_MERCHANT_SECRET if test_mode else "local-fixture-only"
     settings = Settings(
         _env_file=None, app_env=environment, wayforpay_test_mode=test_mode,
-        public_base_url="https://example.org",
-        wayforpay_merchant_account="local_fixture_merchant",
-        wayforpay_merchant_secret_key=secret,
+        public_base_url="https://example.org", little_legend_live_checkout_enabled=True,
+        wayforpay_merchant_account=account, wayforpay_merchant_secret_key=secret,
     )
     monkeypatch.setattr(transport, "get_settings", lambda: settings)
     monkeypatch.setattr(transport, "async_session_maker", factory)
@@ -216,7 +220,7 @@ async def test_book_payment_http_mode_and_receipt(factory, monkeypatch, environm
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         async def callback(name, **changes):
-            payload = signed_book_event(name, secret=secret)
+            payload = signed_book_event(name, account=account, secret=secret)
             payload.update(changes)
             return await client.post("/payments/wayforpay/webhook", json=payload)
 

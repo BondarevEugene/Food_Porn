@@ -84,6 +84,9 @@ async def inspect_book_payments(session: AsyncSession, quote_id: int) -> dict | 
         "quote_id": quote_id,
         "story_id": quote["story_id"],
         "price_minor": quote["price_minor"],
+        "package": quote["package"],
+        "base_price_minor": quote["price_minor"] - quote["gift_surcharge_minor"],
+        "gift_surcharge_minor": quote["gift_surcharge_minor"],
         "currency": quote["currency"],
         "receipt_state": (
             "verified" if verified_reference else "mismatch" if receipt is not None else "missing"

@@ -143,6 +143,21 @@ class WayForPayService:
         credentials = self.credentials()
         return f"{credentials.public_base_url}/payments/wayforpay/checkout/{payment.checkout_token}"
 
+    def _require_book_checkout_mode(self, *, test_mode: bool) -> None:
+        settings = self.settings
+        if test_mode != settings.wayforpay_test_mode:
+            raise WayForPayError("Little Legend payment mode mismatch")
+        if not test_mode:
+            if settings.app_env == "pilot":
+                raise WayForPayError("Live Little Legend checkout is disabled in pilot")
+            if not settings.little_legend_live_checkout_enabled:
+                raise WayForPayError("Live Little Legend checkout is not enabled")
+        else:
+            from app.little_legend.gift_package import test_gift_checkout_enabled
+
+            if not test_gift_checkout_enabled(settings):
+                raise WayForPayError("Little Legend checkout requires the sandbox merchant")
+
     async def create_checkout(
         self,
         session: AsyncSession,
@@ -156,11 +171,8 @@ class WayForPayService:
     ) -> tuple[WayForPayPayment, str]:
         if product not in PRODUCTS:
             raise WayForPayError("Unsupported WayForPay product")
-        if (
-            product == "little_legend" and self.settings.app_env == "pilot"
-            and not self.settings.wayforpay_test_mode
-        ):
-            raise WayForPayError("Live Little Legend checkout is disabled in pilot")
+        if product == "little_legend":
+            self._require_book_checkout_mode(test_mode=self.settings.wayforpay_test_mode)
         self.credentials()
         if product == "gift_purchase":
             if not grants_entitlement:
@@ -245,6 +257,8 @@ class WayForPayService:
         return payment, self.checkout_url(payment)
 
     def form_fields(self, payment: WayForPayPayment) -> dict[str, str | list[str]]:
+        if payment.product == "little_legend":
+            self._require_book_checkout_mode(test_mode=payment.test_mode)
         credentials = self.credentials()
         order_date = int(payment.created_at.timestamp()) if payment.created_at else int(time.time())
         product_name = [payment.description]

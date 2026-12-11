@@ -39,6 +39,7 @@ class EffectKind(StrEnum):
     WRITER_AI = "writer_ai"
     ILLUSTRATION_AI = "illustration_ai"
     TELEGRAM_PDF = "telegram_pdf"
+    TELEGRAM_GIFT_AUDIO = "telegram_gift_audio"
     TELEGRAM_AUTO_REQUEST = "telegram_auto_request"
 
 

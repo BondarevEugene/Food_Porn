@@ -8,7 +8,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
+from app.bot.handlers.little_legend_child_plot import router as child_plot_router
 from app.database.session import async_session_maker
+from app.little_legend.child_plot_choice import BRANCHES
 from app.little_legend.consent import (
     TERMS,
     ConsentDecision,
@@ -20,6 +22,7 @@ from app.little_legend.sketch_enqueue import enqueue_sketch_chapters
 from app.little_legend.telegram_writer_readiness import chapter_readiness
 
 router = Router(name="little_legend_writer_start")
+router.include_router(child_plot_router)
 
 
 def _id(callback: CallbackQuery) -> int | None:
@@ -149,6 +152,12 @@ async def show_writer_start(callback: CallbackQuery) -> None:
             "Платёж клиенту здесь не списывается.\n\n"
             "Нажмите кнопку только если хотите начать."
         )
+        if draft.parent_sketch is not None:
+            picked = draft.parent_sketch.child_plot_choice
+            if picked is None:
+                rows.append(_button("🎲 Главу решает ребёнок", f"ll_child_plot:{story_id}"))
+            else:
+                message += f"\n\nВыбор ребёнка: {BRANCHES[picked].label}."
     else:
         message = "❌ Написание пока недоступно.\n"
         if not consent_status(draft.consent)["terms_accepted"]:

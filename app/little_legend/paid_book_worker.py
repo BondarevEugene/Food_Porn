@@ -16,10 +16,13 @@ from sqlalchemy import or_, select, update
 
 from app.database.session import async_session_maker
 from app.little_legend.fulfillment_queue import fulfillment_jobs
+from app.little_legend.gift_audio import approved_narration_source
 from app.little_legend.order_quotes import order_quotes
 from app.little_legend.paid_book_storage import PaidBookStore, pdf_key
 from app.little_legend.payment_entitlement import has_verified_entitlement
+from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID
 from app.little_legend.production_leases import ProductionLease, claim_pending, heartbeat
+from app.little_legend.writer_queue import JobStatus
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +75,20 @@ async def _release_ready(*, story_id: int, owner_id: int) -> bool:
         jobs = await list_owner_illustration_jobs(
             story_id=story_id, owner_id=owner_id,
         )
+        covers = [job for job in jobs if job.scene_id == PILOT_COVER_SCENE_ID]
+        if len(covers) > 1:
+            return False
+        if covers:
+            first_id = min(draft.graph.nodes, key=lambda node: node.order).id
+            first = next((c for c in draft.manuscript.chapters if c.scene_id == first_id), None)
+            cover = covers[0]
+            if (first is None or cover.status != JobStatus.COMPLETED
+                    or cover.expected_revision != first.revision):
+                return False
         return assess_production(
             graph=draft.graph, manuscript=draft.manuscript,
-            jobs=jobs, editorial_approved=True,
+            jobs=[job for job in jobs if job.scene_id != PILOT_COVER_SCENE_ID],
+            editorial_approved=True,
         ).ready_for_export
     except (ValueError, TypeError):
         logger.warning("Little Legend release data invalid for story %s", story_id)
@@ -96,6 +110,7 @@ async def _claim_one() -> dict | None:
                     fulfillment_jobs.c.owner_id,
                     fulfillment_jobs.c.created_at,
                     order_quotes.c.story_id,
+                    order_quotes.c.package,
                 )
                 .join(order_quotes, order_quotes.c.id == fulfillment_jobs.c.quote_id)
                 .where(
@@ -172,15 +187,22 @@ async def _render(row: dict) -> str:
     from app.little_legend.stored_book_proof import assemble_stored_book_proof
 
     async with async_session_maker() as session:
-        raw = await session.scalar(
-            select(stories.c.data).where(
+        book = (await session.execute(
+            select(stories.c.data, order_quotes.c.package, order_quotes.c.dedication)
+            .join(order_quotes, order_quotes.c.story_id == stories.c.id)
+            .where(
                 stories.c.id == row["story_id"],
                 stories.c.owner_id == row["owner_id"],
+                order_quotes.c.id == row["quote_id"],
+                order_quotes.c.owner_id == row["owner_id"],
             )
-        )
-    if raw is None:
-        raise PermissionError("Story was deleted")
-    draft = StoryDraft.model_validate_json(raw)
+        )).mappings().one_or_none()
+    if book is None:
+        raise PermissionError("Story or paid quote was deleted")
+    draft = StoryDraft.model_validate_json(book["data"])
+    dedication = book["dedication"] if book["package"] == "gift" else draft.dedication
+    if not isinstance(dedication, str):
+        raise PermissionError("Missing gift dedication")
     if draft.graph is None or draft.manuscript is None:
         raise PermissionError("Story is incomplete")
     jobs = await list_owner_illustration_jobs(
@@ -195,12 +217,21 @@ async def _render(row: dict) -> str:
         decision.narrative_continuity_reviewed,
         decision.parent_final_approval,
     ))
+    covers = [job for job in jobs if job.scene_id == PILOT_COVER_SCENE_ID]
+    if len(covers) > 1:
+        raise PermissionError("More than one cover job")
+    scenes = [job for job in jobs if job.scene_id != PILOT_COVER_SCENE_ID]
     readiness = assess_production(
         graph=draft.graph, manuscript=draft.manuscript,
-        jobs=jobs, editorial_approved=approved,
+        jobs=scenes, editorial_approved=approved,
     )
     if not readiness.ready_for_export:
         raise PermissionError("Approved manuscript, art and editorial gates required")
+    if book["package"] == "gift":
+        source = approved_narration_source(draft)
+        if source is None:
+            raise PermissionError("Approved narration source required")
+        row["gift_audio_source_sha256"] = source[1]
     # The existing renderer enforces approved, revision-matched prose and art.
     pdf = await asyncio.to_thread(
         assemble_stored_book_proof,
@@ -208,12 +239,13 @@ async def _render(row: dict) -> str:
         owner_id=row["owner_id"],
         story_id=row["story_id"],
         title=draft.title,
-        dedication=draft.dedication,
+        dedication=dedication,
         graph=draft.graph,
         manuscript=draft.manuscript,
-        jobs=jobs,
+        jobs=scenes,
         edition="digital",
         palette=draft.palette,
+        cover_job=covers[0] if covers else None,
     )
     key = pdf_key(quote_id=row["quote_id"], owner_id=row["owner_id"])
     await asyncio.to_thread(PaidBookStore().put, key=key, data=pdf)
@@ -233,7 +265,7 @@ async def _mark_ready(row: dict, key: str) -> bool:
                 fulfillment_jobs.c.lease_expires_at > datetime.now(UTC),
             ).values(
                 status="ready", asset_key=key, lease_token=None,
-                lease_expires_at=None, updated_at=datetime.now(UTC),
+                gift_audio_source_sha256=row.get("gift_audio_source_sha256"), lease_expires_at=None, updated_at=datetime.now(UTC),
             ).returning(fulfillment_jobs.c.quote_id)
         )
         ok = result.scalar_one_or_none() is not None
@@ -283,6 +315,7 @@ async def _resume_ready_delivery() -> bool:
                 fulfillment_jobs.c.owner_id,
                 fulfillment_jobs.c.asset_key,
                 order_quotes.c.story_id,
+                order_quotes.c.package,
             )
             .join(order_quotes, order_quotes.c.id == fulfillment_jobs.c.quote_id)
             .where(
@@ -326,12 +359,17 @@ async def _resume_ready_delivery() -> bool:
 async def _send_claimed_delivery(row: dict, key: str) -> None:
     """Send a pre-claimed delivery; no automatic retry on ambiguity."""
     from aiogram import Bot
-    from aiogram.types import BufferedInputFile
+    from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
     from app.config import get_settings
 
     pdf = await asyncio.to_thread(PaidBookStore().get, key=key)
     bot = Bot(token=get_settings().bot_token)
+    options = {}
+    if row.get("package") == "gift":
+        options["reply_markup"] = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="🎧 Озвучка первой главы", callback_data=f"ll:gift:deliver:{row['story_id']}",
+        )]])
     try:
         receipt = await bot.send_document(
             chat_id=row["owner_id"],
@@ -339,6 +377,7 @@ async def _send_claimed_delivery(row: dict, key: str) -> None:
                 pdf, filename=f"little-legend-{row['quote_id']}.pdf"
             ),
             caption="Ваша книга Little Legend готова!",
+            **options,
         )
     finally:
         await bot.session.close()

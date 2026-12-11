@@ -28,6 +28,7 @@ from app.database.session import async_session_maker
 from app.little_legend.art_storage_config import configured_generated_art_store
 from app.little_legend.consent import consent_status
 from app.little_legend.generated_art_store import illustration_key
+from app.little_legend.gift_package import approved_cover_preview_job, package_checkout_allowed
 from app.little_legend.illustration_queue_store import (
     enqueue_illustration_jobs,
     list_owner_illustration_jobs,
@@ -297,7 +298,8 @@ async def show_saved_art(callback: CallbackQuery) -> None:
         for node in sorted(draft.graph.nodes, key=lambda item: item.order)
         if node.id in completed
     ]
-    if PILOT_COVER_SCENE_ID in completed:
+    cover = approved_cover_preview_job(draft, jobs, story_id=story_id, owner_id=owner)
+    if cover is not None or PILOT_COVER_SCENE_ID in completed:
         rows.insert(0, [InlineKeyboardButton(
             text="📕 Обложка", callback_data=f"ll_art_photo:{story_id}:0",
         )])
@@ -330,8 +332,10 @@ async def read_saved_art(callback: CallbackQuery) -> None:
         return
     scene = next((node for node in draft.graph.nodes if node.order == order), None)
     jobs = await list_owner_illustration_jobs(story_id=story_id, owner_id=owner)
+    cover = approved_cover_preview_job(draft, jobs, story_id=story_id, owner_id=owner) if order == 0 else None
     scene_id = PILOT_COVER_SCENE_ID if order == 0 else (scene.id if scene is not None else None)
-    job = next((job for job in jobs if job.scene_id == scene_id
+    # Existing dedicated pilot covers remain readable even if no new quote is offered.
+    job = cover if cover is not None else next((job for job in jobs if job.scene_id == scene_id
                 and job.status == JobStatus.COMPLETED
                 and job.premium_manifest_fingerprint is None), None)
     if job is None:
@@ -343,14 +347,30 @@ async def read_saved_art(callback: CallbackQuery) -> None:
         key = illustration_key(owner_id=owner, story_id=story_id, job_id=job.job_id)
         data = await asyncio.to_thread(store.get, key=key)
         if order == 0:
-            title, _ = pilot_pdf_labels(draft, story_id=story_id)
-            data = await asyncio.to_thread(typeset_cover, data, title)
+            if job.scene_id == PILOT_COVER_SCENE_ID:
+                title, _ = pilot_pdf_labels(draft, story_id=story_id)
+                data = await asyncio.to_thread(typeset_cover, data, title)
+            else:
+                from app.little_legend.gift_cover_preview import preview_regular_cover
+
+                data = await asyncio.to_thread(preview_regular_cover, draft, data)
     except Exception:
         await callback.message.answer("Не удалось прочитать сохранённую иллюстрацию.")
         return
+    options = {}
+    if cover is not None and package_checkout_allowed(story_id):
+        from app.bot.handlers.little_legend import little_legend_language
+        from app.bot.handlers.little_legend_gift import cover_package_keyboard
+
+        lang = await little_legend_language(callback.from_user)
+        options["reply_markup"] = cover_package_keyboard(story_id, lang)
+    filename = f"chapter-{order}.jpg"
+    if order == 0:
+        filename = "cover.jpg" if job.scene_id == PILOT_COVER_SCENE_ID else "cover-preview.pdf"
     await callback.message.answer_document(
-        BufferedInputFile(data, filename="cover.jpg" if order == 0 else f"chapter-{order}.jpg"),
+        BufferedInputFile(data, filename=filename),
         caption="Обложка" if order == 0 else f"Иллюстрация к главе {order}",
+        **options,
     )
 
 
