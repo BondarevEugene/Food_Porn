@@ -879,3 +879,20 @@ def test_dispatched_job_timeout_requires_manual_reconciliation():
     assert result.status == "check"
     assert "не запускайте повтор" in result.detail
     assert "test-token" not in result.detail
+
+
+@pytest.mark.asyncio
+async def test_payment_review_is_owner_only_and_uncached(crm, monkeypatch):
+    from app.little_legend import payment_reconciliation
+
+    inspect_book = AsyncMock(return_value={"quote_id": 12, "attempts": []})
+    monkeypatch.setattr(payment_reconciliation, "inspect_book_payments", inspect_book)
+    path = "/crm/api/little-legend/quotes/12/payments"
+    assert (await crm.client.get(path)).status_code == 401
+    assert (await crm.client.get(path, headers=signed(43, "VipPerson"))).status_code == 403
+    inspect_book.assert_not_awaited()
+    response = await crm.client.get(path, headers=signed())
+    assert response.status_code == 200
+    assert response.json()["quote_id"] == 12
+    assert "no-store" in response.headers["cache-control"]
+    inspect_book.assert_awaited_once()

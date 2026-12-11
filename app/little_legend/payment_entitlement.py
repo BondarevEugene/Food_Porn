@@ -53,7 +53,7 @@ def evidence_matches_quote(evidence: PaymentEvidence, quote: dict) -> bool:
 
 
 async def has_verified_entitlement(
-    session: AsyncSession, *, quote_id: int, owner_id: int
+    session: AsyncSession, *, quote_id: int, owner_id: int, provider_reference: str | None = None,
 ) -> bool:
     """Check a durable receipt, including exact price and owner match."""
     if quote_id <= 0 or owner_id <= 0:
@@ -82,7 +82,9 @@ async def has_verified_entitlement(
             )
         )
     ).mappings().one_or_none()
-    if row is None:
+    if row is None or (
+        provider_reference is not None and row["provider_reference"] != provider_reference
+    ):
         return False
     return evidence_matches_quote(
         PaymentEvidence(

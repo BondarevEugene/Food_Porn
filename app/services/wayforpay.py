@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -45,6 +45,13 @@ WAYFORPAY_API_URL = "https://api.wayforpay.com/api"
 TEST_MERCHANT_ACCOUNT = "test_merch_n1"
 TEST_MERCHANT_SECRET = "flk3409refn54t54t*FNJRET"
 PRODUCTS = frozenset({"menu", "wallpaper", "video_story", "gift_purchase", "little_legend"})
+
+
+_BOOK_PAYMENT_IN_FLIGHT = frozenset({"inprocessing", "pending", "waitingauthcomplete"})
+
+
+def book_payment_in_flight(status: str | None) -> bool:
+    return (status or "").strip().casefold() in _BOOK_PAYMENT_IN_FLIGHT
 
 
 class WayForPayError(RuntimeError):
@@ -149,6 +156,11 @@ class WayForPayService:
     ) -> tuple[WayForPayPayment, str]:
         if product not in PRODUCTS:
             raise WayForPayError("Unsupported WayForPay product")
+        if (
+            product == "little_legend" and self.settings.app_env == "pilot"
+            and not self.settings.wayforpay_test_mode
+        ):
+            raise WayForPayError("Live Little Legend checkout is disabled in pilot")
         self.credentials()
         if product == "gift_purchase":
             if not grants_entitlement:
@@ -165,6 +177,7 @@ class WayForPayService:
                 raise WayForPayError("Gift purchase quote is missing, paid or mismatched")
         if product == "little_legend":
             from app.little_legend.order_quotes import order_quotes
+            from app.little_legend.payment_entitlement import has_verified_entitlement
 
             if not grants_entitlement or amount_override is None:
                 raise WayForPayError("Little Legend requires an entitlement-bearing quote")
@@ -184,6 +197,23 @@ class WayForPayService:
                 or _money(amount_override) != Decimal(quote["price_minor"]) / 100
             ):
                 raise WayForPayError("Little Legend quote owner or price mismatch")
+            if await has_verified_entitlement(session, quote_id=quote_id, owner_id=telegram_user_id):
+                raise WayForPayError("Little Legend quote is already paid")
+            in_flight = (await session.scalars(
+                select(WayForPayPayment).where(
+                    WayForPayPayment.product == "little_legend",
+                    WayForPayPayment.reference_id == str(quote_id),
+                    WayForPayPayment.telegram_user_id == telegram_user_id,
+                    WayForPayPayment.test_mode == self.settings.wayforpay_test_mode,
+                    WayForPayPayment.grants_entitlement.is_(True),
+                    WayForPayPayment.amount == _money(amount_override),
+                    WayForPayPayment.currency == "UAH",
+                    WayForPayPayment.status != "approved",
+                    func.lower(WayForPayPayment.transaction_status).in_(_BOOK_PAYMENT_IN_FLIGHT),
+                ).order_by(WayForPayPayment.id.desc()).limit(1)
+            )).first()
+            if in_flight is not None:
+                return in_flight, self.checkout_url(in_flight)
         amount = _money(amount_override) if amount_override is not None else self.price_for(product)
         if amount <= 0:
             raise WayForPayError("Checkout amount must be positive")
@@ -350,10 +380,9 @@ async def wayforpay_entitlement_is_active(
     if payment.status != "approved":
         return False
 
-    if not payment.grants_entitlement:
-        return True
-
     if payment.product == "little_legend":
+        if payment.test_mode or not payment.grants_entitlement:
+            return False
         from app.little_legend.payment_entitlement import has_verified_entitlement
 
         try:
@@ -361,9 +390,12 @@ async def wayforpay_entitlement_is_active(
         except (TypeError, ValueError):
             return False
         return await has_verified_entitlement(
-            session, quote_id=quote_id, owner_id=payment.telegram_user_id
+            session, quote_id=quote_id, owner_id=payment.telegram_user_id,
+            provider_reference=payment.order_reference,
         )
 
+    if not payment.grants_entitlement:
+        return True
     if payment.product == "gift_purchase":
         purchase = await session.get(GiftPurchase, payment.reference_id)
         receipt = await session.get(GiftPaymentReceipt, payment.reference_id)
@@ -435,8 +467,22 @@ async def apply_verified_payment(
     """
     if payment.product not in PRODUCTS:
         raise WayForPayError("Unsupported WayForPay product")
+    if payment.product == "little_legend":
+        # Webhook and manual Check Status share one locked current row.
+        await session.refresh(payment, with_for_update=True)
 
     transaction_status = str(payload.get("transactionStatus", ""))
+    if payment.product == "little_legend" and book_payment_in_flight(transaction_status):
+        # A hold or bank check is not a decline, nor a licence to create another attempt.
+        # Late transitional callbacks must not rewind a confirmed payment.
+        if payment.status != "approved":
+            payment.transaction_status = transaction_status[:40]
+            payment.status = "pending"
+            payment.reason_code = str(payload.get("reasonCode", ""))[:40] or None
+            payment.provider_payload = safe_provider_payload(payload)
+            payment.error_message = None
+        await session.commit()
+        return False
     payment.transaction_status = transaction_status[:40]
     payment.reason_code = str(payload.get("reasonCode", ""))[:40] or None
     payment.provider_payload = safe_provider_payload(payload)

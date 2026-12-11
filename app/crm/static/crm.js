@@ -302,6 +302,43 @@
       <div id="ll-ops-result" aria-live="polite">${state.bookDiagnostics ? bookDiagnostics(state.bookDiagnostics) : esc(error)}</div>
       </div></section>`;
   }
+  function paymentReviewPanel(){
+    return `<section class="panel ll-ops"><div class="panel-head"><div><h2>Сверка оплаты</h2>
+      <p>Отдельно от производства. Просмотр без списаний и возвратов.</p></div></div>
+      <div class="panel-body"><form id="ll-payment-form" class="ll-ops-form">
+      <label for="ll-quote-number">Номер счёта</label><input id="ll-quote-number" name="quote_id" inputmode="numeric" pattern="[0-9]{1,19}" required placeholder="Не номер книги">
+      <button type="submit" class="primary">Сверить</button></form>
+      <div id="ll-payment-result" aria-live="polite"></div></div></section>`;
+  }
+  function paymentReview(data){
+    const labels={
+      sandbox:['Тестовый платёж','waiting'], verified:['Подтверждён','done'], processing:['Проверяется банком','active'],
+      duplicate_charge_review:['Возможное двойное списание','error'], refund_review:['Проверить возврат','check'],
+      missing_receipt_review:['Квитанция не связана','check'],failed:['Не прошёл','error'],pending:['Ожидает','waiting']
+    };
+    const classes={done:'green',active:'',error:'red',check:'amber',waiting:''};
+    const receipt={verified:'Подтверждена',mismatch:'Есть несоответствие',missing:'Нет подтверждения'};
+    const states=new Set(data.attempts.map(a=>a.state));
+    const banner=states.has('duplicate_charge_review')?
+      ['Требуется сверка','Не запускайте повторную оплату. Сопоставьте попытки в кабинете WayForPay.','attention']:
+      states.has('refund_review')||states.has('missing_receipt_review')||data.receipt_state==='mismatch'?
+      ['Требуется сверка','Проверьте квитанцию и статус операции у провайдера.','attention']:
+      data.receipt_state==='verified'?['Счёт оплачен','Есть подтверждённая квитанция.','success']:
+      states.has('processing')?['Банк проверяет платёж','Дождитесь подтверждения. Не создавайте повторную попытку.','neutral']:
+      ['Подтверждения нет','Новый платёж из этого экрана не запускается.','neutral'];
+    return `<div class="ll-ops-result ll-pay-result">
+      <div class="ll-pay-banner ${banner[2]}"><strong>${banner[0]}</strong><p>${banner[1]}</p></div>
+      <div class="ll-pay-overview"><div><span>Счёт и книга</span><strong>№${esc(data.quote_id)} · книга №${esc(data.story_id)}</strong></div>
+      <div><span>Сумма счёта</span><strong>${num(data.price_minor/100)} ${esc(data.currency)}</strong></div>
+      <div><span>Квитанция</span><strong>${esc(receipt[data.receipt_state]||'Неизвестно')}</strong></div></div>
+      <h3>Попытки оплаты</h3>
+      <ol class="ll-ops-stages">${data.attempts.map(a=>{
+        const [label,tone]=labels[a.state]||['Неизвестно','waiting'];
+        return `<li><div><strong>Попытка №${esc(a.id)}</strong><span class="badge ${classes[tone]}">${label}</span></div>
+          <p>${num(a.amount_minor/100)} ${esc(a.currency)}${a.created_at?' · '+esc(date(a.created_at)):''}</p></li>`;
+      }).join('')}</ol>
+      ${data.attempts.length?'':'<p>Попыток оплаты пока нет.</p>'}${data.limited?'<p>Показаны 40 последних попыток.</p>':''}</div>`;
+  }
   function legend(data){
     const items=data.items||[];
     const retention=data.retention||{runs:[],latest:null};
@@ -317,7 +354,7 @@
     const diagnosisLabels={waiting_for_worker:'Ожидает worker',render_in_progress:'Идёт сборка',possibly_stalled_render:'Возможное зависание',review_story_illustrations_or_storage:'Проверить иллюстрации и S3',ready_for_telegram:'Ожидает Telegram',telegram_delivery_requires_reconciliation:'Сверить Telegram вручную',delivered:'Доставлено',manual_failure_review:'Разобрать ошибку'};
     const orderRows=orders.map(item=>`<tr><td>#${esc(item.quote_id)}</td><td>${esc(labels[item.status]||item.status)}</td><td>${item.has_pdf?'PDF сохранён':'Нет PDF'}</td><td>${esc(diagnosisLabels[item.diagnosis]||item.diagnosis)}</td><td>${date(item.updated_at)}</td></tr>`).join('');
     const rows=items.map(item=>`<tr><td>#${esc(item.story_id)}</td><td>${esc(item.owner_id)}</td><td>${badge(item.effect_status)}</td><td>${date(item.updated_at)}</td><td>${item.requires_manual_review?'⚠ Требуется проверка':'Ожидает обработки'}</td><td><button class="secondary" data-action="legend-detail" data-owner="${esc(item.owner_id)}" data-story="${esc(item.story_id)}">Диагностика</button></td></tr>`).join('');
-    return heading('Производство оплаченных книг, готовые PDF и контроль доставки. Без повторных отправок.')+bookDiagnosticsPanel(data.bookError)+
+    return heading('Производство оплаченных книг, готовые PDF и контроль доставки. Без повторных отправок.')+bookDiagnosticsPanel(data.bookError)+paymentReviewPanel()+
       (data.sectionsUnavailable?'<p class="note warning" role="status">Некоторые сводки недоступны. Поиск по книге работает отдельно.</p>':'')+
       `<div class="legend-metrics">${[['pending','Ожидают'],['processing','В работе'],['blocked','Блокировки'],['ready','PDF готовы'],['failed','Ошибки']].map(([key,label])=>`<article class="card legend-metric"><p class="label">${label}</p><strong>${num(counts[key]||0)}</strong></article>`).join('')}</div>
       <section class="panel"><div class="panel-head"><div><h2>Оплаченные книги · ${orders.length}</h2><p>Последние 100 заказов из Neon. Содержимое детских книг не загружается.</p></div></div><div class="legend-table-scroll"><table><thead><tr><th>Заказ</th><th>Производство</th><th>Файл</th><th>Диагностика</th><th>Обновлено</th></tr></thead><tbody>${orderRows||'<tr><td colspan="5">Оплаченных книг пока нет</td></tr>'}</tbody></table></div></section>
@@ -387,6 +424,16 @@
   document.addEventListener('change',async event=>{if(event.target.id==='finance-period'){state.financePeriod=event.target.value;state.financeIndex=1;}else if(event.target.id==='finance-year'){state.financeYear=Number(event.target.value);}else if(event.target.id==='finance-index'){state.financeIndex=Number(event.target.value);}else if(event.target.id==='period')state.days=Number(event.target.value);else if(event.target.id==='product-filter')state.product=event.target.value;else if(event.target.id==='payment-filter')state.payment=event.target.value;else return;state.page=1;await render();});
   document.addEventListener('submit',async event=>{
     const form=event.target;if(!form.matches('form'))return;event.preventDefault();
+    if(form.id==='ll-payment-form'){
+      const result=document.querySelector('#ll-payment-result'),button=form.querySelector('button');
+      const number=new FormData(form).get('quote_id');
+      button.disabled=true;result.textContent='Проверяем записи об оплате…';
+      try{
+        const data=await get('/little-legend/quotes/'+encodeURIComponent(number)+'/payments');
+        result.innerHTML=paymentReview(data);
+      }catch(error){result.textContent=error.message;}finally{button.disabled=false;}
+      return;
+    }
     if(form.id==='ll-ops-form'){
       const result=document.querySelector('#ll-ops-result'), button=form.querySelector('button');
       const number=new FormData(form).get('story_id');
