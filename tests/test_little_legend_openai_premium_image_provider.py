@@ -73,7 +73,30 @@ async def test_provider_uses_photo_in_multipart_request(monkeypatch):
     assert result.image == b"image-result"
     assert calls[0][0].endswith("/images/edits")
     assert calls[0][3]["image"][1].startswith(bytes((255, 216, 255)))
-    assert "Magical forest" in calls[0][2]["prompt"]
+    cover = calls[0][2]
+    assert "Magical forest" in cover["prompt"]
+    assert "face shape, eye shape and spacing" in cover["prompt"]
+    assert cover["model"] == "gpt-image-2.6-sunburst"
+    assert (cover["size"], cover["quality"], cover["output_format"]) == ("1024x1536", "high", "jpeg")
+    assert "input_fidelity" not in cover
+
+    approved_art = bytes((255, 216, 255, 2))
+    await provider.generate_premium_image(
+        request=_request().model_copy(update={"moment_id": "chapter-01-moment-1", "chapter_index": 1}),
+        plan=_plan(),
+        reference=PrivatePremiumReference(
+            reference_id="photo-1", image_jpeg=approved_art, approved_illustration=True,
+        ),
+    )
+    scene = calls[1][2]
+    assert (scene["size"], scene["quality"]) == ("1536x1024", "medium")
+    assert "approved cover drawing" in scene["prompt"]
+    assert calls[1][3]["image"][1] == approved_art
+
+
+def test_retired_image_model_cannot_be_configured():
+    with pytest.raises(ValueError, match="Unsupported"):
+        OpenAIPremiumImageSettings(api_key="test-key", model="gpt-image-1")
 
 
 @pytest.mark.asyncio
