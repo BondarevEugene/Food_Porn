@@ -40,7 +40,7 @@ from app.little_legend.image_ai_consent import (
 )
 from app.little_legend.likeness_review import likeness_enabled
 from app.little_legend.pilot_cover import PILOT_COVER_SCENE_ID, typeset_cover
-from app.little_legend.pilot_navigation import linear_pilot
+from app.little_legend.pilot_navigation import linear_pilot, refresh_pilot_card
 from app.little_legend.pilot_pdf import (
     approved_pilot_pdf_assets,
     assemble_pilot_pdf,
@@ -116,14 +116,18 @@ def _navigation(story_id: int) -> InlineKeyboardMarkup:
     ]])
 
 
-@router.callback_query(F.data.startswith("ll_art_ready:"))
+@router.callback_query(F.data.startswith(("ll_art_ready:", "ll_art_status:")))
 async def show_art_readiness(callback: CallbackQuery) -> None:
     story_id = _parse_id(callback)
     if story_id is None or callback.message is None:
         await callback.answer("Неверная книга", show_alert=True)
         return
-    if callback.message.chat.type != "private":
+    if callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
         await callback.answer("Только в личном чате", show_alert=True)
+        return
+    refresh = (callback.data or "").startswith("ll_art_status:")
+    if refresh and not linear_pilot(story_id):
+        await callback.answer("Откройте карточку книги.", show_alert=True)
         return
     draft = await _load_owned(story_id, callback.from_user.id)
     if draft is None:
@@ -134,6 +138,10 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
     rows = []
     if not scenes:
         text = "⏳ Сначала утвердите каждую главу и всю рукопись."
+        if linear_pilot(story_id):
+            rows.append([InlineKeyboardButton(
+                text="📖 К главам", callback_data=f"ll_manuscript_review:{story_id}",
+            )])
     else:
         jobs = await list_owner_illustration_jobs(
             story_id=story_id, owner_id=callback.from_user.id,
@@ -166,10 +174,18 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                 )])
             elif any(job.status == JobStatus.RUNNING for job in jobs):
                 text += "\nИллюстрации создаются. Книга сохранена."
-            elif any(job.status in (JobStatus.QUEUED, JobStatus.RETRY_WAIT) for job in jobs):
-                text += "\nЗадания сохранены. Картинки ещё не готовы."
+            elif any(job.status == JobStatus.RETRY_WAIT for job in jobs):
+                text += "\nЧасть картинок ещё обрабатывается. Повторный запуск не нужен."
+            elif any(job.status in (JobStatus.FAILED, JobStatus.CANCELLED) for job in jobs):
+                text += "\nРабота остановилась. Книга сохранена; нужна проверка оператора."
+            elif any(job.status == JobStatus.QUEUED for job in jobs):
+                text += "\nКартинки в очереди. От тебя пока ничего не нужно."
             else:
                 text += "\nНе все изображения готовы. Нужна проверка на стороне пилота."
+            if not art_ready:
+                rows.append([InlineKeyboardButton(
+                    text="Обновить статус", callback_data=f"ll_art_status:{story_id}",
+                )])
             if report.completed_scenes:
                 rows.append([InlineKeyboardButton(
                     text="Посмотреть иллюстрации", callback_data=f"ll_art_view:{story_id}",
@@ -219,7 +235,7 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
                 text=("Продолжить без фото" if likeness_enabled() else "🎨 Подтвердить генерацию иллюстраций"),
                 callback_data=f"ll_art_confirm:{story_id}",
             )])
-    if not scenes:
+    if not scenes and not linear_pilot(story_id):
         lang = await selected_language(callback.from_user)
         rows.append([help_button(lang, "art", story_id)])
         text += "\n\n" + stage_message(lang, "art")
@@ -227,9 +243,11 @@ async def show_art_readiness(callback: CallbackQuery) -> None:
         rows.append([InlineKeyboardButton(text="📚 Мои книги", callback_data="ll_books")])
     else:
         rows.extend(_navigation(story_id).inline_keyboard)
-    await callback.message.answer(
-        text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    if refresh:
+        await refresh_pilot_card(callback, text, keyboard, parse_mode="HTML")
+        return
+    await callback.message.answer(text, parse_mode="HTML", reply_markup=keyboard)
     await callback.answer()
 
 
@@ -459,9 +477,9 @@ async def confirm_art_launch(callback: CallbackQuery) -> None:
         return
     if linear_pilot(story_id):
         await callback.message.answer(
-            f"🎨 Ждём иллюстрации: {len(job_ids)}. Повторно запускать не нужно.",
+            f"🎨 Иллюстрации в очереди: {len(job_ids)}. От тебя пока ничего не нужно.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Проверить иллюстрации", callback_data=f"ll_art_ready:{story_id}"),
+                InlineKeyboardButton(text="Обновить статус", callback_data=f"ll_art_status:{story_id}"),
             ]]),
         )
         await callback.answer()
@@ -515,6 +533,10 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
             return
         if previous and previous.status != EffectStatus.RESERVED:
             await _reply_delivery_status(callback.message, previous.status)
+            if previous.status == EffectStatus.CONFIRMED:
+                from app.bot.handlers.little_legend_hero_video import offer_after_pdf
+
+                await offer_after_pdf(callback.message, owner_id=owner, story_id=story_id)
             return
         try:
             if os.getenv("LL_PILOT_PDF_WORKER_URL"):
@@ -547,6 +569,10 @@ async def send_pilot_pdf(callback: CallbackQuery) -> None:
             return
         if delivery != EffectStatus.CONFIRMED:
             await _reply_delivery_status(callback.message, delivery)
+        else:
+            from app.bot.handlers.little_legend_hero_video import offer_after_pdf
+
+            await offer_after_pdf(callback.message, owner_id=owner, story_id=story_id)
     finally:
         _pdf_in_progress.discard(identity)
 

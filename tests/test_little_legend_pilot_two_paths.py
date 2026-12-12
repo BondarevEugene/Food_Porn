@@ -37,6 +37,9 @@ def test_home_has_exactly_two_new_book_paths():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["classic", "original"])
 async def test_both_paths_resume_from_database_and_create_one_book(monkeypatch, mode, tmp_path):
+    monkeypatch.setenv("APP_ENV", "pilot")
+    resumed_book = AsyncMock(return_value=True)
+    monkeypatch.setattr(flow, "send_little_legend_book_step", resumed_book)
     path = f"sqlite+aiosqlite:///{tmp_path / 'story.db'}"
     engine = create_async_engine(path)
     schema = MetaData()
@@ -82,9 +85,10 @@ async def test_both_paths_resume_from_database_and_create_one_book(monkeypatch, 
         await flow.action(callback(messenger(71), f"llp:{key}:save"))
         await flow.action(callback(resumed, f"llp:{key}:save"))
         assert resumed.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data.startswith(
-            "ll_outline:"
+            "ll_outline_approve:"
         )
         await flow.action(callback(resumed, f"llp:{key}:save"))
+        resumed_book.assert_awaited_once_with(resumed, resumed.from_user, 1)
         async with factory() as session:
             assert await pilot_intake.load(session, 70) is None
             assert await session.scalar(select(func.count()).select_from(stories)) == 1

@@ -20,6 +20,7 @@ from app.bot.handlers.little_legend import (
     send_little_legend_book_list,
     send_little_legend_book_step,
 )
+from app.bot.handlers.little_legend_outline import render_little_legend_outline
 from app.bot.handlers.wallpaper import text_for
 from app.bot.pilot_commands import pilot_commands
 from app.database.session import async_session_maker
@@ -90,10 +91,10 @@ def _prompt_body(key: str, draft: pilot_intake.Intake) -> tuple[str, InlineKeybo
             "Add a habit or favorite object for the hero. You can skip this step.",
         ), keyboard((text_for(lang, "Пропустити", "Пропустить", "Skip"), f"llp:{key}:skip"))
     return text_for(
-        lang, "Чернетка готова. Збережи її, щоб переглянути план.",
-        "Черновик готов. Сохрани его, чтобы посмотреть план.",
-        "Your draft is ready. Save it to review the outline.",
-    ), keyboard((text_for(lang, "Зберегти чернетку", "Сохранить черновик", "Save draft"), f"llp:{key}:save"))
+        lang, "Чернетка готова. Перевір план історії.",
+        "Черновик готов. Проверь план истории.",
+        "Your draft is ready. Review the story outline.",
+    ), keyboard((text_for(lang, "Перевірити план", "Проверить план", "Review outline"), f"llp:{key}:save"))
 
 
 async def _reply(message: Message, response: tuple[str, InlineKeyboardMarkup | None]) -> None:
@@ -209,7 +210,8 @@ async def action(callback: CallbackQuery) -> None:
     async with async_session_maker() as session:
         current = await pilot_intake.load(session, owner, lock=True)
         if current is None or current[0] != key:
-            await callback.answer("Открой актуальный шаг через /start.", show_alert=True)
+            await callback.answer("Эта кнопка устарела.")
+            await _home_or_resume(callback.message, callback.from_user, resume_saved=True)
             return
         _, draft = current
         draft = draft.model_copy(update={"lang": await read_pilot_language(session, owner)})
@@ -218,17 +220,13 @@ async def action(callback: CallbackQuery) -> None:
         elif draft.step == "secret" and operation == "skip":
             draft = draft.model_copy(update={"step": "review"})
         elif draft.step == "review" and operation == "save":
-            story_id = await insert_story_with_budget(session, draft.to_draft(), owner=owner)
+            book = draft.to_draft()
+            story_id = await insert_story_with_budget(session, book, owner=owner)
             await pilot_intake.remove(session, owner, key)
             await session.commit()
             logger.info("little_legend_flow event=saved mode=%s story_id=%d", draft.mode, story_id)
             await callback.answer()
-            await _reply(callback.message, (
-                text_for(draft.lang, "Чернетку збережено. Тепер переглянь план.",
-                         "Черновик сохранён. Теперь посмотри план.", "Draft saved. Next, review the outline."),
-                keyboard((text_for(draft.lang, "Перевірити план", "Проверить план", "Review outline"),
-                          f"ll_outline:{story_id}")),
-            ))
+            await render_little_legend_outline(callback.message, callback.from_user, story_id, book, draft.lang)
             return
         else:
             await callback.answer()

@@ -523,6 +523,11 @@ async def send_little_legend_book_step(message: Message, user, story_id: int) ->
                     extra = progress.message() or "Главы ещё не готовы."
         buttons.append([InlineKeyboardButton(text=primary[0], callback_data=primary[1])])
         if pilot:
+            if status == DeliveryStatus.SENT:
+                from app.bot.handlers.little_legend_hero_video import video_button
+
+                if video := video_button(owner_id=owner_id, story_id=story_id):
+                    buttons.append([video])
             # Keep optional production tools off the main customer path.
             logger.info("little_legend_flow event=book story_id=%d action=%s", story_id, primary[1].split(":")[0])
             buttons.append([InlineKeyboardButton(text="⬅️ Мои книги", callback_data="ll_books")])
@@ -878,7 +883,17 @@ async def send_little_legend_book(callback: CallbackQuery) -> None:
         )
         return
     if outcome.status == DeliveryStatus.SENT:
-        await callback.message.answer("✅ Your PDF book has been delivered.")
+        if linear_pilot(story_id):
+            from app.bot.handlers.little_legend_hero_video import video_button
+
+            lang = await little_legend_language(callback.from_user)
+            button = video_button(owner_id=owner_id, story_id=story_id)
+            await callback.message.answer(
+                text_for(lang, "✅ Твоя книга вже в чаті.", "✅ Твоя книга уже в чате.", "✅ Your book is in this chat."),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]) if button else None,
+            )
+        else:
+            await callback.message.answer("✅ Your PDF book has been delivered.")
     else:
         await callback.message.answer(
             "⚠️ Delivery result is uncertain. Contact support; do not retry.",
