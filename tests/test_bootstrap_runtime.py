@@ -304,7 +304,7 @@ async def test_pilot_command_menu_has_only_customer_book_actions():
     await bootstrap.configure_telegram(bot, SimpleNamespace(miniapp_url="", app_env="pilot"))
     commands = bot.set_my_commands.await_args.args[0]
     assert [item.command for item in commands] == ["start", "books", "language"]
-    assert commands[0].description == "Продолжить книгу"
+    assert commands[0].description == "Главное меню"
 
 
 async def test_food_porn_keeps_its_own_command_menu():
