@@ -76,6 +76,8 @@ async def test_provider_uses_photo_in_multipart_request(monkeypatch):
     cover = calls[0][2]
     assert "Magical forest" in cover["prompt"]
     assert "face shape, eye shape and spacing" in cover["prompt"]
+    assert "feature-animation-style 3D storybook illustration" in cover["prompt"]
+    assert "no pasted face" in cover["prompt"]
     assert cover["model"] == "gpt-image-2.6-sunburst"
     assert (cover["size"], cover["quality"], cover["output_format"]) == ("1024x1536", "high", "jpeg")
     assert "input_fidelity" not in cover
@@ -91,6 +93,10 @@ async def test_provider_uses_photo_in_multipart_request(monkeypatch):
     scene = calls[1][2]
     assert (scene["size"], scene["quality"]) == ("1536x1024", "medium")
     assert "approved cover drawing" in scene["prompt"]
+    assert "Keep the approved character design" in scene["prompt"]
+    assert "gesture or interaction" in scene["prompt"]
+    assert "important action off the centre fold" in scene["prompt"]
+    assert "Do not reuse the cover composition" in scene["prompt"]
     assert calls[1][3]["image"][1] == approved_art
 
 

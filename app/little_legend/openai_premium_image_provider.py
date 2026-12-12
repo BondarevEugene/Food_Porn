@@ -19,6 +19,14 @@ from app.little_legend.premium_visual_contract import BookVisualPlan
 
 SUPPORTED_PREMIUM_IMAGE_MODELS = frozenset({"gpt-image-2.6-sunburst", "gpt-image-2.6-flare"})
 
+_STORYBOOK_ART_DIRECTION = (
+    "Original feature-animation-style 3D storybook illustration, with hand-painted textures, "
+    "soft volume, matte materials and expressive, believable proportions. "
+    "Keep the face fully illustrated in the same medium as the character and world: "
+    "no pasted face, photoreal skin patch, face-swap seam or generic doll face. "
+    "Hero, props and setting share a coherent light direction, shadows and texture. "
+)
+
 
 @dataclass(frozen=True)
 class OpenAIPremiumImageSettings:
@@ -48,8 +56,9 @@ class OpenAIPremiumImageProvider:
         cover = request.moment_id == COVER
         identity = (
             "The attached parent-approved cover drawing is the only character reference. "
+            "Keep the approved character design and rendering style consistent. "
             "Draw the same hero in the scene, recognizably the same person in a new pose "
-            "and with a natural expression for what is happening. "
+            "and with a natural expression for what is happening. Do not reuse the cover composition. "
             if reference.approved_illustration else
             "The attached private portrait is an identity reference, not an image to paste. "
             "Redraw the same person as a storybook character, at the same apparent age. "
@@ -58,12 +67,16 @@ class OpenAIPremiumImageProvider:
             "Vertical cover, one main hero, face clearly visible and large enough to recognize. "
             "Leave clean space above for the title and keep the entire head inside the safe area. "
             if cover else
-            "Horizontal chapter illustration. The hero acts in the scene, not poses for a portrait. "
-            "Keep the face identifiable, the entire head inside the frame, and avoid tiny faces. "
+            "Horizontal chapter illustration composed as a panoramic picture-book spread. "
+            "Show the hero making the story moment happen through a gesture or interaction, not posing. "
+            "Use a clear story focal point, foreground, middle distance and background. "
+            "Keep the identifiable face and important action off the centre fold. "
+            "Put quiet scenery at the centre fold and reserve a calm area for separately typeset prose. "
+            "Keep the entire head inside the frame and avoid tiny faces. "
         )
         prompt = (
             "Create one premium illustrated children's storybook image. "
-            f"{identity}"
+            f"{identity}{_STORYBOOK_ART_DIRECTION}"
             "Preserve stable likeness: face shape, eye shape and spacing, nose, smile shape, "
             "hairline and distinctive visible features. Do not invent a substitute face, age up, "
             "or smooth the person into a generic character. Style, pose, clothing and setting can change. "
