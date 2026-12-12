@@ -23,7 +23,7 @@ from app.little_legend.writer_queue_store import writer_jobs
 
 
 async def enqueue_sketch_chapters(
-    *, story_id: int, owner_id: int, estimated_cost_usd: float = 0.05,
+    *, story_id: int, owner_id: int, estimated_cost_usd: float = 0.05, initial_request_only: bool = False,
 ) -> list[str]:
     """Queue chapters only after server-side approval and consent checks.
 
@@ -49,6 +49,16 @@ async def enqueue_sketch_chapters(
             raise HTTPException(409, "Parent must approve the outline")
         if draft.parent_sketch is None or draft.graph is None or draft.blueprint is None:
             raise HTTPException(409, "Complete story sketch and hero profile first")
+        existing = select(writer_jobs.c.job_id).where(
+            writer_jobs.c.story_id == story_id, writer_jobs.c.owner_id == owner_id,
+        )
+        if not initial_request_only:
+            existing = existing.where(writer_jobs.c.status.in_([
+                JobStatus.QUEUED.value, JobStatus.RUNNING.value, JobStatus.RETRY_WAIT.value,
+            ]))
+        if await session.scalar(existing.limit(1)) is not None:
+            detail = "Story already has writing jobs" if initial_request_only else "Story already has pending writing jobs"
+            raise HTTPException(409, detail)
         try:
             contract = contract_from_blueprint(draft.blueprint, draft.hero)
             briefs = compose_sketch_chapter_briefs(
@@ -60,16 +70,6 @@ async def enqueue_sketch_chapters(
             )
         except (ValueError, PermissionError) as exc:
             raise HTTPException(409, str(exc)) from exc
-        active = (await session.execute(select(writer_jobs.c.job_id).where(
-            writer_jobs.c.story_id == story_id,
-            writer_jobs.c.owner_id == owner_id,
-            writer_jobs.c.status.in_([
-                JobStatus.QUEUED.value, JobStatus.RUNNING.value,
-                JobStatus.RETRY_WAIT.value,
-            ]),
-        ))).scalars().all()
-        if active:
-            raise HTTPException(409, "Story already has pending writing jobs")
         current = draft.manuscript or StoryManuscript(hero_name=draft.hero)
         revisions = {chapter.scene_id: chapter.revision for chapter in current.chapters}
         ids = []
