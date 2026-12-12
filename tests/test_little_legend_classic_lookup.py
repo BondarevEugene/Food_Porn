@@ -138,3 +138,9 @@ async def test_unknown_and_online_only_stay_in_title_step_and_stale_lookup_canno
             assert (current_key, current.step, current.classic) == (key, "hero", "snow-queen")
     finally:
         await engine.dispose()
+
+
+def test_equal_typo_candidates_require_more_exact_title(monkeypatch):
+    _, hero, scenes = pilot_intake.CATALOG["lion"]
+    monkeypatch.setitem(pilot_intake.CATALOG, "lion", (("Колабек", "Колабек", "Kolabek"), hero, scenes))
+    assert search.catalogue_match("Колабок") == (None, True)
