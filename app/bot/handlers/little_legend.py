@@ -337,7 +337,9 @@ async def show_little_legend_mode(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-async def send_little_legend_book_list(message: Message, user) -> None:
+async def send_little_legend_book_list(
+    message: Message, user, *, draft_buttons: list[tuple[str, str]] | None = None,
+) -> None:
     """Telegram-native owner-scoped list; no profiles or manuscripts exposed."""
     owner_id = user.id
     async with async_session_maker() as session:
@@ -354,6 +356,10 @@ async def send_little_legend_book_list(message: Message, user) -> None:
         )]
         for story_id, title in rows
     ]
+    buttons.extend(
+        [InlineKeyboardButton(text=label, callback_data=data)]
+        for label, data in draft_buttons or ()
+    )
     pilot = os.getenv("APP_ENV") == "pilot"
     buttons.append([InlineKeyboardButton(
         text=(
@@ -364,7 +370,7 @@ async def send_little_legend_book_list(message: Message, user) -> None:
     )])
     caption = text_for(
         lang, "📚 Ваші книги", "📚 Ваши книги", "📚 Your books",
-    ) if rows else text_for(
+    ) if rows or draft_buttons else text_for(
         lang, "Поки немає книг.", "Пока нет книг.", "No books yet.",
     )
     await message.answer(

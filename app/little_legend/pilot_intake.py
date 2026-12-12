@@ -15,7 +15,9 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    cast,
     delete,
+    func,
     select,
     update,
 )
@@ -37,6 +39,14 @@ intakes = Table(
     "little_legend_pilot_intakes", metadata,
     Column("owner_id", BigInteger, primary_key=True),
     Column("flow_key", String(20), nullable=False),
+    Column("payload", Text, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+saved_intakes = Table(
+    "little_legend_pilot_saved_intakes", metadata,
+    Column("owner_id", BigInteger, primary_key=True),
+    Column("flow_key", String(20), primary_key=True),
     Column("payload", Text, nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
@@ -155,7 +165,15 @@ async def load(session, owner: int, *, lock: bool = False) -> tuple[str, Intake]
     return (row.flow_key, Intake.model_validate_json(row.payload)) if row else None
 
 
+async def _lock_navigation(session, owner: int) -> None:
+    # Serialize menu/start/resume for this owner, including when no active row exists.
+    if session.get_bind().dialect.name == "postgresql":
+        lock_key = cast(0x4C4C000000000000 + owner, BigInteger)
+        await session.execute(select(func.pg_advisory_xact_lock(lock_key)))
+
+
 async def open_intake(session, owner: int, draft: Intake) -> tuple[str, Intake]:
+    await _lock_navigation(session, owner)
     await session.execute(pg_insert(intakes).values(
         owner_id=owner, flow_key=secrets.token_urlsafe(9), payload=draft.model_dump_json(),
         updated_at=datetime.now(UTC),
@@ -174,3 +192,58 @@ async def store(session, owner: int, key: str, draft: Intake) -> None:
 
 async def remove(session, owner: int, key: str) -> None:
     await session.execute(delete(intakes).where(intakes.c.owner_id == owner, intakes.c.flow_key == key))
+
+
+async def _park_active(session, owner: int) -> None:
+    # Copy the exact row, preserving both its data and revision, before removing
+    # it from the active form. The move is committed as one transaction.
+    current = (await session.execute(select(intakes).where(
+        intakes.c.owner_id == owner,
+    ).with_for_update())).mappings().one_or_none()
+    if current is not None:
+        await session.execute(pg_insert(saved_intakes).values(**current))
+        await remove(session, owner, current["flow_key"])
+
+
+async def park_active(session, owner: int) -> None:
+    await _lock_navigation(session, owner)
+    await _park_active(session, owner)
+
+
+async def list_drafts(session, owner: int) -> list[tuple[str, Intake]]:
+    rows = select(intakes.c.flow_key, intakes.c.payload, intakes.c.updated_at).where(
+        intakes.c.owner_id == owner,
+    ).union_all(select(saved_intakes.c.flow_key, saved_intakes.c.payload, saved_intakes.c.updated_at).where(
+        saved_intakes.c.owner_id == owner,
+    )).subquery()
+    result = await session.execute(select(rows.c.flow_key, rows.c.payload).order_by(
+        rows.c.updated_at.desc(), rows.c.flow_key,
+    ).limit(10))
+    return [(row.flow_key, Intake.model_validate_json(row.payload)) for row in result]
+
+
+async def activate_draft(session, owner: int, key: str) -> tuple[str, Intake] | None:
+    await _lock_navigation(session, owner)
+    active = await load(session, owner, lock=True)
+    if active is not None and key == active[0]:
+        return active
+    saved = (await session.execute(select(saved_intakes).where(
+        saved_intakes.c.owner_id == owner, saved_intakes.c.flow_key == key,
+    ).with_for_update())).mappings().one_or_none()
+    if saved is None:
+        return None
+    await _park_active(session, owner)
+    # Resume with a new key: old callbacks and in-flight lookups for this
+    # draft cannot act on the reactivated form.
+    draft = Intake.model_validate_json(saved["payload"]).model_copy(update={
+        "source_request": "", "source_suggestion": None,
+    })
+    new_key = secrets.token_urlsafe(9)
+    await session.execute(pg_insert(intakes).values(
+        owner_id=owner, flow_key=new_key, payload=draft.model_dump_json(),
+        updated_at=datetime.now(UTC),
+    ))
+    await session.execute(delete(saved_intakes).where(
+        saved_intakes.c.owner_id == owner, saved_intakes.c.flow_key == key,
+    ))
+    return new_key, draft
