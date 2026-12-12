@@ -16,10 +16,7 @@ from aiogram.types import (
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.bot.handlers.little_legend import (
-    send_little_legend_book_list,
-    send_little_legend_book_step,
-)
+from app.bot.handlers.little_legend import send_little_legend_book_list
 from app.bot.handlers.little_legend_outline import render_little_legend_outline
 from app.bot.handlers.wallpaper import text_for
 from app.bot.pilot_commands import pilot_commands
@@ -46,13 +43,21 @@ def home(lang: str, *, latest: int | None = None) -> tuple[str, InlineKeyboardMa
         (text_for(lang, "📚 Мої книги", "📚 Мои книги", "📚 My books"), "ll_books"),
     ]
     if latest is not None:
-        actions.insert(0, (text_for(
-            lang, f"Продовжити книгу №{latest}", f"Продолжить книгу №{latest}", f"Continue book #{latest}",
+        actions.append((text_for(
+            lang, f"Відкрити книгу №{latest}", f"Открыть книгу №{latest}", f"Open book #{latest}",
         ), f"ll_book:{latest}"))
-    return text_for(lang, "Продовжити чи почати нову книгу?" if latest else "Яку книгу створимо?",
-                    "Продолжить или начать новую книгу?" if latest else "Какую книгу сделаем?",
-                    "Continue or start a new book?" if latest else "What kind of book shall we make?"), keyboard(
-        *actions,
+    return text_for(lang, "Яку книгу створимо?", "Какую книгу сделаем?",
+                    "What kind of book shall we make?"), keyboard(*actions)
+
+
+def draft_home(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    return text_for(
+        lang, "У тебе є незавершена чернетка. Вона збережена.",
+        "У тебя есть незавершённый черновик. Он сохранён.",
+        "You have an unfinished draft. It has been saved.",
+    ), keyboard(
+        (text_for(lang, "Продовжити чернетку", "Продолжить черновик", "Resume draft"), "llp_resume"),
+        (text_for(lang, "📚 Мої книги", "📚 Мои книги", "📚 My books"), "ll_books"),
     )
 
 
@@ -102,7 +107,7 @@ async def _reply(message: Message, response: tuple[str, InlineKeyboardMarkup | N
     await message.answer(title, reply_markup=buttons, parse_mode=None)
 
 
-async def _home_or_resume(message: Message, user, *, resume_saved: bool = False) -> None:
+async def _home_or_resume(message: Message, user, *, resume_intake: bool = False) -> None:
     async with async_session_maker() as session:
         lang = await read_pilot_language(session, user.id)
         result = await pilot_intake.load(session, user.id)
@@ -112,14 +117,14 @@ async def _home_or_resume(message: Message, user, *, resume_saved: bool = False)
                 stories.c.owner_id == user.id,
             ).order_by(stories.c.updated_at.desc(), stories.c.id.desc()).limit(1))
     if result is None:
-        if resume_saved and latest is not None and await send_little_legend_book_step(message, user, latest):
-            return
         logger.info("little_legend_flow event=home")
         await _reply(message, home(lang, latest=latest))
-    else:
+    elif resume_intake:
         key, draft = result
         logger.info("little_legend_flow event=resume mode=%s step=%s", draft.mode, draft.step)
         await _reply(message, prompt(key, draft.model_copy(update={"lang": lang})))
+    else:
+        await _reply(message, draft_home(lang))
 
 
 @router.message(Command("books"), F.chat.type == "private", F.from_user)
@@ -153,12 +158,12 @@ async def apply_language(callback: CallbackQuery) -> None:
         )
     except TelegramAPIError:
         logger.warning("little_legend_flow event=language_commands_not_updated")
-    await _home_or_resume(callback.message, callback.from_user)
+    await _home_or_resume(callback.message, callback.from_user, resume_intake=True)
 
 
 @router.message(CommandStart(), F.chat.type == "private", F.from_user)
 async def start(message: Message) -> None:
-    await _home_or_resume(message, message.from_user, resume_saved=True)
+    await _home_or_resume(message, message.from_user)
 
 
 @router.callback_query(F.data.in_({"prod_little_legend", "ll_choose_mode", "ll_home:help", "ll_home:hide"}))
@@ -168,6 +173,15 @@ async def open_home(callback: CallbackQuery) -> None:
         return
     await callback.answer()
     await _home_or_resume(callback.message, callback.from_user)
+
+
+@router.callback_query(F.data == "llp_resume")
+async def resume_draft(callback: CallbackQuery) -> None:
+    if not _owner_chat(callback):
+        await callback.answer(show_alert=True)
+        return
+    await callback.answer()
+    await _home_or_resume(callback.message, callback.from_user, resume_intake=True)
 
 
 def _owner_chat(callback: CallbackQuery) -> bool:
@@ -211,7 +225,7 @@ async def action(callback: CallbackQuery) -> None:
         current = await pilot_intake.load(session, owner, lock=True)
         if current is None or current[0] != key:
             await callback.answer("Эта кнопка устарела.")
-            await _home_or_resume(callback.message, callback.from_user, resume_saved=True)
+            await _home_or_resume(callback.message, callback.from_user)
             return
         _, draft = current
         draft = draft.model_copy(update={"lang": await read_pilot_language(session, owner)})

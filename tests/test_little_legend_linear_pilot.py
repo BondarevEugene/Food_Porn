@@ -101,7 +101,9 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         await tap(writer.confirm_writer_start)
         assert "Главы ждут запуска" in msg.answer.await_args.args[0]
         assert button(msg) == "ll_chapter_status:1"
-        await entry.start(msg)  # Resume the saved book, not the two creation choices.
+        await entry.start(msg)
+        assert button(msg) == "llp:classic"
+        await tap(books.show_little_legend_book, "ll_book:1")
         assert button(msg) == "ll_chapter_status:1"
         count_before_refresh = msg.answer.await_count
         await tap(review.refresh_chapter_status)
@@ -123,6 +125,7 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         await tap(review.refresh_chapter_status, "ll_chapter_status:1")
         assert msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "ll_chapter:1:0"
         await entry.start(msg)
+        await tap(books.show_little_legend_book, "ll_book:1")
         await tap(review.show_review)
         for index in range(len(draft.graph.nodes)):
             assert button(msg) == f"ll_chapter:1:{index}"
@@ -182,6 +185,16 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         delivered.assert_awaited_once()
         assert delivered.await_args.kwargs["story_id"] == 1
         assert delivered.await_args.kwargs["owner_id"] == 80
+        monkeypatch.setattr(books, "get_release_manifest", AsyncMock(return_value=delivered.return_value))
+        await entry.start(msg)  # Completed book can't hijack Start.
+        assert [row[0].callback_data for row in msg.answer.await_args.kwargs["reply_markup"].inline_keyboard] == [
+            "llp:classic", "llp:original", "ll_books", "ll_book:1",
+        ]
+        await tap(entry.choose, "llp:original")  # New story without deleting or sending the prior one.
+        assert "Напиши имя героя" in msg.answer.await_args.args[0]
+        async with sessions() as session:
+            assert await session.scalar(select(func.count()).select_from(stories)) == 1
+        delivered.assert_awaited_once()
     finally:
         await engine.dispose()
 

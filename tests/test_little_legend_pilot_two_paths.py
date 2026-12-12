@@ -38,8 +38,6 @@ def test_home_has_exactly_two_new_book_paths():
 @pytest.mark.parametrize("mode", ["classic", "original"])
 async def test_both_paths_resume_from_database_and_create_one_book(monkeypatch, mode, tmp_path):
     monkeypatch.setenv("APP_ENV", "pilot")
-    resumed_book = AsyncMock(return_value=True)
-    monkeypatch.setattr(flow, "send_little_legend_book_step", resumed_book)
     path = f"sqlite+aiosqlite:///{tmp_path / 'story.db'}"
     engine = create_async_engine(path)
     schema = MetaData()
@@ -72,6 +70,9 @@ async def test_both_paths_resume_from_database_and_create_one_book(monkeypatch, 
             assert (persisted_key, draft.step, draft.hero) == (key, expected, "Мира")
             assert await pilot_intake.load(session, 71) is None
         await flow.start(resumed)
+        assert "черновик" in resumed.answer.await_args.args[0]
+        assert resumed.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "llp_resume"
+        await flow.resume_draft(callback(resumed, "llp_resume"))
         assert resumed.answer.await_args.args[0] == flow.prompt(key, draft)[0]
         await flow.choose(callback(resumed, "llp:classic" if mode == "original" else "llp:original"))
         # Old buttons cannot overwrite the saved branch.
@@ -88,7 +89,9 @@ async def test_both_paths_resume_from_database_and_create_one_book(monkeypatch, 
             "ll_outline_approve:"
         )
         await flow.action(callback(resumed, f"llp:{key}:save"))
-        resumed_book.assert_awaited_once_with(resumed, resumed.from_user, 1)
+        assert [row[0].callback_data for row in resumed.answer.await_args.kwargs["reply_markup"].inline_keyboard] == [
+            "llp:classic", "llp:original", "ll_books", "ll_book:1",
+        ]
         async with factory() as session:
             assert await pilot_intake.load(session, 70) is None
             assert await session.scalar(select(func.count()).select_from(stories)) == 1
@@ -122,13 +125,15 @@ async def test_existing_ukrainian_draft_uses_new_russian_default_and_never_loses
             key, _ = await pilot_intake.open_intake(session, 70, draft)
         message = messenger()
         await flow.start(message)
+        await flow.resume_draft(callback(message, "llp_resume"))
         assert message.answer.await_args.args[0].startswith("Черновик · 2/4\n\nЧто должно случиться?")
         change = callback(message, "llplang:uk")
         await flow.apply_language(change)
         assert message.answer.await_args.args[0].startswith("Чернетка · 2/4\n\nЩо має статися?")
         commands = change.bot.set_my_commands.await_args.args[0]
-        assert commands[0].description == "Продовжити книгу"
+        assert commands[0].description == "Головне меню"
         await flow.start(message)
+        await flow.resume_draft(callback(message, "llp_resume"))
         assert message.answer.await_args.args[0].startswith("Чернетка · 2/4\n\nЩо має статися?")
         async with new_factory() as session:
             assert await pilot_intake.load(session, 70) == (key, draft)
