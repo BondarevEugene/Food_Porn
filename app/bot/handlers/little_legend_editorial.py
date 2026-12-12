@@ -84,6 +84,12 @@ async def show_editorial(callback: CallbackQuery) -> None:
         draft.editorial_decision.parent_final_approval,
     ))
     ready = editorial_ready(draft)
+    if linear_pilot(story_id) and already:
+        from app.bot.handlers.little_legend import send_little_legend_book_step
+
+        await send_little_legend_book_step(callback.message, callback.from_user, story_id)
+        await callback.answer()
+        return
     if already:
         message = "✅ Финальная проверка уже подтверждена и сохранена."
     elif not ready:
@@ -106,7 +112,16 @@ async def show_editorial(callback: CallbackQuery) -> None:
         )
     await callback.message.answer(
         message,
-        reply_markup=_navigation(story_id, confirm=ready and not already),
+        reply_markup=(
+            InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="✅ Утвердить книгу" if ready else "📖 К главам",
+                    callback_data=(
+                        f"ll_editorial_accept:{story_id}" if ready else f"ll_manuscript_review:{story_id}"
+                    ),
+                ),
+            ]]) if linear_pilot(story_id) else _navigation(story_id, confirm=ready and not already)
+        ),
     )
     await callback.answer()
 

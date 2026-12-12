@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -13,7 +12,7 @@ from app.little_legend.manuscript_repository import (
     approve_chapter,
     mutate_owned_manuscript,
 )
-from app.little_legend.pilot_navigation import linear_pilot
+from app.little_legend.pilot_navigation import linear_pilot, refresh_pilot_card
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.story_writer import StoryManuscript, manuscript_review
 from app.little_legend.writer_queue_status import WriterProgress, writer_progress
@@ -97,7 +96,11 @@ def _pilot_review(story_id: int, draft: StoryDraft, progress: WriterProgress) ->
             chapter = chapters.get(node.id)
             if chapter is None:
                 text += "\n" + (progress.message() or "Следующая глава пока не готова.")
-                label, action = "Проверить статус", f"ll_chapter_status:{story_id}"
+                if not progress.started and not draft.writer_job_ids and not chapters:
+                    text = "План сохранён. Подтверди запуск написания глав."
+                    label, action = "▶ К написанию", f"ll_writer_start:{story_id}"
+                else:
+                    label, action = "Обновить статус", f"ll_chapter_status:{story_id}"
                 break
             if not chapter.approved:
                 text += f"\nТеперь прочитай главу {node.order}."
@@ -186,16 +189,7 @@ async def refresh_chapter_status(callback: CallbackQuery) -> None:
         await callback.answer("Книга не найдена", show_alert=True)
         return
     text, markup = result
-    try:
-        await message.edit_text(text, reply_markup=markup)
-    except TelegramBadRequest as error:
-        if "message is not modified" in error.message.casefold():
-            await callback.answer("Пока без изменений")
-            return
-        if "message can't be edited" not in error.message.casefold():
-            raise
-        await message.answer(text, reply_markup=markup)
-    await callback.answer()
+    await refresh_pilot_card(callback, text, markup)
 
 
 @router.callback_query(F.data.startswith("ll_chapter:"))

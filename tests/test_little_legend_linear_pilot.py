@@ -24,6 +24,7 @@ from app.little_legend import (
 )
 from app.little_legend.book_budget_store import book_budgets
 from app.little_legend.illustration_queue_store import IllustrationJob
+from app.little_legend.owned_production import OwnedProduction
 from app.little_legend.pilot_intake import intakes
 from app.little_legend.pilot_language import preferences
 from app.little_legend.release_delivery import DeliveryStatus
@@ -79,7 +80,7 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
             await entry.receive_answer(msg)
         await tap(entry.action)  # Skip optional secret, then save exactly one book.
         await tap(entry.action)
-        await tap(outline.show_outline)
+        assert button(msg) == "ll_outline_approve:1"  # Saving immediately opens the plan.
         await tap(outline.approve_outline)
         assert button(msg) == "ll_hero_review:1"
         await tap(books.little_legend_hero_review)
@@ -88,6 +89,11 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         await tap(writer.accept_terms)
         await tap(books.little_legend_text_notice)
         await tap(books.little_legend_text_accept)
+        await tap(writer.show_writer_start)
+        assert button(msg) == "ll_writer_confirm:1"
+        # An older "read chapters" button cannot trap the owner in empty status.
+        await tap(review.show_review, "ll_manuscript_review:1")
+        assert button(msg) == "ll_writer_start:1"
         await tap(writer.show_writer_start)
         assert button(msg) == "ll_writer_confirm:1"
         async with sessions() as session:
@@ -140,11 +146,27 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
             )
             for i, chapter in enumerate(draft.manuscript.chapters)
         ]
-        monkeypatch.setattr(art, "list_owner_illustration_jobs", AsyncMock(return_value=completed))
+        queued = [job.model_copy(update={"status": "queued", "provider_dispatched_at": None}) for job in completed]
+        list_jobs = AsyncMock(return_value=queued)
+        monkeypatch.setattr(art, "list_owner_illustration_jobs", list_jobs)
         await tap(art.show_art_readiness)
+        assert button(msg) == "ll_art_status:1"
+        assert "От тебя пока ничего не нужно" in msg.answer.await_args.args[0]
+        list_jobs.return_value = completed
+        count_before_refresh = msg.answer.await_count
+        await tap(art.show_art_readiness)
+        assert msg.answer.await_count == count_before_refresh
+        assert msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "ll_editorial:1"
+        await tap(art.show_art_readiness, "ll_art_ready:1")
         assert button(msg) == "ll_editorial:1"
         await tap(editorial.show_editorial)
         await tap(editorial.accept_editorial)
+        assert button(msg) == "ll_prepare:1"
+        monkeypatch.setattr(books, "load_owned_production", AsyncMock(return_value=OwnedProduction(
+            owner_id=80, story_id=1, title=draft.title, dedication=draft.dedication,
+            graph=draft.graph, manuscript=draft.manuscript, jobs=completed, editorial_approved=True,
+        )))
+        await tap(editorial.show_editorial, "ll_editorial:1")  # Old buttons cannot send you back.
         assert button(msg) == "ll_prepare:1"
         monkeypatch.setattr(books, "configured_generated_art_store", object)
         monkeypatch.setattr(books, "configured_private_pdf_store", object)

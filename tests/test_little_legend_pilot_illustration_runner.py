@@ -94,6 +94,7 @@ async def test_approved_art_screen_shows_configuration_blocker_without_launch(mo
     callback = MagicMock()
     callback.data = "ll_art_ready:2"
     callback.message.chat.type = "private"
+    callback.message.chat.id = callback.from_user.id = 80
     callback.message.answer = AsyncMock()
     callback.answer = AsyncMock()
     await ui.show_art_readiness(callback)

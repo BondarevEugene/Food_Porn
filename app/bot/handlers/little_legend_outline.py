@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from html import escape
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import select, update
 
 from app.bot.handlers.little_legend_context_help import (
@@ -70,15 +70,27 @@ async def show_outline(callback: CallbackQuery) -> None:
     if callback.message.chat.type != "private":
         await callback.answer("Только в личном чате", show_alert=True)
         return
+    if await send_little_legend_outline(callback.message, callback.from_user, story_id):
+        await callback.answer()
+    else:
+        await callback.answer("Книга не найдена", show_alert=True)
+
+
+async def send_little_legend_outline(target: Message, user, story_id: int) -> bool:
+    """Show the next actionable step immediately after saving the intake."""
     async with async_session_maker() as session:
         raw = (await session.execute(select(stories.c.data).where(
             stories.c.id == story_id,
-            stories.c.owner_id == callback.from_user.id,
+            stories.c.owner_id == user.id,
         ))).scalar_one_or_none()
     if raw is None:
-        await callback.answer("Книга не найдена", show_alert=True)
-        return
-    draft = StoryDraft.model_validate_json(raw)
+        return False
+    return await render_little_legend_outline(
+        target, user, story_id, StoryDraft.model_validate_json(raw), await selected_language(user),
+    )
+
+
+async def render_little_legend_outline(target: Message, user, story_id: int, draft: StoryDraft, lang: str) -> bool:
     classic_blocked = (
         draft.entry.mode == StoryMode.CLASSIC
         and (
@@ -90,7 +102,6 @@ async def show_outline(callback: CallbackQuery) -> None:
         draft.graph is not None and draft.parent_sketch is not None
         and not (draft.outline_approved and draft.entry.plan_approved) and not classic_blocked
     )
-    lang = await selected_language(callback.from_user)
     keyboard = _keyboard(story_id, approvable=approvable, classic_blocked=classic_blocked, lang=lang)
     if classic_blocked:
         message = text_for(
@@ -106,17 +117,17 @@ async def show_outline(callback: CallbackQuery) -> None:
         status = "\n\n✅ План уже утверждён." if draft.outline_approved and draft.entry.plan_approved else ""
         if linear_pilot(story_id):
             if draft.outline_approved and draft.entry.plan_approved:
-                keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="▶ Проверить героя", callback_data=f"ll_hero_review:{story_id}"),
-                ]])
+                from app.bot.handlers.little_legend import send_little_legend_book_step
+
+                return await send_little_legend_book_step(target, user, story_id)
             message = escape(_preview(draft) + status)
         else:
             keyboard.inline_keyboard.insert(-1, [help_button(lang, "outline", story_id)])
             message = escape(_preview(draft) + status) + "\n\n" + stage_message(lang, "outline")
-    await callback.message.answer(
+    await target.answer(
         message, parse_mode="HTML", reply_markup=keyboard,
     )
-    await callback.answer()
+    return True
 
 
 @router.callback_query(F.data.startswith("ll_outline_approve:"))
