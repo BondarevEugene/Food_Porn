@@ -72,7 +72,12 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         await entry.start(msg)
         await tap(entry.choose, f"llp:{mode}")
         if mode == "classic":
+            assert msg.answer.await_args.kwargs["reply_markup"] is None
+            msg.text = "Золшука"  # Adjacent swapped letters, no alternate story is picked silently.
+            await entry.receive_answer(msg)
+            assert "Золушка" in msg.answer.await_args.args[0]
             await tap(entry.action)
+            assert "Напиши имя героя" in msg.answer.await_args.args[0]
         msg.text = "Мира"
         await entry.receive_answer(msg)
         if mode == "original":

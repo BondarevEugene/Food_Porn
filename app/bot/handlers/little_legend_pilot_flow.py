@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from secrets import token_urlsafe
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -21,7 +22,7 @@ from app.bot.handlers.little_legend_outline import render_little_legend_outline
 from app.bot.handlers.wallpaper import text_for
 from app.bot.pilot_commands import pilot_commands
 from app.database.session import async_session_maker
-from app.little_legend import pilot_intake
+from app.little_legend import classic_lookup, pilot_intake
 from app.little_legend.hero_secret import HeroSecret
 from app.little_legend.pilot_language import read_pilot_language, save_pilot_language
 from app.little_legend.router import insert_story_with_budget, stories
@@ -75,9 +76,19 @@ def prompt(key: str, draft: pilot_intake.Intake) -> tuple[str, InlineKeyboardMar
 def _prompt_body(key: str, draft: pilot_intake.Intake) -> tuple[str, InlineKeyboardMarkup | None]:
     lang = draft.lang
     if draft.step == "source":
-        return text_for(lang, "Оберіть казку зі списку.", "Выбери сказку из списка.", "Pick a tale."), keyboard(*[
-            (value[0][draft.locale], f"llp:{key}:{slug}") for slug, value in pilot_intake.CATALOG.items()
-        ])
+        if draft.source_suggestion in pilot_intake.CATALOG and draft.source_request:
+            title = pilot_intake.CATALOG[draft.source_suggestion][0][draft.locale]
+            return text_for(
+                lang, f"Можливо, ти маєш на увазі «{title}»? Якщо ні, напиши назву ще раз.",
+                f"Возможно, ты имел в виду «{title}»? Если нет, напиши название ещё раз.",
+                f"Did you mean “{title}”? If not, type the title again.",
+            ), keyboard((text_for(lang, "Так, це вона", "Да, это она", "Yes, that’s it"),
+                         f"llp:{key}:use-{draft.source_request}"))
+        return text_for(
+            lang, "Напиши точну назву казки. Для пошуку передається лише назва.",
+            "Напиши точное название сказки. Для поиска передаётся только название.",
+            "Type the exact title of the tale. Only the title is used for the lookup.",
+        ), None
     if draft.step == "hero":
         return text_for(
             lang, "Напиши ім’я героя. Можна вигадане.", "Напиши имя героя. Можно вымышленное.",
@@ -229,8 +240,14 @@ async def action(callback: CallbackQuery) -> None:
             return
         _, draft = current
         draft = draft.model_copy(update={"lang": await read_pilot_language(session, owner)})
-        if draft.step == "source" and operation in pilot_intake.CATALOG:
-            draft = draft.model_copy(update={"classic": operation, "step": "hero"})
+        if (
+            draft.step == "source" and draft.source_suggestion in pilot_intake.CATALOG
+            and draft.source_request and operation == f"use-{draft.source_request}"
+        ):
+            draft = draft.model_copy(update={
+                "classic": draft.source_suggestion, "step": "hero",
+                "source_suggestion": None, "source_request": "",
+            })
         elif draft.step == "secret" and operation == "skip":
             draft = draft.model_copy(update={"step": "review"})
         elif draft.step == "review" and operation == "save":
@@ -250,7 +267,75 @@ async def action(callback: CallbackQuery) -> None:
         await session.commit()
     logger.info("little_legend_flow event=advance mode=%s step=%s", draft.mode, draft.step)
     await callback.answer()
-    await _reply(callback.message, prompt(key, draft))
+    await _reply(callback.message, _title_found(key, draft) if operation.startswith("use-") else prompt(key, draft))
+
+
+def _title_found(key: str, draft: pilot_intake.Intake) -> tuple[str, InlineKeyboardMarkup | None]:
+    title = pilot_intake.CATALOG[draft.classic][0][draft.locale]
+    label = text_for(
+        draft.lang, f"Знайшов казку: «{title}».", f"Нашёл сказку: «{title}».", f"Found the tale: “{title}”.",
+    )
+    step, buttons = prompt(key, draft)
+    return f"{label}\n\n{step}", buttons
+
+
+async def _resolve_classic_title(message: Message, owner: int, key: str, ticket: str, lang: str) -> None:
+    title = message.text.strip()
+    if not classic_lookup.valid_query(title):
+        match, online, ambiguous = None, None, False
+    else:
+        match, ambiguous = classic_lookup.catalogue_match(title)
+        online = await classic_lookup.lookup_online(title, lang=lang) if not match and not ambiguous else None
+    # Do not hold a DB lock across a network lookup. A newer input or /cancel wins.
+    async with async_session_maker() as session:
+        current = await pilot_intake.load(session, owner, lock=True)
+        if current is None or current[0] != key or current[1].source_request != ticket or current[1].step != "source":
+            return
+        draft = current[1].model_copy(update={"lang": await read_pilot_language(session, owner)})
+        if match:
+            if match.distance:
+                draft = draft.model_copy(update={"source_suggestion": match.key})
+            else:
+                draft = draft.model_copy(update={"classic": match.key, "step": "hero", "source_request": ""})
+            await pilot_intake.store(session, owner, key, draft)
+            await session.commit()
+    if match:
+        await _reply(message, prompt(key, draft) if match.distance else _title_found(key, draft))
+        return
+    if ambiguous or online is not None and online.status == "ambiguous":
+        error = text_for(
+            draft.lang, "Назва неоднозначна. Напиши її повністю.",
+            "Название неоднозначное. Напиши его полностью.", "That title is ambiguous. Type the full title.",
+        )
+    elif online is not None and online.result:
+        found = online.result
+        error = text_for(
+            draft.lang,
+            f"Можливий збіг: «{found.title}». Для цієї версії ще немає перевіреного джерела для адаптації.",
+            f"Возможное совпадение: «{found.title}». Для этой версии пока нет проверенного источника для адаптации.",
+            f"Possible match: “{found.title}”. We don’t yet have a verified edition to adapt.",
+        )
+        link = InlineKeyboardButton(
+            text=text_for(draft.lang, "Відкрити довідку", "Открыть справку", "Open reference"), url=found.page_url,
+        )
+        error += "\n\n" + text_for(
+            draft.lang, "Можеш ввести іншу назву.", "Можешь ввести другое название.", "You can type another title.",
+        )
+        await _reply(message, (error, InlineKeyboardMarkup(inline_keyboard=[[link]])))
+        return
+    elif online is not None and online.status == "unavailable":
+        error = text_for(
+            draft.lang, "Пошук тимчасово недоступний. Спробуй написати назву ще раз трохи згодом.",
+            "Поиск временно недоступен. Попробуй написать название чуть позже.",
+            "Search is temporarily unavailable. Try typing the title again shortly.",
+        )
+    else:
+        error = text_for(
+            draft.lang, "Не знайшов таку казку. Можливо, у назві помилка. Напиши її ще раз.",
+            "Не нашёл такую сказку. Возможно, в названии ошибка. Напиши его ещё раз.",
+            "I couldn’t find that tale. Check the wording and try the title again.",
+        )
+    await _reply(message, (error, None))
 
 
 class HasPilotIntake(BaseFilter):
@@ -277,29 +362,37 @@ def apply_answer(draft: pilot_intake.Intake, answer: str) -> pilot_intake.Intake
 @router.message(F.chat.type == "private", F.text, HasPilotIntake())
 async def receive_answer(message: Message) -> None:
     owner = message.from_user.id
+    ticket = ""
     async with async_session_maker() as session:
         result = await pilot_intake.load(session, owner, lock=True)
         if result is None:
             return
         key, draft = result
         draft = draft.model_copy(update={"lang": await read_pilot_language(session, owner)})
-        try:
-            following = apply_answer(draft, message.text)
-        except (ValueError, ValidationError):
-            lang = draft.lang
-            reason = {
-                "hero": text_for(lang, "Коротке ім’я, до 60 символів.", "Короткое имя, до 60 символов.",
-                                 "Use a short name, up to 60 characters."),
-                "idea": text_for(lang, "Скоротіть ідею до кількох речень.", "Сократи идею до нескольких предложений.",
-                                 "Shorten your idea to a few sentences."),
-                "secret": text_for(lang, "Одна коротка деталь або «Пропустити».",
-                                   "Одна короткая деталь или «Пропустить».", "One short detail, or tap Skip."),
-            }.get(draft.step)
-            title, buttons = prompt(key, draft)
-            await _reply(message, (f"{reason}\n\n{title}" if reason else title, buttons))
-            return
+        if draft.mode == "classic" and draft.step == "source":
+            ticket = token_urlsafe(9)
+            following = draft.model_copy(update={"source_request": ticket, "source_suggestion": None})
+        else:
+            try:
+                following = apply_answer(draft, message.text)
+            except (ValueError, ValidationError):
+                lang = draft.lang
+                reason = {
+                    "hero": text_for(lang, "Коротке ім’я, до 60 символів.", "Короткое имя, до 60 символов.",
+                                     "Use a short name, up to 60 characters."),
+                    "idea": text_for(lang, "Скоротіть ідею до кількох речень.", "Сократи идею до нескольких предложений.",
+                                     "Shorten your idea to a few sentences."),
+                    "secret": text_for(lang, "Одна коротка деталь або «Пропустити».",
+                                       "Одна короткая деталь или «Пропустить».", "One short detail, or tap Skip."),
+                }.get(draft.step)
+                title, buttons = prompt(key, draft)
+                await _reply(message, (f"{reason}\n\n{title}" if reason else title, buttons))
+                return
         await pilot_intake.store(session, owner, key, following)
         await session.commit()
+    if ticket:
+        await _resolve_classic_title(message, owner, key, ticket, draft.lang)
+        return
     logger.info("little_legend_flow event=advance mode=%s step=%s", following.mode, following.step)
     await _reply(message, prompt(key, following))
 
