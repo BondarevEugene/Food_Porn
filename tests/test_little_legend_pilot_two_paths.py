@@ -53,7 +53,12 @@ async def test_both_paths_resume_from_database_and_create_one_book(monkeypatch, 
         key, draft = await pilot_intake.load(session, 70)
     if mode == "classic":
         assert draft.step == "source"
-        await flow.action(callback(message, f"llp:{key}:lion"))
+        await flow.action(callback(message, f"llp:{key}:lion"))  # Obsolete catalogue keyboard is inert.
+        assert "напиши своё название" in message.answer.await_args.args[0]
+        assert message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "Показать список"
+        message.text = "Лев и мышь"
+        await flow.receive_answer(message)
+        assert "Нашёл сказку" in message.answer.await_args.args[0]
     message.text = "Мира"
     await flow.receive_answer(message)
     expected = "secret" if mode == "classic" else "idea"

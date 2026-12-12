@@ -21,6 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.little_legend.classic_sources import TALES
 from app.little_legend.client_sketch import ParentSketch, outline_from_sketch
 from app.little_legend.hero_secret import HeroSecret
 from app.little_legend.router import StoryDraft
@@ -68,6 +69,7 @@ CATALOG = {
         ),
     ),
 }
+CATALOG.update({key: (tale.titles, tale.heroes, tale.scenes) for key, tale in TALES.items()})
 SOURCE_NOTE = (
     "Original retelling of an ancient fable as documented in https://www.gutenberg.org/ebooks/21. "
     "Only the traditional plot is used; no translation, illustrations or modern edition assets."
@@ -83,7 +85,9 @@ class Intake(BaseModel):
     mode: Literal["classic", "original"]
     step: Literal["source", "hero", "idea", "secret", "review"]
     lang: Literal["uk", "ru", "en"] = "ru"
-    classic: Literal["hare", "lion"] | None = None
+    classic: str | None = Field(default=None, max_length=40)
+    source_request: str = Field(default="", max_length=20)
+    source_suggestion: str | None = Field(default=None, max_length=40)
     hero: str = Field(default="", max_length=60)
     idea: str = Field(default="", max_length=900)
     secret: HeroSecret | None = None
@@ -94,7 +98,7 @@ class Intake(BaseModel):
 
     @property
     def title(self) -> str:
-        if self.classic:
+        if self.classic in CATALOG:
             return f"{CATALOG[self.classic][0][self.locale]} · {self.hero}"
         return (f"Казка про {self.hero}", f"Сказка про {self.hero}", f"{self.hero}'s story")[self.locale]
 
@@ -103,14 +107,20 @@ class Intake(BaseModel):
             raise ValueError("Incomplete intake")
         language = self.locale
         if self.mode == "classic":
-            if self.classic is None:
+            if self.classic not in CATALOG:
                 raise ValueError("Missing classic")
             title, original, moments = CATALOG[self.classic]
+            source = TALES.get(self.classic)
+            version = source.version if source else "Ancient fable; original retelling"
+            note = (
+                f"Documented older story: {source.source}. Only an independent outline of the plot is used; "
+                "no text, translation, illustrations or assets of later editions."
+                if source else SOURCE_NOTE
+            )
             events = [event[language] for event in moments]
             chosen = ClassicSource(
                 title=title[language], original_hero=original[language], child_hero=self.hero,
-                public_domain_verified=True, source_version="Ancient fable; original retelling",
-                verification_note=SOURCE_NOTE,
+                public_domain_verified=True, source_version=version, verification_note=note,
             )
             entry = StoryEntry(mode=StoryMode.CLASSIC, classic=chosen)
         else:
@@ -127,7 +137,7 @@ class Intake(BaseModel):
         sketch = ParentSketch(
             premise=premise, moments=events, hero_secret=self.secret,
             emotional_safety=(
-                "Retell only the approved ancient fable's plot in new words; do not copy any translation."
+                "Retell only the approved traditional plot in new words; do not copy any edition or translation."
                 if self.mode == "classic" else ""
             ),
         )

@@ -50,9 +50,13 @@ def configured_premium_worker() -> PremiumWorkerDependencies:
         raise RuntimeError("Final photo AI disclosure must be configured")
     if os.environ.get("LL_PREMIUM_PRICING_APPROVED") != "true":
         raise RuntimeError("Premium pricing has not been approved")
+    model = os.environ.get("LL_PREMIUM_IMAGE_MODEL", "")
+    if not model or os.environ.get("LL_PREMIUM_PRICING_APPROVED_FOR_MODEL") != model:
+        raise RuntimeError("Premium pricing must be approved for the configured image model")
     key = os.environ.get("OPENAI_API_KEY", "")
     if not key:
         raise RuntimeError("OpenAI provider key is not configured")
+    provider = OpenAIPremiumImageProvider(OpenAIPremiumImageSettings(api_key=key, model=model))
     names = (
         "LITTLE_LEGEND_S3_ENDPOINT_URL",
         "LITTLE_LEGEND_S3_BUCKET",
@@ -73,7 +77,7 @@ def configured_premium_worker() -> PremiumWorkerDependencies:
         ),
     )
     return PremiumWorkerDependencies(
-        provider=OpenAIPremiumImageProvider(OpenAIPremiumImageSettings(api_key=key)),
+        provider=provider,
         store=configured_generated_art_store(),
         references=vault,
         reference_reader=vault,

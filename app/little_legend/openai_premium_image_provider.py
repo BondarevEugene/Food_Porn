@@ -12,18 +12,23 @@ from dataclasses import dataclass
 import httpx
 
 from app.little_legend.illustration_provider_receipts import IllustrationProviderResult
+from app.little_legend.likeness_review import COVER
 from app.little_legend.premium_batch_manifest import PremiumArtRequest
 from app.little_legend.premium_private_reference import PrivatePremiumReference
 from app.little_legend.premium_visual_contract import BookVisualPlan
+
+SUPPORTED_PREMIUM_IMAGE_MODELS = frozenset({"gpt-image-2.6-sunburst", "gpt-image-2.6-flare"})
 
 
 @dataclass(frozen=True)
 class OpenAIPremiumImageSettings:
     api_key: str
-    model: str = "gpt-image-1"
+    model: str = "gpt-image-2.6-sunburst"
     timeout_seconds: float = 180.0
 
     def __post_init__(self) -> None:
+        if self.model not in SUPPORTED_PREMIUM_IMAGE_MODELS:
+            raise ValueError("Unsupported premium image model")
         if not self.api_key.strip() or not 10 <= self.timeout_seconds <= 300:
             raise ValueError("Premium image provider is not configured")
 
@@ -40,20 +45,30 @@ class OpenAIPremiumImageProvider:
             raise PermissionError("Reference identity mismatch")
         if not reference.image_jpeg.startswith(bytes((255, 216, 255))):
             raise ValueError("Identity reference must be sanitized JPEG")
+        cover = request.moment_id == COVER
         identity = (
-            "Use the approved hero illustration as the exact character reference. "
-            "Preserve facial proportions, age, expression and hair as closely as "
-            "possible while drawing a new scene, pose and clothing. "
+            "The attached parent-approved cover drawing is the only character reference. "
+            "Draw the same hero in the scene, recognizably the same person in a new pose "
+            "and with a natural expression for what is happening. "
             if reference.approved_illustration else
-            "Use the attached private portrait only as an identity reference. "
-            "Preserve recognizable facial features and apparent age; do not paste the photo. "
+            "The attached private portrait is an identity reference, not an image to paste. "
+            "Redraw the same person as a storybook character, at the same apparent age. "
+        )
+        composition = (
+            "Vertical cover, one main hero, face clearly visible and large enough to recognize. "
+            "Leave clean space above for the title and keep the entire head inside the safe area. "
+            if cover else
+            "Horizontal chapter illustration. The hero acts in the scene, not poses for a portrait. "
+            "Keep the face identifiable, the entire head inside the frame, and avoid tiny faces. "
         )
         prompt = (
-            "Create one premium illustrated children's storybook scene. "
+            "Create one premium illustrated children's storybook image. "
             f"{identity}"
-            "Do not make a collage or repeat the same pose. "
-            "Keep the entire head visible with safe margins, no text, "
-            "no watermark. Preserve consistent recognizable facial traits. "
+            "Preserve stable likeness: face shape, eye shape and spacing, nose, smile shape, "
+            "hairline and distinctive visible features. Do not invent a substitute face, age up, "
+            "or smooth the person into a generic character. Style, pose, clothing and setting can change. "
+            f"{composition}"
+            "Do not make a collage, copy a photograph, or add lettering or a watermark. "
             f"Genre: {plan.genre.value}. "
             f"Scene: {request.scene_description}. "
             f"Costume: {request.costume_direction}. "
@@ -70,7 +85,9 @@ class OpenAIPremiumImageProvider:
                 data={
                     "model": self._settings.model,
                     "prompt": prompt,
-                    "size": "1536x1024",
+                    "size": "1024x1536" if cover else "1536x1024",
+                    "quality": "high" if cover else "medium",
+                    "output_format": "jpeg",
                 },
                 files={
                     "image": (
