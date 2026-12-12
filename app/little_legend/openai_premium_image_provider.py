@@ -22,6 +22,10 @@ SUPPORTED_PREMIUM_IMAGE_MODELS = frozenset({"gpt-image-2.6-sunburst", "gpt-image
 _STORYBOOK_ART_DIRECTION = (
     "Original feature-animation-style 3D storybook illustration, with hand-painted textures, "
     "soft volume, matte materials and expressive, believable proportions. "
+    "Keep the head proportional to the shoulders, torso and limbs for the hero's apparent age, "
+    "and preserve the reference's natural eye size as well as shape and spacing. "
+    "Put expressiveness into the gaze, brows and gesture, not an enlarged head or eyes. "
+    "Avoid chibi, toddler-like body proportions on older children, and doll-like eyes. "
     "Keep the face fully illustrated in the same medium as the character and world: "
     "no pasted face, photoreal skin patch, face-swap seam or generic doll face. "
     "Hero, props and setting share a coherent light direction, shadows and texture. "
