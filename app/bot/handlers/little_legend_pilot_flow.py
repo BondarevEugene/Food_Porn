@@ -15,7 +15,6 @@ from aiogram.types import (
     Message,
 )
 from pydantic import ValidationError
-from sqlalchemy import select
 
 from app.bot.handlers.little_legend import send_little_legend_book_list
 from app.bot.handlers.little_legend_outline import render_little_legend_outline
@@ -26,7 +25,7 @@ from app.little_legend import classic_lookup, pilot_intake
 from app.little_legend.hero_secret import HeroSecret
 from app.little_legend.pilot_language import read_pilot_language, save_pilot_language
 from app.little_legend.pilot_navigation import refresh_pilot_card
-from app.little_legend.router import insert_story_with_budget, stories
+from app.little_legend.router import insert_story_with_budget
 
 logger = logging.getLogger(__name__)
 router = Router(name="little_legend_pilot_flow")
@@ -41,27 +40,11 @@ def keyboard(*buttons: tuple[str, str]) -> InlineKeyboardMarkup:
     ] for title, value in buttons])
 
 
-def home(lang: str, *, latest: int | None = None) -> tuple[str, InlineKeyboardMarkup]:
-    actions = [
+def home(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    return text_for(lang, "Яку книгу створимо?", "Какую книгу сделаем?",
+                    "What kind of book shall we make?"), keyboard(
         (text_for(lang, "Книга за класикою", "Книга по классике", "Book based on a classic"), "llp:classic"),
         (text_for(lang, "Моя історія", "Моя история", "My story"), "llp:original"),
-        (text_for(lang, "📚 Мої книги", "📚 Мои книги", "📚 My books"), "ll_books"),
-    ]
-    if latest is not None:
-        actions.append((text_for(
-            lang, f"Відкрити книгу №{latest}", f"Открыть книгу №{latest}", f"Open book #{latest}",
-        ), f"ll_book:{latest}"))
-    return text_for(lang, "Яку книгу створимо?", "Какую книгу сделаем?",
-                    "What kind of book shall we make?"), keyboard(*actions)
-
-
-def draft_home(lang: str) -> tuple[str, InlineKeyboardMarkup]:
-    return text_for(
-        lang, "У тебе є незавершена чернетка. Вона збережена.",
-        "У тебя есть незавершённый черновик. Он сохранён.",
-        "You have an unfinished draft. It has been saved.",
-    ), keyboard(
-        (text_for(lang, "Продовжити чернетку", "Продолжить черновик", "Resume draft"), "llp_resume"),
         (text_for(lang, "📚 Мої книги", "📚 Мои книги", "📚 My books"), "ll_books"),
     )
 
@@ -163,29 +146,55 @@ async def _reply(message: Message, response: tuple[str, InlineKeyboardMarkup | N
     await message.answer(title, reply_markup=buttons, parse_mode=None)
 
 
-async def _home_or_resume(message: Message, user, *, resume_intake: bool = False) -> None:
+async def _fresh_home(message: Message, owner: int) -> str:
+    async with async_session_maker.begin() as session:
+        lang = await read_pilot_language(session, owner)
+        await pilot_intake.park_active(session, owner)
+    logger.info("little_legend_flow event=home")
+    await _reply(message, home(lang))
+    return lang
+
+
+async def _home_or_resume(message: Message, user) -> None:
     async with async_session_maker() as session:
         lang = await read_pilot_language(session, user.id)
         result = await pilot_intake.load(session, user.id)
-        latest = None
-        if result is None:
-            latest = await session.scalar(select(stories.c.id).where(
-                stories.c.owner_id == user.id,
-            ).order_by(stories.c.updated_at.desc(), stories.c.id.desc()).limit(1))
     if result is None:
-        logger.info("little_legend_flow event=home")
-        await _reply(message, home(lang, latest=latest))
-    elif resume_intake:
-        key, draft = result
-        logger.info("little_legend_flow event=resume mode=%s step=%s", draft.mode, draft.step)
-        await _reply(message, prompt(key, draft.model_copy(update={"lang": lang})))
+        await _reply(message, home(lang))
     else:
-        await _reply(message, draft_home(lang))
+        key, draft = result
+        await _reply(message, prompt(key, draft.model_copy(update={"lang": lang})))
+
+
+async def _books(message: Message, user) -> None:
+    async with async_session_maker() as session:
+        lang = await read_pilot_language(session, user.id)
+        drafts = await pilot_intake.list_drafts(session, user.id)
+    buttons = []
+    for key, draft in drafts:
+        if draft.hero:
+            title = draft.model_copy(update={"lang": lang}).title
+        elif draft.mode == "classic":
+            title = text_for(lang, "За класикою", "По классике", "Classic")
+        else:
+            title = text_for(lang, "Моя історія", "Моя история", "My story")
+        label = text_for(lang, "Чернетка", "Черновик", "Draft")
+        buttons.append((f"{label} · {title[:36]}", f"llp_resume:{key}"))
+    await send_little_legend_book_list(message, user, draft_buttons=buttons)
 
 
 @router.message(Command("books"), F.chat.type == "private", F.from_user)
 async def my_books(message: Message) -> None:
-    await send_little_legend_book_list(message, message.from_user)
+    await _books(message, message.from_user)
+
+
+@router.callback_query(F.data.in_({"ll_books", "llp_resume"}))
+async def open_books(callback: CallbackQuery) -> None:
+    if not _owner_chat(callback):
+        await callback.answer(show_alert=True)
+        return
+    await callback.answer()
+    await _books(callback.message, callback.from_user)
 
 
 @router.message(Command("language"), F.chat.type == "private", F.from_user)
@@ -214,12 +223,19 @@ async def apply_language(callback: CallbackQuery) -> None:
         )
     except TelegramAPIError:
         logger.warning("little_legend_flow event=language_commands_not_updated")
-    await _home_or_resume(callback.message, callback.from_user, resume_intake=True)
+    await _home_or_resume(callback.message, callback.from_user)
 
 
 @router.message(CommandStart(), F.chat.type == "private", F.from_user)
 async def start(message: Message) -> None:
-    await _home_or_resume(message, message.from_user)
+    lang = await _fresh_home(message, message.from_user.id)
+    try:
+        # The chat override, set by older releases, takes priority over bootstrap's default.
+        await message.bot.set_my_commands(
+            pilot_commands(lang), scope=BotCommandScopeChat(chat_id=message.from_user.id),
+        )
+    except TelegramAPIError:
+        logger.warning("little_legend_flow event=start_commands_not_updated")
 
 
 @router.callback_query(F.data.in_({"prod_little_legend", "ll_choose_mode", "ll_home:help", "ll_home:hide"}))
@@ -228,16 +244,25 @@ async def open_home(callback: CallbackQuery) -> None:
         await callback.answer(show_alert=True)
         return
     await callback.answer()
-    await _home_or_resume(callback.message, callback.from_user)
+    await _fresh_home(callback.message, callback.from_user.id)
 
 
-@router.callback_query(F.data == "llp_resume")
+@router.callback_query(F.data.startswith("llp_resume:"))
 async def resume_draft(callback: CallbackQuery) -> None:
     if not _owner_chat(callback):
         await callback.answer(show_alert=True)
         return
+    owner = callback.from_user.id
+    key = (callback.data or "").partition(":")[2]
+    async with async_session_maker.begin() as session:
+        lang = await read_pilot_language(session, owner)
+        resumed = await pilot_intake.activate_draft(session, owner, key)
     await callback.answer()
-    await _home_or_resume(callback.message, callback.from_user, resume_intake=True)
+    if resumed is None:
+        await _books(callback.message, callback.from_user)
+        return
+    key, draft = resumed
+    await _reply(callback.message, prompt(key, draft.model_copy(update={"lang": lang})))
 
 
 def _owner_chat(callback: CallbackQuery) -> bool:

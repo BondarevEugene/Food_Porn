@@ -25,7 +25,7 @@ from app.little_legend import (
 from app.little_legend.book_budget_store import book_budgets
 from app.little_legend.illustration_queue_store import IllustrationJob
 from app.little_legend.owned_production import OwnedProduction
-from app.little_legend.pilot_intake import intakes
+from app.little_legend.pilot_intake import intakes, saved_intakes
 from app.little_legend.pilot_language import preferences
 from app.little_legend.release_delivery import DeliveryStatus
 from app.little_legend.router import StoryDraft, stories
@@ -49,7 +49,7 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         monkeypatch.setenv(f"LL_TEXT_AI_{key}", value)
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'linear.db'}")
     metadata = MetaData()
-    for table in (stories, book_budgets, intakes, preferences, writer_jobs):
+    for table in (stories, book_budgets, intakes, saved_intakes, preferences, writer_jobs):
         table.to_metadata(metadata)
     async with engine.begin() as conn:
         await conn.run_sync(metadata.create_all)
@@ -61,7 +61,8 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
     monkeypatch.setattr(books, "little_legend_language", AsyncMock(return_value="ru"))
 
     user = SimpleNamespace(id=80)
-    msg = SimpleNamespace(from_user=user, chat=SimpleNamespace(id=80, type="private"), answer=AsyncMock(), edit_text=AsyncMock())
+    msg = SimpleNamespace(from_user=user, chat=SimpleNamespace(id=80, type="private"), answer=AsyncMock(),
+                          edit_text=AsyncMock(), bot=SimpleNamespace(set_my_commands=AsyncMock()))
 
     async def tap(handler, action=None):
         await handler(SimpleNamespace(
@@ -194,7 +195,7 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         monkeypatch.setattr(books, "get_release_manifest", AsyncMock(return_value=delivered.return_value))
         await entry.start(msg)  # Completed book can't hijack Start.
         assert [row[0].callback_data for row in msg.answer.await_args.kwargs["reply_markup"].inline_keyboard] == [
-            "llp:classic", "llp:original", "ll_books", "ll_book:1",
+            "llp:classic", "llp:original", "ll_books",
         ]
         await tap(entry.choose, "llp:original")  # New story without deleting or sending the prior one.
         assert "Напиши имя героя" in msg.answer.await_args.args[0]
