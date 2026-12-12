@@ -72,7 +72,8 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         await entry.start(msg)
         await tap(entry.choose, f"llp:{mode}")
         if mode == "classic":
-            assert msg.answer.await_args.kwargs["reply_markup"] is None
+            initial_buttons = msg.answer.await_args.kwargs["reply_markup"].inline_keyboard
+            assert len(initial_buttons) == 1 and initial_buttons[0][0].text == "Показать список"
             msg.text = "Золшука"  # Adjacent swapped letters, no alternate story is picked silently.
             await entry.receive_answer(msg)
             assert "Золушка" in msg.answer.await_args.args[0]

@@ -144,3 +144,63 @@ def test_equal_typo_candidates_require_more_exact_title(monkeypatch):
     _, hero, scenes = pilot_intake.CATALOG["lion"]
     monkeypatch.setitem(pilot_intake.CATALOG, "lion", (("Колабек", "Колабек", "Kolabek"), hero, scenes))
     assert search.catalogue_match("Колабок") == (None, True)
+
+
+def test_small_optional_pages_cover_every_verified_story_only_once():
+    draft = pilot_intake.Intake(mode="classic", step="source")
+    seen = []
+    for page in range(4):
+        title, keys = ui._catalogue_page("draft", draft, page)
+        assert "напиши своё название" in title
+        entries = [
+            b.callback_data.removeprefix("llp:draft:pick-")
+            for row in keys.inline_keyboard for b in row if ":pick-" in b.callback_data
+        ]
+        assert 1 <= len(entries) <= 6
+        seen.extend(entries)
+    assert seen[0] == "cinderella"
+    assert len(seen) == len(set(seen)) == len(pilot_intake.CATALOG)
+    assert ui._catalogue_page("draft", draft, 4) is None
+
+
+@pytest.mark.asyncio
+async def test_open_page_and_pick_without_search_or_new_book(monkeypatch, tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'catalogue.db'}")
+    metadata = MetaData()
+    for table in (pilot_intake.intakes, preferences):
+        table.to_metadata(metadata)
+    async with engine.begin() as connection:
+        await connection.run_sync(metadata.create_all)
+    sessions = async_sessionmaker(engine)
+    monkeypatch.setattr(ui, "async_session_maker", sessions)
+    lookup = AsyncMock()
+    monkeypatch.setattr(search, "lookup_online", lookup)
+    owner = SimpleNamespace(id=70)
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=70, type="private"), edit_text=AsyncMock(), answer=AsyncMock(),
+    )
+
+    def callback(key, op):
+        return SimpleNamespace(message=message, from_user=owner, data=f"llp:{key}:{op}", answer=AsyncMock())
+
+    try:
+        async with sessions.begin() as session:
+            key, _ = await pilot_intake.open_intake(session, 70, pilot_intake.Intake(mode="classic", step="source"))
+        await ui.action(callback(key, "catalog-0"))
+        assert "1/4" in message.edit_text.await_args.args[0]
+        await ui.action(callback(key, "catalog-1"))
+        assert "2/4" in message.edit_text.await_args.args[0]
+        await ui.action(callback(key, "catalog-hide"))
+        assert "из списка" in message.edit_text.await_args.args[0]
+        await ui.action(callback("wrong-key", "pick-momotaro"))
+        async with sessions() as session:
+            assert (await pilot_intake.load(session, 70))[1].classic is None
+        await ui.action(callback(key, "pick-momotaro"))
+        assert "Нашёл сказку: «Момотаро»" in message.answer.await_args.args[0]
+        await ui.action(callback(key, "pick-cinderella"))
+        async with sessions() as session:
+            _, draft = await pilot_intake.load(session, 70)
+            assert (draft.step, draft.classic) == ("hero", "momotaro")
+        lookup.assert_not_awaited()
+    finally:
+        await engine.dispose()
