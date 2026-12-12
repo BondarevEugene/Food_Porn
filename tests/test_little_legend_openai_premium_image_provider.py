@@ -81,6 +81,8 @@ async def test_provider_uses_photo_in_multipart_request(monkeypatch):
     assert cover["model"] == "gpt-image-2.6-sunburst"
     assert (cover["size"], cover["quality"], cover["output_format"]) == ("1024x1536", "high", "jpeg")
     assert "input_fidelity" not in cover
+    assert "head proportional to the shoulders, torso and limbs" in cover["prompt"]
+    assert "natural eye size" in cover["prompt"]
 
     approved_art = bytes((255, 216, 255, 2))
     await provider.generate_premium_image(
@@ -97,6 +99,8 @@ async def test_provider_uses_photo_in_multipart_request(monkeypatch):
     assert "gesture or interaction" in scene["prompt"]
     assert "important action off the centre fold" in scene["prompt"]
     assert "Do not reuse the cover composition" in scene["prompt"]
+    assert "head proportional to the shoulders, torso and limbs" in scene["prompt"]
+    assert "not an enlarged head or eyes" in scene["prompt"]
     assert calls[1][3]["image"][1] == approved_art
 
 
