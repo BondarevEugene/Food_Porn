@@ -184,7 +184,12 @@ async def refresh_chapter_status(callback: CallbackQuery) -> None:
     ):
         await callback.answer("Открой свою книгу в личном чате.", show_alert=True)
         return
-    result = await _review_response(callback.from_user.id, ids[0])
+    await refresh_pilot_manuscript(callback, ids[0])
+
+
+async def refresh_pilot_manuscript(callback: CallbackQuery, story_id: int) -> None:
+    """Use the same next-action card for submission, repeat taps and refresh."""
+    result = await _review_response(callback.from_user.id, story_id)
     if result is None:
         await callback.answer("Книга не найдена", show_alert=True)
         return
@@ -274,8 +279,7 @@ async def approve_one_chapter(callback: CallbackQuery) -> None:
         await callback.answer("Утверждение недоступно", show_alert=True)
         return
     if linear_pilot(story_id):
-        await _send_review(callback.message, callback.from_user.id, story_id)
-        await callback.answer()
+        await refresh_pilot_manuscript(callback, story_id)
         return
     await callback.message.answer(
         "✅ Глава утверждена. Вернитесь к проверке всей рукописи.",

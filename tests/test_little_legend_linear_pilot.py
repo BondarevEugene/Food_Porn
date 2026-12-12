@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import EditMessageText
+from fastapi import HTTPException
 from sqlalchemy import MetaData, func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -33,8 +34,9 @@ from app.little_legend.story_writer import ChapterDraft, StoryManuscript
 from app.little_legend.writer_queue_store import writer_jobs
 
 
-def button(message):
-    return message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+def button(message, *, edited=False):
+    method = message.edit_text if edited else message.answer
+    return method.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
 
 
 @pytest.mark.asyncio
@@ -94,29 +96,38 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         await tap(books.little_legend_hero_approve)
         await tap(writer.show_terms)
         await tap(writer.accept_terms)
-        await tap(books.little_legend_text_notice)
-        await tap(books.little_legend_text_accept)
-        await tap(writer.show_writer_start)
-        assert button(msg) == "ll_writer_confirm:1"
+        assert button(msg, edited=True) == "ll_text_accept:1"
+        count_before_consent = msg.answer.await_count
+        await tap(books.little_legend_text_accept, button(msg, edited=True))
+        assert button(msg, edited=True) == "ll_writer_confirm:1"
+        assert len(msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard) == 1
+        assert msg.answer.await_count == count_before_consent
         # An older "read chapters" button cannot trap the owner in empty status.
         await tap(review.show_review, "ll_manuscript_review:1")
         assert button(msg) == "ll_writer_start:1"
         await tap(writer.show_writer_start)
-        assert button(msg) == "ll_writer_confirm:1"
+        assert button(msg, edited=True) == "ll_writer_confirm:1"
         async with sessions() as session:
+            consented = StoryDraft.model_validate_json(await session.scalar(select(stories.c.data)))
+            assert consented.text_ai_consent.active
             assert await session.scalar(select(func.count()).select_from(writer_jobs)) == 0
-        await tap(writer.confirm_writer_start)
-        assert "Главы ждут запуска" in msg.answer.await_args.args[0]
-        assert button(msg) == "ll_chapter_status:1"
+        count_before_writer = msg.answer.await_count
+        await tap(writer.confirm_writer_start, button(msg, edited=True))
+        assert "от тебя пока ничего не нужно" in msg.edit_text.await_args.args[0]
+        assert button(msg, edited=True) == "ll_chapter_status:1"
+        assert msg.answer.await_count == count_before_writer
         await entry.start(msg)
         assert button(msg) == "llp:classic"
         await tap(books.show_little_legend_book, "ll_book:1")
         assert button(msg) == "ll_chapter_status:1"
         count_before_refresh = msg.answer.await_count
         await tap(review.refresh_chapter_status)
-        assert "Главы ждут запуска" in msg.edit_text.await_args.args[0]
+        assert "от тебя пока ничего не нужно" in msg.edit_text.await_args.args[0]
         assert msg.answer.await_count == count_before_refresh
         await tap(writer.confirm_writer_start, "ll_writer_confirm:1")  # A stale tap does not duplicate requests.
+        await tap(books.little_legend_text_accept, "ll_text_accept:1")  # Nor does a stale consent.
+        assert msg.answer.await_count == count_before_refresh
+        assert button(msg, edited=True) == "ll_chapter_status:1"
         async with sessions() as session:
             draft = StoryDraft.model_validate_json(await session.scalar(select(stories.c.data)))
             assert await session.scalar(select(func.count()).select_from(writer_jobs)) == len(draft.graph.nodes)
@@ -128,6 +139,9 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
             await session.execute(update(writer_jobs).values(status="completed"))
             await session.commit()
 
+        with pytest.raises(HTTPException, match="Story already has writing jobs"):
+            await sketch_enqueue.enqueue_sketch_chapters(story_id=1, owner_id=80, initial_request_only=True)
+
         # The old waiting card can turn into the first chapter action in-place.
         await tap(review.refresh_chapter_status, "ll_chapter_status:1")
         assert msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "ll_chapter:1:0"
@@ -135,11 +149,12 @@ async def test_pilot_next_action_from_start_through_illustrations(monkeypatch, m
         await tap(books.show_little_legend_book, "ll_book:1")
         await tap(review.show_review)
         for index in range(len(draft.graph.nodes)):
-            assert button(msg) == f"ll_chapter:1:{index}"
-            await tap(review.show_chapter)
+            action = button(msg, edited=index != 0)
+            assert action == f"ll_chapter:1:{index}"
+            await tap(review.show_chapter, action)
             await tap(review.approve_one_chapter)
-        assert button(msg) == "ll_manuscript_final:1"
-        await tap(review.approve_final)
+        assert button(msg, edited=True) == "ll_manuscript_final:1"
+        await tap(review.approve_final, button(msg, edited=True))
         assert button(msg) == "ll_art_ready:1"
         # Replaying an old chapter approval cannot unset the final approval.
         await tap(review.approve_one_chapter, "ll_chapter_approve:1:0")
@@ -210,7 +225,8 @@ def test_queue_status_does_not_confuse_failure_or_waiting_with_generation():
     waiting = writer_queue_status.WriterProgress(queued=3)
     blocked = writer_queue_status.WriterProgress(queued=2, failed=1)
     finished = writer_queue_status.WriterProgress(completed=3)
-    assert "Главы ждут запуска" in waiting.message()
+    assert "от тебя пока ничего не нужно" in waiting.message()
+    assert "Пишем главы" in writer_queue_status.WriterProgress(running=1).message()
     assert "Написание остановилось" in blocked.message()
     assert finished.started and not finished.active
 

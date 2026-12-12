@@ -27,6 +27,7 @@ from app.bot.handlers.little_legend_outline import router as outline_router
 from app.bot.handlers.little_legend_palettes import router as palette_router
 from app.bot.handlers.little_legend_photo import router as photo_router
 from app.bot.handlers.little_legend_release_preflight import router as release_preflight_router
+from app.bot.handlers.little_legend_writer_start import render_writer_start
 from app.bot.handlers.little_legend_writer_start import router as writer_start_router
 from app.bot.handlers.wallpaper import language_for, text_for
 from app.config import get_settings
@@ -41,7 +42,7 @@ from app.little_legend.consent import consent_status
 from app.little_legend.likeness_review import likeness_enabled
 from app.little_legend.owned_production import load_owned_production
 from app.little_legend.pdf_storage_config import configured_private_pdf_store
-from app.little_legend.pilot_navigation import linear_pilot
+from app.little_legend.pilot_navigation import linear_pilot, refresh_pilot_card
 from app.little_legend.release_manifest_store import get_release_manifest
 from app.little_legend.release_orchestrator import prepare_owned_release, send_owned_release
 from app.little_legend.router import StoryDraft, stories
@@ -676,6 +677,10 @@ async def little_legend_text_notice(callback: CallbackQuery) -> None:
     except (IndexError, ValueError):
         await callback.answer("Неверная книга", show_alert=True)
         return
+    await render_text_notice(callback, story_id)
+
+
+async def render_text_notice(callback: CallbackQuery, story_id: int, *, in_place: bool = False) -> None:
     async with async_session_maker() as session:
         raw = (await session.execute(select(stories.c.data).where(
             stories.c.id == story_id, stories.c.owner_id == callback.from_user.id,
@@ -696,11 +701,13 @@ async def little_legend_text_notice(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     if consent_allows_provider(draft.text_ai_consent, disclosure):
+        if linear_pilot(story_id):
+            await render_writer_start(callback, story_id, consent_saved=True)
+            return
         await callback.message.answer(
             "✅ Согласие на обработку текста уже сохранено.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="▶ К написанию глав" if linear_pilot(story_id) else "▶ Продолжить",
-                                   callback_data=f"ll_writer_start:{story_id}" if linear_pilot(story_id) else f"ll_book:{story_id}"),
+                InlineKeyboardButton(text="▶ Продолжить", callback_data=f"ll_book:{story_id}"),
             ]]),
         )
         await callback.answer()
@@ -717,21 +724,25 @@ async def little_legend_text_notice(callback: CallbackQuery) -> None:
         )
         await callback.answer()
         return
-    await callback.message.answer(
+    text = (
         disclosure.notice() + "\n\n"
         "Это отдельное добровольное согласие на передачу текста AI-провайдеру. "
-        "Фотографии не передаются. Подтвердите только если согласны.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(
-                text="✅ Согласен(на) на обработку текста",
-                callback_data=f"ll_text_accept:{story_id}",
-            )],
-            [InlineKeyboardButton(
-                text="⬅️ Не соглашаться", callback_data=f"ll_book:{story_id}",
-            )],
-        ]),
+        "Фотографии не передаются. Подтвердите только если согласны."
     )
-    await callback.answer()
+    markup = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="✅ Согласен(на) на обработку текста",
+            callback_data=f"ll_text_accept:{story_id}",
+        )],
+        [InlineKeyboardButton(
+            text="⬅️ Не соглашаться", callback_data=f"ll_book:{story_id}",
+        )],
+    ])
+    if in_place:
+        await refresh_pilot_card(callback, text, markup)
+    else:
+        await callback.message.answer(text, reply_markup=markup)
+        await callback.answer()
 
 
 @router.callback_query(F.data.startswith("ll_text_accept:"))
@@ -765,28 +776,33 @@ async def little_legend_text_accept(callback: CallbackQuery) -> None:
             and draft.consent.parental_authority_declared
             and draft.consent.version == terms["version"]
         )
-        try:
-            draft.text_ai_consent = accept_server_disclosure(
-                decision=TextAIConsentDecision(
-                    accepted=True, provider=disclosure.provider,
-                    notice=disclosure.notice(),
-                ),
-                terms_accepted=terms_accepted,
-                disclosure=disclosure,
-            )
-        except (PermissionError, ValueError):
-            await callback.answer("Согласие недоступно: проверьте условия", show_alert=True)
-            return
-        await session.execute(update(stories).where(
-            stories.c.id == story_id, stories.c.owner_id == callback.from_user.id,
-        ).values(data=draft.model_dump_json(), updated_at=datetime.now(UTC)))
-        await session.commit()
+        if not linear_pilot(story_id) or not terms_accepted or not consent_allows_provider(
+            draft.text_ai_consent, disclosure,
+        ):
+            try:
+                draft.text_ai_consent = accept_server_disclosure(
+                    decision=TextAIConsentDecision(
+                        accepted=True, provider=disclosure.provider,
+                        notice=disclosure.notice(),
+                    ),
+                    terms_accepted=terms_accepted,
+                    disclosure=disclosure,
+                )
+            except (PermissionError, ValueError):
+                await callback.answer("Согласие недоступно: проверьте условия", show_alert=True)
+                return
+            await session.execute(update(stories).where(
+                stories.c.id == story_id, stories.c.owner_id == callback.from_user.id,
+            ).values(data=draft.model_dump_json(), updated_at=datetime.now(UTC)))
+            await session.commit()
+    if linear_pilot(story_id):
+        await render_writer_start(callback, story_id, consent_saved=True)
+        return
     await callback.message.answer(
         "✅ Согласие на обработку текста сохранено. Генерация не запущена.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
-                text="▶ К написанию глав" if linear_pilot(story_id) else "▶ Продолжить создание книги",
-                callback_data=f"ll_writer_start:{story_id}" if linear_pilot(story_id) else f"ll_book:{story_id}",
+                text="▶ Продолжить создание книги", callback_data=f"ll_book:{story_id}",
             ),
         ]]),
     )

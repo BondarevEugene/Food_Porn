@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from app.bot.handlers.little_legend_child_plot import router as child_plot_router
+from app.bot.handlers.little_legend_manuscript import refresh_pilot_manuscript
 from app.database.session import async_session_maker
 from app.little_legend.child_plot_choice import BRANCHES
 from app.little_legend.consent import (
@@ -18,7 +19,7 @@ from app.little_legend.consent import (
     consent_status,
     record_decision,
 )
-from app.little_legend.pilot_navigation import linear_pilot
+from app.little_legend.pilot_navigation import linear_pilot, refresh_pilot_card
 from app.little_legend.router import StoryDraft, stories
 from app.little_legend.sketch_enqueue import enqueue_sketch_chapters
 from app.little_legend.telegram_writer_readiness import chapter_readiness
@@ -103,12 +104,16 @@ async def accept_terms(callback: CallbackQuery) -> None:
                 stories.c.owner_id == callback.from_user.id,
             ).values(data=draft.model_dump_json(), updated_at=datetime.now(UTC)))
             await session.commit()
+    if linear_pilot(story_id):
+        from app.bot.handlers.little_legend import render_text_notice
+
+        await render_text_notice(callback, story_id, in_place=True)
+        return
     await callback.message.answer(
         "✅ Условия и полномочия родителя сохранены. "
         "Это не является согласием на обработку фотографий или текста AI.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            _button("▶ Согласие на AI-текст", f"ll_text_notice:{story_id}")
-            if linear_pilot(story_id) else _button("▶ Продолжить", f"ll_book:{story_id}"),
+            _button("▶ Продолжить", f"ll_book:{story_id}"),
         ]),
     )
     await callback.answer()
@@ -120,9 +125,18 @@ async def show_writer_start(callback: CallbackQuery) -> None:
     if not _private(callback) or story_id is None:
         await callback.answer("Неверная книга", show_alert=True)
         return
+    await render_writer_start(callback, story_id)
+
+
+async def render_writer_start(callback: CallbackQuery, story_id: int, *, consent_saved: bool = False) -> None:
+    """Render the direct next action without re-parsing a preceding consent callback."""
     draft = await _owned(story_id, callback.from_user.id)
     if draft is None:
         await callback.answer("Книга не найдена", show_alert=True)
+        return
+    pilot = linear_pilot(story_id)
+    if pilot and draft.manuscript is not None and draft.manuscript.parent_approved:
+        await refresh_pilot_manuscript(callback, story_id)
         return
     if draft.manuscript is not None and draft.manuscript.parent_approved:
         await callback.message.answer(
@@ -133,9 +147,9 @@ async def show_writer_start(callback: CallbackQuery) -> None:
         )
         await callback.answer()
         return
-    if linear_pilot(story_id):
+    if pilot:
         progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
-        if progress.started:
+        if progress.started or draft.writer_job_ids:
             await _existing_writer_queue(callback, story_id)
             return
     elif os.getenv("APP_ENV") == "pilot" and await active_writer_chapters(
@@ -169,13 +183,13 @@ async def show_writer_start(callback: CallbackQuery) -> None:
             "Платёж клиенту здесь не списывается.\n\n"
             "Нажмите кнопку только если хотите начать."
         )
-        if linear_pilot(story_id):
+        if pilot:
             message = (
-                "План готов. Подтверди отправку глав на написание.\n\n"
-                "Готовый текст появится не сразу. Ориентир расходов на AI: до $0.05 за главу. "
-                "С клиента здесь ничего не списывается."
+                ("Согласие на AI-текст сохранено. " if consent_saved else "")
+                + "План готов. Подтверди запуск написания глав.\n\n"
+                "Ориентир расходов на AI: до $0.05 за главу. С клиента ничего не списывается."
             )
-        if draft.parent_sketch is not None:
+        if not pilot and draft.parent_sketch is not None:
             picked = draft.parent_sketch.child_plot_choice
             if picked is None:
                 rows.append(_button("🎲 Главу решает ребёнок", f"ll_child_plot:{story_id}"))
@@ -188,17 +202,19 @@ async def show_writer_start(callback: CallbackQuery) -> None:
             rows.append(_button("▶ Принять условия", f"ll_terms:{story_id}"))
         if not readiness["ready"]:
             message += "\n".join(f"• {reason}" for reason in readiness["blockers"])
-    rows.append(_button("⬅️ К книге", f"ll_book:{story_id}"))
-    await callback.message.answer(
-        message, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-    )
-    await callback.answer()
+    if not pilot or not rows:
+        rows.append(_button("⬅️ К книге", f"ll_book:{story_id}"))
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
+    if pilot:
+        await refresh_pilot_card(callback, message, markup)
+    else:
+        await callback.message.answer(message, reply_markup=markup)
+        await callback.answer()
 
 
 async def _existing_writer_queue(callback: CallbackQuery, story_id: int) -> None:
     if linear_pilot(story_id):
-        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
-        await _pilot_writer_receipt(callback, story_id, progress.message())
+        await refresh_pilot_manuscript(callback, story_id)
         return
     await callback.message.answer(
         "Главы уже в очереди. Повторно запускать не нужно.",
@@ -206,16 +222,6 @@ async def _existing_writer_queue(callback: CallbackQuery, story_id: int) -> None
             _button("📖 Проверить главы", f"ll_manuscript_review:{story_id}"),
             _button("⬅️ К книге", f"ll_book:{story_id}"),
         ]),
-    )
-    await callback.answer()
-
-
-async def _pilot_writer_receipt(callback: CallbackQuery, story_id: int, message: str) -> None:
-    await callback.message.answer(
-        message or "Заявка на написание глав сохранена.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            _button("Проверить статус", f"ll_chapter_status:{story_id}"),
-        ] if message else [_button("📖 Продолжить с главами", f"ll_manuscript_review:{story_id}")]),
     )
     await callback.answer()
 
@@ -230,23 +236,27 @@ async def confirm_writer_start(callback: CallbackQuery) -> None:
     if draft is None:
         await callback.answer("Книга не найдена", show_alert=True)
         return
+    pilot = linear_pilot(story_id)
+    if pilot:
+        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
+        if progress.started or draft.writer_job_ids:
+            await _existing_writer_queue(callback, story_id)
+            return
     if not consent_status(draft.consent)["terms_accepted"]:
         await callback.answer("Сначала примите условия", show_alert=True)
         return
     if not chapter_readiness(draft)["ready"]:
         await callback.answer("Условия запуска изменились. Проверьте книгу.", show_alert=True)
         return
-    if linear_pilot(story_id):
-        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
-        if progress.started:
-            await _existing_writer_queue(callback, story_id)
-            return
     try:
         ids = await enqueue_sketch_chapters(
             story_id=story_id, owner_id=callback.from_user.id,
+            **({"initial_request_only": True} if pilot else {}),
         )
     except HTTPException as exc:
-        if exc.status_code == 409 and exc.detail == "Story already has pending writing jobs":
+        if exc.status_code == 409 and exc.detail in (
+            "Story already has pending writing jobs", "Story already has writing jobs",
+        ):
             await _existing_writer_queue(callback, story_id)
             return
         await callback.message.answer(
@@ -258,9 +268,8 @@ async def confirm_writer_start(callback: CallbackQuery) -> None:
         )
         await callback.answer()
         return
-    if linear_pilot(story_id):
-        progress = await writer_progress(owner_id=callback.from_user.id, story_id=story_id)
-        await _pilot_writer_receipt(callback, story_id, progress.message())
+    if pilot:
+        await refresh_pilot_manuscript(callback, story_id)
         return
     await callback.message.answer(
         f"✅ В очередь поставлено глав: {len(ids)}. "
