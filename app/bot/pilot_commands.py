@@ -2,9 +2,9 @@
 from aiogram.types import BotCommand
 
 _LABELS = {
-    "ru": ("Продолжить книгу", "Мои книги", "Язык"),
-    "uk": ("Продовжити книгу", "Мої книги", "Мова"),
-    "en": ("Continue your book", "My books", "Language"),
+    "ru": ("Главное меню", "Мои книги", "Язык"),
+    "uk": ("Головне меню", "Мої книги", "Мова"),
+    "en": ("Main menu", "My books", "Language"),
 }
 
 
