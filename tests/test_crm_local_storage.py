@@ -1,5 +1,7 @@
 """Inspect the mounted volume without disclosing file contents or following links."""
 
+import pytest
+
 from app.crm import local_storage
 
 
@@ -58,3 +60,33 @@ def test_inventory_pages_metadata_and_clamps_page_after_deletion(tmp_path, monke
     result = local_storage.inventory(tmp_path, page=10)
     assert result["page"] == 2
     assert [item["bytes"] for item in result["items"]] == [2, 1]
+
+
+def test_delete_uses_exact_pdf_revision_and_does_not_follow_links(tmp_path):
+    volume = tmp_path / "volume"
+    name = "generated/7/food_porn_menu_7_A3_print.pdf"
+    original = _file(volume, name, b"original")
+    revision = local_storage.inventory(volume)["items"][0]["delete_revision"]
+    original.write_bytes(b"replacement")
+    with pytest.raises(FileExistsError):
+        local_storage.delete_print_pdf(volume, name, revision)
+    assert original.read_bytes() == b"replacement"
+
+    outside = _file(tmp_path / "outside", name, b"outside")
+    original.unlink()
+    original.parent.rmdir()
+    original.parent.symlink_to(outside.parent, target_is_directory=True)
+    with pytest.raises(OSError):
+        local_storage.delete_print_pdf(volume, name, revision)
+    assert outside.read_bytes() == b"outside"
+
+
+def test_local_delete_accepts_only_exact_print_name():
+    assert local_storage.print_pdf_order("generated/7/food_porn_menu_7_A3_print.pdf") == 7
+    for name in (
+        "generated/7/food_porn_menu_8_A3_print.pdf",
+        "uploads/7/food_porn_menu_7_A3_print.pdf",
+        "generated/7/../food_porn_menu_7_A3_print.pdf",
+        "/generated/7/food_porn_menu_7_A3_print.pdf",
+    ):
+        assert local_storage.print_pdf_order(name) is None

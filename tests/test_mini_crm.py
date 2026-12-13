@@ -793,3 +793,47 @@ async def test_local_storage_files_are_owner_only(crm, tmp_path):
     assert "test PDF" not in response.text
     assert str(tmp_path) not in response.text
     assert (await crm.client.get(endpoint + "?category=../", headers=signed())).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_local_print_delete_requires_owner_confirmation_and_finished_menu(crm, tmp_path):
+    await seed(crm)
+    crm.settings.storage_root = tmp_path / "volume"
+    for identifier in (1, 4):
+        old = crm.settings.storage_root / f"generated/{identifier}/food_porn_menu_{identifier}_A3_print.pdf"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"test PDF")
+    exact = "generated/1/food_porn_menu_1_A3_print.pdf"
+    pdf = crm.settings.storage_root / exact
+    recipe = pdf.with_name("recipes.pdf")
+    recipe.write_bytes(b"recipe")
+    endpoint = "/crm/api/storage/local"
+    inventory = (await crm.client.get(endpoint, headers=signed())).json()
+    revs = {row["path"]: row["delete_revision"] for row in inventory["items"]}
+    assert revs[exact]
+    assert revs["generated/4/food_porn_menu_4_A3_print.pdf"] is None
+    assert revs["generated/1/recipes.pdf"] is None
+
+    payload = {"path": exact, "revision": revs[exact], "confirmation": "УДАЛИТЬ"}
+    url = endpoint + "/delete"
+    assert (await crm.client.post(url, json=payload)).status_code == 401
+    assert (await crm.client.post(url, json=payload, headers=signed(51, username="VipPerson"))).status_code == 403
+    assert (await crm.client.post(url, json={**payload, "confirmation": ""}, headers=signed())).status_code == 422
+    assert (await crm.client.post(url, json={**payload, "path": "generated/1/recipes.pdf"},
+                                  headers=signed())).status_code == 423
+    assert (await crm.client.post(url, json={**payload, "path": "generated/4/food_porn_menu_4_A3_print.pdf"},
+                                  headers=signed())).status_code == 423
+    assert (await crm.client.post(url, json={**payload, "revision": "0" * 64},
+                                  headers=signed())).status_code == 409
+    assert pdf.is_file()
+    result = await crm.client.post(url, json=payload, headers=signed())
+    assert result.status_code == 200
+    assert result.json() == {"deleted": 1, "reclaimed_bytes": 8}
+    assert not pdf.exists()
+    assert recipe.read_bytes() == b"recipe"
+    assert (await crm.client.post(url, json=payload, headers=signed())).status_code == 409
+    async with crm.factory() as session:
+        menu = await session.get(Menu, 1)
+        assert menu.is_paid and menu.status == MenuStatus.COMPLETED
+        rows = list(await session.scalars(select(Audit).where(Audit.action == "storage.local.delete_print")))
+        assert len(rows) == 1 and rows[0].details == {"menu_id": 1}

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +13,56 @@ ROOTS = ("uploads", "generated", "miniapp_jobs", "cache", "demo")
 GROUPS = {"menu": "Меню", "gift": "Коллажи / видео", "shared": "Общие и служебные"}
 SCAN_LIMIT = 20_000
 PAGE_SIZE = 30
+_PRINT_PDF = re.compile(r"generated/([1-9][0-9]{0,8})/food_porn_menu_\1_A3_print\.pdf")
+
+
+def print_pdf_order(path: str) -> int | None:
+    match = _PRINT_PDF.fullmatch(path)
+    return int(match[1]) if match else None
+
+
+def supports_delete() -> bool:
+    return (
+        hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")
+        and all(operation in os.supports_dir_fd for operation in (os.open, os.stat, os.unlink))
+    )
+
+
+def _revision(info: os.stat_result) -> str:
+    values = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return hashlib.sha256(repr(values).encode("ascii")).hexdigest()
+
+
+def delete_print_pdf(root: Path, path: str, revision: str) -> int:
+    """Remove one exact print PDF on the mounted volume, never following links."""
+    if not supports_delete() or print_pdf_order(path) is None:
+        raise PermissionError("Not a managed print PDF")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    folder, order, name = path.split("/")
+    root_fd = os.open(root.resolve(), flags)
+    try:
+        device = os.fstat(root_fd).st_dev
+        generated_fd = os.open(folder, flags, dir_fd=root_fd)
+        try:
+            if os.fstat(generated_fd).st_dev != device:
+                raise PermissionError("Not on the managed volume")
+            order_fd = os.open(order, flags, dir_fd=generated_fd)
+            try:
+                if os.fstat(order_fd).st_dev != device:
+                    raise PermissionError("Not on the managed volume")
+                info = os.stat(name, dir_fd=order_fd, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_nlink != 1:
+                    raise PermissionError("Not a regular managed file")
+                if _revision(info) != revision:
+                    raise FileExistsError("File changed after listing")
+                os.unlink(name, dir_fd=order_fd)
+                return info.st_size
+            finally:
+                os.close(order_fd)
+        finally:
+            os.close(generated_fd)
+    finally:
+        os.close(root_fd)
 
 
 def _group(parts: tuple[str, ...]) -> str:
@@ -62,7 +114,12 @@ def inventory(root: Path, *, page: int = 1, search: str = "", category: str = "a
                         group["files"] += 1
                         display_path = relative.as_posix()
                         if category in {"all", kind} and needle in display_path.casefold():
-                            matches.append((display_path, kind, info.st_size, info.st_mtime))
+                            revision = (
+                                _revision(info)
+                                if info.st_nlink == 1 and print_pdf_order(display_path) and supports_delete()
+                                else None
+                            )
+                            matches.append((display_path, kind, info.st_size, info.st_mtime, revision))
         except FileNotFoundError:
             # Product folders are lazy-created. A disappearing nested directory
             # during a scan is different: totals are no longer authoritative.
@@ -85,7 +142,11 @@ def inventory(root: Path, *, page: int = 1, search: str = "", category: str = "a
         "limit": PAGE_SIZE,
         "total": total,
         "items": [
-            {"path": path, "category": kind, "bytes": size, "modified_at": datetime.fromtimestamp(mtime, UTC).isoformat()}
-            for path, kind, size, mtime in matches[offset:offset + PAGE_SIZE]
+            {
+                "path": path, "category": kind, "bytes": size,
+                "modified_at": datetime.fromtimestamp(mtime, UTC).isoformat(),
+                "delete_revision": revision,
+            }
+            for path, kind, size, mtime, revision in matches[offset:offset + PAGE_SIZE]
         ],
     }

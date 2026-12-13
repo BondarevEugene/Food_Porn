@@ -47,3 +47,6 @@
 .storage-local-file{display:grid;gap:4px;padding:10px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
 .storage-local-file strong{font-size:13px;font-weight:500}
 .storage-local-file span{font-size:12px;color:var(--muted)}
+
+.storage-delete{justify-self:start;color:#ffaaaa;min-height:44px}
+.storage-delete-name{overflow-wrap:anywhere}
