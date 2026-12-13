@@ -105,3 +105,54 @@ def test_ambient_continuation_meets_scene_without_a_hard_edge(tmp_path):
     assert page.getpixel((43, 5)) == renderer.PANEL
     assert page.getpixel((43, 89)) == renderer.PANEL
     assert page.getpixel((9, 40)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize(("meal", "language", "subject"), [
+    ("breakfast", "ru", "каждый завтрак"),
+    ("dinner", "ru", "каждый ужин"),
+    ("breakfast", "uk", "кожен сніданок"),
+    ("dinner", "en", "every dinner"),
+    ("lunch", "ru", "каждый обед"),
+])
+def test_dedication_follows_the_selected_meal(meal, language, subject):
+    from app.render.booklet import _cover_dedication
+
+    greeting, first, second, farewell = _cover_dedication(meal, language)
+    assert subject in first
+    if language == "ru":
+        assert greeting == "Душа моя,"
+        assert first == f"{subject} я готовлю с любовью и трепетом к тебе."
+        assert second == "И это лишь самое простое моё проявление любви."
+        assert farewell == "Приятного аппетита."
+
+
+@pytest.mark.parametrize("theme", TREATMENTS)
+def test_dedication_fits_left_panel_in_every_treatment(tmp_path, monkeypatch, theme):
+    from PIL import Image, ImageDraw
+
+    from app.render.booklet import BookletRenderer, _cover_dedication
+
+    renderer = BookletRenderer(tmp_path)
+    menu = SimpleNamespace(
+        id=42, meal_period="breakfast", customer=SimpleNamespace(language="ru"),
+        visual_style=theme, editorial_plan=editorial_plan(42, theme, ["Шакшука"]),
+    )
+    renderer._apply_style(menu)
+    w, h = renderer._px(210), renderer._px(297)
+    page = Image.new("RGB", (2 * w, h), renderer.PANEL)
+    untouched = page.crop((w, 0, 2 * w, h)).tobytes()
+    real_draw = ImageDraw.ImageDraw.multiline_text
+    drawn = []
+
+    def record(draw, xy, words, **kwargs):
+        left, top, right, bottom = draw.multiline_textbbox(
+            xy, words, font=kwargs["font"], spacing=kwargs["spacing"], align=kwargs["align"],
+        )
+        assert 0 < left < right < w and 0 < top < bottom < h
+        drawn.append(" ".join(words.split()))
+        real_draw(draw, xy, words, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "multiline_text", record)
+    renderer._draw_back_cover(page, (0, 0, w, h), menu)
+    assert tuple(drawn) == _cover_dedication("breakfast", "ru")
+    assert page.crop((w, 0, 2 * w, h)).tobytes() == untouched
