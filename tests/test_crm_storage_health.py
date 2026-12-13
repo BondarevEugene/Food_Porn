@@ -59,3 +59,23 @@ def test_partial_listing_never_claims_exact_total():
         result = inventory()
     assert result["providers"][0]["status"] == "partial"
     assert result["total_used_bytes"] is None
+
+
+def test_two_roles_on_same_bucket_prefix_count_only_one_physical_scope():
+    target = {"endpoint": "https://s3.example", "provider": "release", "bucket": "private"}
+    client = Mock()
+    client.list_objects_v2.return_value = {"Contents": [{
+        "Key": "little-legend/book.pdf", "Size": 40,
+        "LastModified": datetime(2026, 11, 21, tzinfo=UTC),
+    }]}
+    with (
+        patch("app.crm.r2_storage.configured_targets", return_value=[target, {**target, "provider": "illustrations"}]),
+        patch("app.crm.r2_storage.client_for", return_value=client),
+    ):
+        result = inventory()
+    assert result["status"] == "ok"
+    assert len(result["providers"]) == 2
+    assert result["providers"][1]["usage_duplicate"] is True
+    assert result["total_used_bytes"] == 40
+    assert result["bot_usage"][0]["object_count"] == 1
+    assert result["bucket_usage"][0]["used_bytes"] == 40

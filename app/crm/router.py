@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import secrets
 import shutil
@@ -20,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.crm import (
     integrations,
+    local_storage,
     r2_book_inventory,
     r2_storage,
     service,
@@ -161,6 +163,22 @@ async def storage_overview(identity: Identity):
         },
         "note": "Disk usage includes the whole filesystem, not just Food_Porn files.",
     }
+
+
+@router.get("/api/storage/local")
+async def local_storage_inventory(
+    identity: Identity, page: Page = 1, search: Search = "",
+    category: Literal["all", "menu", "gift", "shared"] = "all",
+    sort: Literal["size", "date"] = "size",
+):
+    require_owner(identity)
+    try:
+        return await asyncio.to_thread(
+            local_storage.inventory, get_settings().storage_root,
+            page=page, search=search, category=category, sort=sort,
+        )
+    except OSError as exc:
+        raise HTTPException(503, "Локальные файлы Railway временно недоступны") from exc
 
 
 class R2DeleteRequest(BaseModel):
