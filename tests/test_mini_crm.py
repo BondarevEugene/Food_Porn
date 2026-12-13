@@ -837,3 +837,45 @@ async def test_local_print_delete_requires_owner_confirmation_and_finished_menu(
         assert menu.is_paid and menu.status == MenuStatus.COMPLETED
         rows = list(await session.scalars(select(Audit).where(Audit.action == "storage.local.delete_print")))
         assert len(rows) == 1 and rows[0].details == {"menu_id": 1}
+
+
+@pytest.mark.asyncio
+async def test_bulk_local_print_delete_reports_stale_and_preserves_protected_files(crm, tmp_path):
+    await seed(crm)
+    crm.settings.storage_root = tmp_path / "volume"
+    files = {}
+    for number in (1, 2, 3, 4):
+        key = f"generated/{number}/food_porn_menu_{number}_A3_print.pdf"
+        full = crm.settings.storage_root / key
+        full.parent.mkdir(parents=True)
+        full.write_bytes(b"PDF proof")
+        files[number] = (key, full)
+    base = "/crm/api/storage/local"
+    endpoint = base + "/delete-bulk"
+    inventory = await crm.client.get(base, headers=signed())
+    versions = {item["path"]: item["delete_revision"] for item in inventory.json()["items"]}
+    targets = [{"path": key, "revision": versions[key] or "9" * 64} for key, _ in files.values()]
+    payload = {"files": targets, "confirmation": "УДАЛИТЬ"}
+    assert (await crm.client.post(endpoint, json=payload)).status_code == 401
+    assert (await crm.client.post(endpoint, json=payload, headers=signed(51, username="VipPerson"))).status_code == 403
+    assert (await crm.client.post(endpoint, json={**payload, "confirmation": ""}, headers=signed())).status_code == 422
+    assert (await crm.client.post(endpoint, json={**payload, "files": [targets[0]] * 31},
+                                  headers=signed())).status_code == 422
+    assert (await crm.client.post(endpoint, json={**payload, "files": [targets[0]] * 2},
+                                  headers=signed())).status_code == 422
+    rejected = [targets[0], {"path": "uploads/1/photo.jpg", "revision": "9" * 64}]
+    assert (await crm.client.post(endpoint, json={**payload, "files": rejected}, headers=signed())).status_code == 423
+    assert all(full.is_file() for _, full in files.values())
+
+    files[3][1].write_bytes(b"New version of menu")
+    response = await crm.client.post(endpoint, json=payload, headers=signed())
+    assert response.status_code == 200
+    result = response.json()
+    assert result["deleted"] == 2 and result["reclaimed_bytes"] == 18
+    assert [row["path"] for row in result["skipped"]] == [files[3][0], files[4][0]]
+    assert not files[1][1].exists() and not files[2][1].exists()
+    assert files[3][1].read_bytes() == b"New version of menu"
+    assert files[4][1].is_file()
+    async with crm.factory() as session:
+        rows = list(await session.scalars(select(Audit).where(Audit.action == "storage.local.delete_print")))
+        assert {row.details["menu_id"] for row in rows} == {1, 2}

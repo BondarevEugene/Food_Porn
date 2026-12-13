@@ -202,15 +202,53 @@ def _deletable_menu_ids():
     )
 
 
-class LocalPrintDelete(Payload):
+class LocalPrintTarget(Payload):
     path: str = Field(max_length=128)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class LocalPrintDelete(LocalPrintTarget):
+    confirmation: Literal["УДАЛИТЬ"]
+
+
+class LocalPrintBulkDelete(Payload):
+    files: list[LocalPrintTarget] = Field(min_length=1, max_length=30)
     confirmation: Literal["УДАЛИТЬ"]
 
 
 @router.post("/api/storage/local/delete")
 async def delete_local_print(payload: LocalPrintDelete, identity: Identity):
     require_owner(identity)
+    return await _delete_local_print(payload, identity)
+
+
+@router.post("/api/storage/local/delete-bulk")
+async def delete_local_print_bulk(payload: LocalPrintBulkDelete, identity: Identity):
+    require_owner(identity)
+    if len({file.path for file in payload.files}) != len(payload.files):
+        raise HTTPException(422, "Повторяющийся файл. Обновите список.")
+    if any(local_storage.print_pdf_order(file.path) is None for file in payload.files):
+        raise HTTPException(423, "В выборке есть файлы, которые не являются печатными PDF")
+    result = {"deleted": 0, "reclaimed_bytes": 0, "skipped": []}
+    for file in payload.files:
+        try:
+            removed = await _delete_local_print(file, identity)
+        except HTTPException as exc:
+            if exc.status_code not in {409, 423}:
+                raise
+            result["skipped"].append({"path": file.path, "reason": exc.detail})
+        except Exception:
+            logger.exception("Bulk PDF deletion stopped before processing the remaining files")
+            # An infrastructure error does not make previously deleted files reappear.
+            result["stopped"] = True
+            break
+        else:
+            result["deleted"] += removed["deleted"]
+            result["reclaimed_bytes"] += removed["reclaimed_bytes"]
+    return result
+
+
+async def _delete_local_print(payload: LocalPrintTarget, identity: Identity):
     order_id = local_storage.print_pdf_order(payload.path)
     if order_id is None:
         raise HTTPException(423, "Можно удалить только печатный PDF завершённого меню")
