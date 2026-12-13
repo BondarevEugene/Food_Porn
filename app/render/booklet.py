@@ -35,6 +35,7 @@ from app.services.menu_romance_copy import romantic_copy
 from app.services.menu_wizard import (
     MEAL_FULL_DAY,
     display_dish_title,
+    is_cocoa_drink,
 )
 
 
@@ -87,7 +88,13 @@ def menu_render_snapshot(menu: Menu) -> SimpleNamespace:
             SimpleNamespace(
                 id=item.id,
                 title=item.title,
-                category=item.category,
+                # Repair the old free-list classification for print/reprint
+                # without altering the paid order, saved artwork or pricing.
+                category=(
+                    ItemCategory.DRINK
+                    if item.category == ItemCategory.MAIN and is_cocoa_drink(item.title)
+                    else item.category
+                ),
                 position=item.position,
                 image_path=item.image_path,
                 meal_slot=item.meal_slot,
@@ -479,11 +486,26 @@ class BookletRenderer:
                                      (x1, image_top, x2, y2 - pad))
         draw = ImageDraw.Draw(page)
         title = self._menu_title(menu)
-        self._fit_text(draw, title, (x1 + pad, y1 + self._px(13), x2 - pad, y1 + self._px(43)),
-                       self._font(36, serif=True, bold=True), self.GOLD, max_lines=2, align="center")
+        self._draw_editorial_cover_title(
+            draw, title, (x1 + pad, y1 + self._px(13), x2 - pad, y1 + self._px(43)),
+        )
         self._fit_text(draw, t("cover_subtitle", menu.customer.language),
                        (x1 + pad, y1 + self._px(46), x2 - pad, y1 + self._px(61)),
                        self._font(23, serif=True, italic=True), self.MUTED, max_lines=1, align="center")
+
+    def _draw_editorial_cover_title(self, draw, text, box):
+        x1, y1, x2, y2 = box
+        for size in range(31, 9, -1):
+            font = self._font(size, serif=True, bold=True)
+            left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+            width, height = right - left, bottom - top
+            if width <= x2 - x1 and height <= y2 - y1:
+                draw.text(
+                    (x1 + (x2 - x1 - width) // 2 - left, y1 + (y2 - y1 - height) // 2 - top),
+                    text, font=font, fill=self.GOLD,
+                )
+                return
+        raise ValueError(f"Cover title does not fit: {text!r}")
 
     def _draw_inside(self, page: Image.Image, menu: Menu) -> None:
         x0, y0 = self.bleed, self.bleed
@@ -492,8 +514,8 @@ class BookletRenderer:
         draw = ImageDraw.Draw(page)
         draw.rectangle(left, fill=self.BG)
         draw.rectangle(right, fill=self.PANEL)
-        self._decorate_panel(page, left)
         if not getattr(menu, "editorial_plan", None):
+            self._decorate_panel(page, left)
             self._decorate_panel(page, right)
 
         left_items = [
@@ -518,16 +540,21 @@ class BookletRenderer:
         draw = ImageDraw.Draw(page)
         x1, y1, x2, y2 = box
         pad = self._px(8)
-        draw.text(
-            (x1 + pad, y1 + self._px(7)),
-            self._menu_title(menu),
-            font=self._font(23, serif=True, bold=True),
-            fill=self.GOLD,
-        )
-        draw.line(
-            (x1 + self._px(113), y1 + self._px(17), x2 - pad, y1 + self._px(17)),
-            fill=self.MUTED, width=max(1, self._px(0.2)),
-        )
+        editorial = bool(getattr(menu, "editorial_plan", None))
+        title_box = (x1 + pad, y1 + self._px(4), x2 - pad, y1 + self._px(20))
+        if editorial:
+            self._draw_editorial_cover_title(draw, self._menu_title(menu), title_box)
+        else:
+            draw.text(
+                (x1 + pad, y1 + self._px(7)),
+                self._menu_title(menu),
+                font=self._font(23, serif=True, bold=True),
+                fill=self.GOLD,
+            )
+            draw.line(
+                (x1 + self._px(113), y1 + self._px(17), x2 - pad, y1 + self._px(17)),
+                fill=self.MUTED, width=max(1, self._px(0.2)),
+            )
 
         meal_order = {"breakfast": 0, "lunch": 1, "dinner": 2, "other": 3}
         order = {category: index for index, category in enumerate((
@@ -544,16 +571,15 @@ class BookletRenderer:
             ),
         )
         drinks = drinks or []
-        editorial = bool(getattr(menu, "editorial_plan", None))
         columns = (2 if self.layout_variant in (0, 2, 4) else 3) if len(items) <= 9 else 3
         gap = self._px((3, 5, 7, 4, 6)[self.layout_variant])
-        grid_x, grid_y = x1 + pad, y1 + self._px(27)
+        grid_x, grid_y = x1 + pad, y1 + self._px(22 if editorial else 27)
         # Reserve dedicated space for drinks and the playful, non-monetary bill.
         drinks_rows = (len(drinks) + 2) // 3
         drinks_h = self._px(14 + drinks_rows * 16) if drinks else 0
-        bill_h = self._px(52)
+        bill_h = self._px(36 if editorial else 52)
         prices = self._printed_prices(menu)
-        reserved = drinks_h + bill_h + self._px(8)
+        reserved = drinks_h + bill_h + self._px(4 if editorial else 8)
         grid_w, grid_h = x2 - x1 - 2 * pad, y2 - grid_y - pad - reserved
         if editorial and items:
             gap = self._px(4)
@@ -575,7 +601,7 @@ class BookletRenderer:
             self._draw_item_card(page, (bx, by, bx + card_w, by + card_h), item, menu,
                                  compact=True, playful_price=prices.get(item.id, ""))
 
-        section_y = y2 - pad - reserved + self._px(5)
+        section_y = y2 - pad - reserved + self._px(4 if editorial else 5)
         if drinks:
             self._draw_drinks_section(page, (x1 + pad, section_y, x2 - pad, section_y + drinks_h), drinks, menu)
             section_y += drinks_h
@@ -608,7 +634,7 @@ class BookletRenderer:
 
     def _editorial_food_title_height(self, card_height: int) -> int:
         # Compact the title area in dense menus, but leave room for wrapping.
-        return min(self._px(17), max(self._px(10), card_height // 3))
+        return min(self._px(14), max(self._px(10), card_height // 3))
 
     def _draw_drinks_section(self, page: Image.Image, box: tuple[int, int, int, int], drinks: list, menu: Menu) -> None:
         x1, y1, x2, _ = box
@@ -664,6 +690,26 @@ class BookletRenderer:
         draw = ImageDraw.Draw(page)
         lang = str(getattr(menu.customer.language, "value", menu.customer.language))
         title, rules, note = RULES.get(lang, RULES["ru"])
+        if getattr(menu, "editorial_plan", None):
+            self._center_text(draw, title, (x1 + x2) // 2, y1 + self._px(2),
+                              self._font(13, serif=True, bold=True), self.GOLD)
+            draw.line((x1, y1 + self._px(10), x2, y1 + self._px(10)),
+                      fill=self.MUTED, width=max(1, self._px(.2)))
+            for index, rule in enumerate(rules):
+                row, column = divmod(index, 2)
+                xx = x1 + column * ((x2 - x1) // 2)
+                yy = y1 + self._px(12 + row * 8)
+                available = (x2 - x1) // 2 - self._px(4)
+                for size in (10, 9, 8, 7):
+                    font = self._font(size, serif=True)
+                    if draw.textlength(rule, font=font) <= available:
+                        draw.text((xx + self._px(2), yy), rule, font=font, fill=self.CREAM)
+                        break
+                else:
+                    raise ValueError(f"Payment rule does not fit: {rule!r}")
+            self._center_text(draw, note, (x1 + x2) // 2, y2 - self._px(7),
+                              self._font(9, serif=True, italic=True), self.GOLD)
+            return
         draw.rounded_rectangle((x1, y1, x2, y2), radius=self._px(4), outline=self.MUTED, width=max(1, self._px(.25)))
         self._center_text(draw, title, (x1 + x2) // 2, y1 + self._px(4), self._font(14, serif=True, bold=True), self.GOLD)
         draw.line((x1 + self._px(8), y1 + self._px(13), x2 - self._px(8), y1 + self._px(13)), fill=self.MUTED, width=max(1, self._px(.2)))
@@ -777,8 +823,8 @@ class BookletRenderer:
         pad = self._px(8)
         columns = min(4 if len(drinks) <= 8 else 6, len(drinks))
         rows = (len(drinks) + columns - 1) // columns if columns else 0
-        card_h = 66 if rows == 1 else 43
-        photo_mm = 42 if rows == 1 else 21
+        card_h = (78 if columns <= 3 else 66) if rows == 1 else 43
+        photo_mm = (54 if columns <= 3 else 42) if rows == 1 else 21
         strip = self._px(20 + rows * card_h) if drinks else 0
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
