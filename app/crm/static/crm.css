@@ -50,3 +50,8 @@
 
 .storage-delete{justify-self:start;color:#ffaaaa;min-height:44px}
 .storage-delete-name{overflow-wrap:anywhere}
+
+.storage-bulk-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.storage-local-flag{display:inline-flex;align-items:center;gap:8px;min-height:44px;width:fit-content;cursor:pointer}
+.storage-local-flag input{width:20px;height:20px;accent-color:#9ccead}
+.storage-delete-preview{max-height:30vh;overflow:auto;overflow-wrap:anywhere;padding-left:20px}

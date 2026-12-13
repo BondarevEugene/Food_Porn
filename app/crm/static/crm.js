@@ -97,6 +97,36 @@
       value < 1048576 ? (value / 1024).toFixed(1) + ' КБ' :
       value < 1073741824 ? (value / 1048576).toFixed(1) + ' МБ' :
       (value / 1073741824).toFixed(2) + ' ГБ';
+  const localSelection=new Map();
+  const BULK_LIMIT=30;
+  const localSelectedBytes=()=>[...localSelection.values()].reduce((sum,f)=>sum+Number(f.bytes||0),0);
+  const localSelectionStatus=()=>num(localSelection.size)+' из '+BULK_LIMIT+' · '+storageBytes(localSelectedBytes());
+  function syncLocalSelection(){
+    const panel=document.querySelector('#storage-local-panel');
+    if(!panel)return;
+    const status=panel.querySelector('#storage-local-selection');
+    const controls=[...panel.querySelectorAll('.storage-local-choice')];
+    const all=panel.querySelector('#storage-local-select-page');
+    const submit=panel.querySelector('#storage-local-delete-selected');
+    if(status)status.textContent=localSelectionStatus();
+    if(submit)submit.disabled=!localSelection.size;
+    if(all){
+      const checked=controls.filter(input=>input.checked).length;
+      all.checked=checked>0&&checked===controls.length;
+      all.indeterminate=checked>0&&checked<controls.length;
+    }
+  }
+  function selectLocalFile(input, checked){
+    const file=state.data?.localFiles?.items?.[Number(input.dataset.index)];
+    if(!state.owner||!file?.delete_revision)return;
+    if(checked){
+      if(!localSelection.has(file.path)&&localSelection.size>=BULK_LIMIT){
+        input.checked=false;toast('За один раз можно выбрать до '+BULK_LIMIT+' PDF',true);return;
+      }
+      localSelection.set(file.path,file);
+    }else localSelection.delete(file.path);
+    input.checked=checked;
+  }
   function localFileSection(data, showFiles){
     const local=data.localFiles;
     const groups=local?.groups||[];
@@ -106,13 +136,20 @@
     const partial=local?.status==='partial';
     const groupCards=groups.map(g=>'<div class="storage-kpi"><span>'+esc(g.label)+'</span><strong>'+
       (partial?'≥ ':'')+storageBytes(g.bytes)+'</strong><small>Файлов: '+num(g.files)+'</small></div>').join('');
+    for(const f of local?.items||[]){
+      if(localSelection.has(f.path)&&localSelection.get(f.path).delete_revision!==f.delete_revision){
+        localSelection.delete(f.path);
+      }
+    }
+    const canSelect=state.owner&&(local?.items||[]).some(f=>f.delete_revision);
     const items=(local?.items||[]).map((f,index)=>'<li class="storage-local-file"><strong>'+esc(f.path)+'</strong>'+
       '<span>'+esc(typeLabel[f.category])+' · '+storageBytes(f.bytes)+' · '+esc(date(f.modified_at))+'</span>'+
-      (state.owner&&f.delete_revision?'<button type="button" class="secondary storage-delete" data-action="storage-local-delete" data-index="'+index+'">Удалить PDF</button>':'')+'</li>').join('');
+      (state.owner&&f.delete_revision?'<label class="storage-local-flag"><input type="checkbox" class="storage-local-choice" data-index="'+
+        index+'" '+(localSelection.has(f.path)?'checked':'')+'>Отметить PDF</label>':'')+'</li>').join('');
     return '<section id="storage-local-panel" class="panel storage-panel storage-local-panel">'+
       '<div class="storage-section-head"><h2>▣ Food_Porn · файлы Railway</h2><span class="sub">Исходные фото и активные заказы защищены</span></div>'+
       '<p class="sub">Объём файлов этого сервиса, не ёмкость всего диска.</p>'+
-      (showFiles?'<p class="sub">Можно удалить печатный PDF завершённого сета. Остальные файлы доступны только для просмотра.</p>':'')+
+      (showFiles?'<p class="sub">Отметить можно только печатные PDF завершённых сетов. Выбор сохраняется при переходе между страницами.</p>':'')+
       (data.localFilesError?'<p role="alert">Локальные файлы пока недоступны.</p>':'')+
       (partial?'<p role="status">⚠ Сканирование неполное. Показан найденный минимум.</p>':'')+
       (groups.length?'<div class="storage-kpis storage-local-kpis">'+groupCards+'</div>':'')+
@@ -125,6 +162,12 @@
         '</select></label><label>Сортировка <select name="sort"><option value="size">Крупные сначала</option>'+
         '<option value="date" '+(state.localStorageSort==='date'?'selected':'')+'>Новые сначала</option></select></label>'+
         '<button type="submit" class="secondary">Показать</button></form>'+
+        (canSelect||localSelection.size?'<div class="storage-bulk-tools">'+
+          (canSelect?'<label class="storage-local-flag"><input type="checkbox" id="storage-local-select-page"> Все доступные на странице</label>':'')+
+          '<span id="storage-local-selection" aria-live="polite">'+localSelectionStatus()+'</span>'+
+          '<button type="button" id="storage-local-delete-selected" class="secondary storage-delete" data-action="storage-local-delete-selected" '+
+          (localSelection.size?'':'disabled')+'>Удалить выбранные</button>'+
+          '<button type="button" class="secondary" data-action="storage-local-clear">Снять выбор</button></div>':'')+
         (!local?'':items?'<ul class="storage-local-files">'+items+'</ul>':'<p class="sub">Файлы не найдены.</p>')+
         (!local?'':'<div class="pagination"><span>Найдено: '+num(local.total)+' · страница '+num(page)+'</span><div class="actions">'+
         '<button class="secondary" data-action="storage-local-page" data-page="'+(page-1)+'" '+(page<=1?'disabled':'')+'>←</button>'+
@@ -336,6 +379,7 @@
       if(request!==localRefresh||version!==state.version||!panel.isConnected)return;
       state.data={...state.data,localFiles,localFilesError:false};
       panel.outerHTML=localFileSection(state.data,true);
+      syncLocalSelection();
     }finally{if(request===localRefresh)panel.removeAttribute('aria-busy');}
   }
   async function render(){
@@ -352,6 +396,7 @@
       else if(state.tab==='dashboard'){const [overview,calendar,productScope,productMetrics,legendProduction]=await Promise.allSettled([get('/dashboard?days='+state.days),get('/finance/calendar?period=month&year='+now.getFullYear()+'&index='+(now.getMonth()+1)),get('/product-scope'),get('/product-metrics?days='+state.days),get('/little-legend/paid-production?limit=100')]);if(overview.status!=='fulfilled')throw overview.reason;if(calendar.status!=='fulfilled')throw calendar.reason;data={...overview.value,calendar:calendar.value,productScope:productScope.status==='fulfilled'?productScope.value:null,productMetrics:productMetrics.status==='fulfilled'?productMetrics.value:null,legendProduction:legendProduction.status==='fulfilled'?legendProduction.value:null};}
       else data=await get('/'+(state.tab==='audit'?'audit':state.tab)+'?'+query);
       if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,finance,products,ads:advertising,storage,settings,audit,legend}[state.tab])(data);
+      if(state.tab==='storage')syncLocalSelection();
     }catch(error){if(version!==state.version)return;content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Рабочее пространство недоступно</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><button class="secondary" data-action="refresh" style="margin-left:10px">Повторить</button></div>`;}
   }
   function legend(data){
@@ -428,16 +473,21 @@
           '</tbody></table></div><button class="secondary" data-action="close-dialog">Закрыть</button>');
         return;
       }
-      if(action==='storage-local-delete'){
-        const file=state.data?.localFiles?.items?.[Number(el.dataset.index)];
-        if(!state.owner||!file?.delete_revision)return;
-        showDialog('<h2>Удалить PDF с диска Railway?</h2><p class="storage-delete-name">'+esc(file.path)+
-          ' · '+storageBytes(file.bytes)+'</p><p>Сначала сохраните копию из Telegram. Уже отправленный файл останется в чате, но бот не сможет повторно отправить эту копию из истории. Заказ, оплата, рецепты и фото останутся на месте.</p>'+
-          '<form data-form="storage-local-delete"><input type="hidden" name="path" value="'+esc(file.path)+
-          '"><input type="hidden" name="revision" value="'+esc(file.delete_revision)+
-          '"><label>Введите УДАЛИТЬ <input name="confirmation" required pattern="УДАЛИТЬ" maxlength="7" autocomplete="off"></label>'+
+      if(action==='storage-local-clear'){
+        localSelection.clear();
+        document.querySelectorAll('.storage-local-choice').forEach(input=>{input.checked=false;});
+        syncLocalSelection();return;
+      }
+      if(action==='storage-local-delete-selected'){
+        if(!state.owner||!localSelection.size)return;
+        const files=[...localSelection.values()];
+        showDialog('<h2>Удалить выбранные PDF?</h2><p>Файлов: '+num(files.length)+' · '+storageBytes(localSelectedBytes())+
+          '</p><ul class="storage-delete-preview">'+files.map(f=>'<li>'+esc(f.path)+' · '+storageBytes(f.bytes)+'</li>').join('')+
+          '</ul><p>Сохраните нужные копии из Telegram. Уже отправленные файлы останутся в чате, но бот не сможет заново отправить эти копии из истории. Заказы, оплата, рецепты и фото останутся на месте.</p>'+
+          '<form data-form="storage-local-delete-bulk"><label>Введите УДАЛИТЬ <input name="confirmation" required pattern="УДАЛИТЬ" maxlength="7" autocomplete="off"></label>'+
           '<div class="form-footer"><button type="button" class="secondary" data-action="close-dialog">Отмена</button>'+
-          '<button type="submit" class="secondary storage-delete">Удалить PDF</button></div></form>');
+          '<button type="submit" class="secondary storage-delete">Удалить выбранные</button></div></form>');
+        state.localDeletePreview=files;
         return;
       }
       if(action==='storage-cleanup'){if(!window.confirm('Удалить только временные файлы gift_scratch старше 24 часов?'))return;const result=await write('/storage/cleanup','POST',{});toast('Удалено временных файлов: '+result.deleted);await render();return;}
@@ -450,6 +500,15 @@
       if(action==='sync'){el.disabled=true;const data=await write('/integrations/'+el.dataset.provider+'/sync?days='+state.days,'POST',{});toast(data.last_error||'Подключение проверено, отчёт загружен',!!data.last_error);await render();return;}
       if(action==='export'){el.disabled=true;const query=new URLSearchParams({days:state.days,search:state.search,product:state.product,payment:state.payment});const response=await request('/export/'+el.dataset.kind+'?'+query,{},true);const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='foodporn_'+el.dataset.kind+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),5000);toast('Экспорт готов');}
     }catch(error){toast(error.message,true);}finally{el.disabled=false;}
+  });
+  document.addEventListener('change',event=>{
+    const input=event.target;
+    if(input.id==='storage-local-select-page'){
+      const checked=input.checked;
+      document.querySelectorAll('.storage-local-choice').forEach(box=>selectLocalFile(box,checked));
+    }else if(input.matches('.storage-local-choice'))selectLocalFile(input,input.checked);
+    else return;
+    syncLocalSelection();
   });
   document.addEventListener('change',async event=>{if(event.target.id==='finance-period'){state.financePeriod=event.target.value;state.financeIndex=1;}else if(event.target.id==='finance-year'){state.financeYear=Number(event.target.value);}else if(event.target.id==='finance-index'){state.financeIndex=Number(event.target.value);}else if(event.target.id==='period')state.days=Number(event.target.value);else if(event.target.id==='product-filter')state.product=event.target.value;else if(event.target.id==='payment-filter')state.payment=event.target.value;else return;state.page=1;await render();});
   document.addEventListener('submit',async event=>{
@@ -465,10 +524,22 @@
         state.localStoragePage=1;
         await refreshLocalFiles();return;
       }
-      if(type==='storage-local-delete'){
-        const result=await write('/storage/local/delete','POST',data);
-        closeDialog();toast('PDF удалён · '+storageBytes(result.reclaimed_bytes));
-        await render();return;
+      if(type==='storage-local-delete-bulk'){
+        const files=(state.localDeletePreview||[]).map(f=>({path:f.path,revision:f.delete_revision}));
+        if(!files.length||!state.owner)return;
+        const result=await write('/storage/local/delete-bulk','POST',{files,confirmation:data.confirmation});
+        for(const f of files)localSelection.delete(f.path);
+        state.localDeletePreview=null;
+        closeDialog();
+        toast('Удалено PDF: '+num(result.deleted)+' · '+storageBytes(result.reclaimed_bytes));
+        await render();
+        if(result.skipped.length||result.stopped){
+          showDialog('<h2>Результат удаления</h2><p>Удалено: '+num(result.deleted)+' · '+storageBytes(result.reclaimed_bytes)+'</p>'+
+            (result.stopped?'<p>Операция остановилась. Обновите список перед повтором.</p>':'')+
+            '<ul class="storage-delete-preview">'+result.skipped.map(f=>'<li>'+esc(f.path)+' · '+esc(f.reason)+'</li>').join('')+
+            '</ul><button type="button" class="secondary" data-action="close-dialog">Закрыть</button>');
+        }
+        return;
       }
       if(form.id==='storage-connection-form'){
         const entries=[...(state.data?.connectionList||[]),data];
