@@ -122,6 +122,10 @@ def get_admin_main_keyboard(secure_url: str | None = None) -> InlineKeyboardMark
     if url:
         rows.append([InlineKeyboardButton(
             text="✦ Открыть Mini CRM",
+            web_app=WebAppInfo(url=url),
+        )])
+        rows.append([InlineKeyboardButton(
+            text="🌐 Резервный вход",
             callback_data="crm_secure_login",
         )])
     rows.extend(
