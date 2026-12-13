@@ -776,3 +776,20 @@ async def test_secure_telegram_crm_ticket_expiration(crm, monkeypatch):
     assert (await crm.client.get(
         "/" + url.split("/", 3)[3], follow_redirects=False,
     )).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_local_storage_files_are_owner_only(crm, tmp_path):
+    crm.settings.storage_root = tmp_path / "volume"
+    path = crm.settings.storage_root / "generated" / "144" / "menu.pdf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"test PDF")
+    endpoint = "/crm/api/storage/local"
+    assert (await crm.client.get(endpoint)).status_code == 401
+    assert (await crm.client.get(endpoint, headers=signed(51, username="VipPerson"))).status_code == 403
+    response = await crm.client.get(endpoint + "?search=144&category=menu", headers=signed())
+    assert response.status_code == 200
+    assert response.json()["items"][0]["path"] == "generated/144/menu.pdf"
+    assert "test PDF" not in response.text
+    assert str(tmp_path) not in response.text
+    assert (await crm.client.get(endpoint + "?category=../", headers=signed())).status_code == 422

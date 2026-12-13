@@ -95,7 +95,9 @@ def inventory(
     """Return explicit per-connection status, never silently label failure as zero."""
     providers: list[dict[str, Any]] = []
     targets = configured_targets(env, stored_connections=stored_connections)
+    counted = set()
     for target in targets:
+        scope = (target.get("endpoint"), target["bucket"], target.get("prefix", PREFIX), target.get("bot_id", "little_legend"))
         base = {
             "provider": target["provider"], "bucket": target["bucket"],
             "bot_id": target.get("bot_id", "little_legend"),
@@ -135,8 +137,12 @@ def inventory(
                 cursor = response.get("NextContinuationToken")
                 if not cursor:
                     raise RuntimeError("Missing inventory pagination cursor")
+            duplicate = not truncated and scope in counted
+            if not truncated:
+                counted.add(scope)
             providers.append({
                 **base, "status": "partial" if truncated else "ok",
+                "usage_duplicate": duplicate,
                 "objects": objects, "used_bytes": sum(x["bytes"] for x in objects),
                 "object_count": len(objects), "truncated": truncated,
             })
@@ -158,7 +164,7 @@ def inventory(
             for bot in dict.fromkeys(p["bot_id"] for p in providers)
         ],
         "total_used_bytes": (
-            sum(p["used_bytes"] for p in healthy) if complete else None
+            sum(p["used_bytes"] for p in healthy if not p.get("usage_duplicate")) if complete else None
         ),
         "status": "ok" if complete else "not_configured" if not providers else "partial",
         "note": (

@@ -92,28 +92,67 @@
   function advertising(data){return heading('Настройка аккаунтов и отчёты Meta / Google Ads.')+`<div class="note">Синхронизация читает статистику кампаний. Создание рекламы и изменение бюджетов здесь не выполняются. Рекламные расходы не переносятся в журнал автоматически.</div><div class="integration-grid">${['meta','google_ads'].map(provider=>{const item=data.items.find(row=>row.provider===provider)||{config:{},status:'not_configured',enabled:false};const report=item.report;return `<section class="panel"><div class="panel-body"><div class="integration-title"><div class="provider-heading"><span class="provider-icon">${provider==='meta'?'∞':'G'}</span><div><h2>${provider==='meta'?'Meta Ads':'Google Ads'}</h2><p class="sub">${provider==='meta'?'Facebook / Instagram':'Поиск и рекламная сеть'}</p></div></div>${badge(item.status)}</div><form data-form="integration" data-provider="${provider}"><div class="form-grid">${configFields[provider].map(([key,label,placeholder])=>`<div><label>${label}</label><input name="${key}" value="${esc(item.config[key]||(['api_version'].includes(key)?placeholder:''))}" placeholder="${placeholder}" ${!state.owner?'disabled':''}></div>`).join('')}${secretFields[provider].map(([key,label])=>`<div class="full"><label>${label}</label><input type="password" autocomplete="new-password" name="${key}" placeholder="${item.credentials_saved?'Ключ сохранён · оставьте пустым, чтобы сохранить':'Введите ключ'}" ${!state.owner?'disabled':''}></div>`).join('')}<label class="check full"><input type="checkbox" name="enabled" ${item.enabled?'checked':''} ${!state.owner?'disabled':''}>Интеграция включена</label></div>${state.owner?'<div class="form-footer"><button class="primary" type="submit">Сохранить</button><button class="secondary" type="button" data-action="sync" data-provider="'+provider+'">Проверить и синхронизировать</button></div>':'<p class="sub">API-ключами управляет владелец из ADMIN_TELEGRAM_IDS.</p>'}</form>${item.last_error?'<div class="note warning" style="margin-top:18px">'+esc(item.last_error)+'</div>':''}<p class="field-help" style="margin-top:14px">Последняя проверка: ${item.last_checked_at?esc(new Date(item.last_checked_at).toLocaleString('ru-RU')):'не выполнялась'}. Ключи зашифрованы и не возвращаются в браузер.</p>${report?`<div class="stats-inline"><span>${esc(report.account)}</span><span>${esc(report.since)} — ${esc(report.until)}</span><span>Расход: <b>${num(report.campaigns.reduce((sum,row)=>sum+Number(row.spend),0))} ${esc(report.currency)}</b></span></div>${report.truncated?'<div class="note warning">Отчёт ограничен первыми 5000 кампаниями.</div>':''}${table(['Кампания','Расход','Клики / показы','Конверсии'],report.campaigns.map(row=>`<tr><td class="wrap">${esc(row.name)}<small>${esc(row.id)}</small></td><td>${num(row.spend)} ${esc(row.currency)}</td><td>${num(row.clicks)} / ${num(row.impressions)}</td><td>${num(row.conversions)}</td></tr>`))}`:''}</div></section>`;}).join('')}</div>`;}
   function settings(data){const labels={menu_price_uah:'Меню · UAH',menu_price_stars:'Меню · Telegram Stars',gift_price_stars:'Подарок · Telegram Stars',video_economy_price_uah:'Видео Эконом · UAH',video_cinematic_price_uah:'Видео Кино · UAH',video_premium_price_uah:'Видео Премиум · UAH',usd_exchange_rate:'Курс USD → UAH',price_electronic_uah:'Электронный подарок · базовая цена UAH',price_print_uah:'Печать · базовая цена UAH'};const names={portmone:'Portmone',smtp:'Email / SMTP',openai:'OpenAI',openai_costs:'OpenAI Costs',encryption:'Шифрование'};return heading('Рабочие цены, доступ и состояние сервисов.')+`<div class="cards">${Object.entries(data.services).map(([key,ready])=>card(names[key]||key,ready?'✓':'—',ready?'Настройки присутствуют':'Не настроено')).join('')}</div><div class="panels"><section class="panel"><div class="panel-head"><div><h2>Цены и расчёт</h2><p>Изменения применяются к новым счетам</p></div></div><div class="panel-body"><form data-form="settings"><div class="form-grid">${Object.entries(labels).map(([key,label])=>`<div><label>${label}</label><input name="${key}" type="number" min="${key.includes('stars')?0:key==='usd_exchange_rate'||key.startsWith('video_')?.01:1}" max="${key==='usd_exchange_rate'?10000:100000}" step="${key.includes('stars')||key.startsWith('price_')?1:.01}" value="${esc(data.values[key])}" required></div>`).join('')}</div><div class="note" style="margin-top:18px">В Mini App цена карты желаний в UAH рассчитывается по измеренной стоимости API + 5%. Базовые цены относятся к традиционному сценарию подарка. Stars = 0 отключает коммерческую выдачу новых счетов данного продукта.</div><button class="primary" type="submit">Сохранить цены</button></form></div></section><section class="panel"><div class="panel-head"><div><h2>VIP и доступ к CRM</h2><p>Telegram usernames · регистр не важен</p></div></div><div class="panel-body"><div class="note warning">Пользователи этого списка получают бесплатную генерацию и доступ к CRM. Управление списком и рекламными ключами доступно владельцам по числовому ID.</div><form data-form="vip"><label>Логины через запятую</label><textarea name="names" ${!state.owner?'disabled':''}>${esc(data.vip.join(', '))}</textarea>${state.owner?'<div class="form-footer"><button class="primary">Сохранить VIP</button></div>':''}</form><p class="field-help" style="margin-top:18px">Владельцы ADMIN_TELEGRAM_IDS: ${esc(data.owner_ids.join(', ')||'не заданы')}. Изменяются в .env.</p></div></section></div>`;}
   function audit(data){return heading('Кто и когда изменил настройки, расходы и доступ.')+`<section class="panel">${table(['Время','Пользователь','Действие','Детали'],data.items.map(row=>`<tr><td>${esc(new Date(row.date).toLocaleString('ru-RU'))}</td><td>${esc(row.actor)}</td><td>${esc(row.action)}</td><td class="details">${esc(JSON.stringify(row.details))}</td></tr>`))}${pager(data)}</section>`;}
-  function storage(data){
-    const bytes = value => value == null ? 'Нет данных' :
+  const storageBytes = value => value == null ? 'Нет данных' :
+      value < 1024 ? num(value)+' Б' :
       value < 1048576 ? (value / 1024).toFixed(1) + ' КБ' :
       value < 1073741824 ? (value / 1048576).toFixed(1) + ' МБ' :
       (value / 1073741824).toFixed(2) + ' ГБ';
+  function localFileSection(data, showFiles){
+    const local=data.localFiles;
+    const groups=local?.groups||[];
+    const typeLabel=Object.fromEntries(groups.map(group=>[group.id,group.label]));
+    const selected=state.localStorageCategory||'all';
+    const page=local?.page||1;
+    const partial=local?.status==='partial';
+    const groupCards=groups.map(g=>'<div class="storage-kpi"><span>'+esc(g.label)+'</span><strong>'+
+      (partial?'≥ ':'')+storageBytes(g.bytes)+'</strong><small>Файлов: '+num(g.files)+'</small></div>').join('');
+    const items=(local?.items||[]).map(f=>'<li class="storage-local-file"><strong>'+esc(f.path)+'</strong>'+
+      '<span>'+esc(typeLabel[f.category])+' · '+storageBytes(f.bytes)+' · '+esc(date(f.modified_at))+'</span></li>').join('');
+    return '<section id="storage-local-panel" class="panel storage-panel storage-local-panel">'+
+      '<div class="storage-section-head"><h2>▣ Food_Porn · файлы Railway</h2><span class="sub">🔒 Файлы заказов защищены</span></div>'+
+      '<p class="sub">Объём файлов этого сервиса, не ёмкость всего диска.</p>'+
+      (data.localFilesError?'<p role="alert">Локальные файлы пока недоступны.</p>':'')+
+      (partial?'<p role="status">⚠ Сканирование неполное. Показан найденный минимум.</p>':'')+
+      (groups.length?'<div class="storage-kpis storage-local-kpis">'+groupCards+'</div>':'')+
+      (!showFiles?'<button class="secondary" data-action="storage-bot" data-bot="food_porn">Посмотреть файлы Food_Porn</button>':
+        '<form id="storage-local-form" class="storage-file-tools">'+
+        '<label>Поиск по имени или № сета <input name="search" type="search" maxlength="100" value="'+
+        esc(state.localStorageSearch||'')+'" placeholder="Например: 144"></label>'+
+        '<label>Категория <select name="category"><option value="all">Все файлы</option>'+
+        groups.map(g=>'<option value="'+esc(g.id)+'" '+(selected===g.id?'selected':'')+'>'+esc(g.label)+'</option>').join('')+
+        '</select></label><label>Сортировка <select name="sort"><option value="size">Крупные сначала</option>'+
+        '<option value="date" '+(state.localStorageSort==='date'?'selected':'')+'>Новые сначала</option></select></label>'+
+        '<button type="submit" class="secondary">Показать</button></form>'+
+        (!local?'':items?'<ul class="storage-local-files">'+items+'</ul>':'<p class="sub">Файлы не найдены.</p>')+
+        (!local?'':'<div class="pagination"><span>Найдено: '+num(local.total)+' · страница '+num(page)+'</span><div class="actions">'+
+        '<button class="secondary" data-action="storage-local-page" data-page="'+(page-1)+'" '+(page<=1?'disabled':'')+'>←</button>'+
+        '<button class="secondary" data-action="storage-local-page" data-page="'+(page+1)+'" '+(page*local.limit>=local.total?'disabled':'')+'>→</button>'+
+        '</div></div>'))+'</section>';
+  }
+  function storage(data){
+    const bytes=storageBytes;
     const cloud = data.cloud || {};
     const providers = cloud.providers || [];
-    const bots = cloud.bots || [];
+    const bots = [...new Map([
+      {id:'food_porn',label:'Food_Porn'}, {id:'little_legend',label:'Little Legend'},
+      ...(cloud.bots||[]).filter(b=>!['food_porn','little_legend'].includes(b.id)),
+    ].map(b=>[b.id,b])).values()];
     const selected = state.storageBot || 'all';
     const scoped = providers.filter(p=>selected==='all'||p.bot_id===selected);
-    const isComplete = !data.cloud_error && cloud.status==='ok';
+    const isComplete = !data.cloud_error && scoped.length>0;
     const status = p=>p.status==='ok'?'✓ Подключено':p.status==='partial'?'⚠ Частично':'⛔ Недоступно';
     const tabs = '<nav aria-label="Выбор бота" class="storage-tabs">'+
       '<button class="'+(selected==='all'?'primary':'secondary')+'" data-action="storage-bot" data-bot="all">◈ Все боты</button>'+
       bots.map(b=>'<button class="'+(selected===b.id?'primary':'secondary')+'" data-action="storage-bot" data-bot="'+esc(b.id)+'">'+esc(b.label)+'</button>').join('')+'</nav>';
-    const total = scoped.reduce((n,p)=>n+(p.used_bytes||0),0);
-    const totalFiles = scoped.reduce((n,p)=>n+(p.object_count||0),0);
+    const total = scoped.reduce((n,p)=>n+(p.usage_duplicate?0:p.used_bytes||0),0);
+    const totalFiles = scoped.reduce((n,p)=>n+(p.usage_duplicate?0:p.object_count||0),0);
     const complete = isComplete && scoped.every(p=>p.status==='ok' && !p.truncated);
     const stats = [
       ['☁ Облако',complete?bytes(total):'Нет данных','Объекты в выбранных подключениях'],
       ['▤ Файлы',complete?num(totalFiles):'Нет данных','В облачных подключениях'],
-      ['⇄ Подключения',num(scoped.filter(p=>p.status==='ok').length)+' / '+num(scoped.length),'Работают / всего'],
+      ['▤ Food_Porn на диске',selected==='all'||selected==='food_porn'?
+        (data.localFiles?.status==='partial'?'≥ ':'')+bytes(data.localFiles?.used_bytes):'—',
+        'Учтённые файлы, не весь диск'],
       ['▣ Диск Railway',esc(data.percent)+'%',bytes(data.used_bytes)+' из '+bytes(data.total_bytes)]
     ];
     const metrics = '<div class="storage-kpis">'+stats.map(x=>
@@ -129,25 +168,36 @@
       '<p class="sub">Доступная ёмкость не предоставляется API S3/R2.</p>'+
       (p.error?'<p role="alert">'+esc(p.error)+'</p>':'')+
       (p.truncated?'<p role="status">⚠ Инвентаризация неполная.</p>':'')+
+      (p.usage_duplicate?'<p>Общий префикс: в итогах посчитан один раз.</p>':'')+
       '</details></td></tr>').join('');
-    const table = '<section class="panel storage-panel"><div class="storage-section-head"><h2>⇄ Подключения</h2>'+
+    const table = '<section class="panel storage-panel"><div class="storage-section-head"><h2>⇄ Облачные подключения</h2>'+
       '<span class="sub">'+num(scoped.length)+' подключений</span></div>'+
       '<div class="storage-table-wrap"><table class="storage-table"><thead><tr>'+
       '<th>Бот</th><th>Провайдер</th><th>Бакет / каталог</th><th>Состояние</th>'+
       '<th>Файлов</th><th>Занято</th><th></th></tr></thead><tbody>'+
       (connectionRows||'<tr><td colspan="7">Подключения отсутствуют</td></tr>')+
       '</tbody></table></div></section>';
-    const usage = (cloud.bot_usage||[]).filter(b=>selected==='all'||b.bot_id===selected);
+    const usage = bots.filter(b=>selected==='all'||b.id===selected).map(b=>{
+      const remote=(cloud.bot_usage||[]).find(row=>row.bot_id===b.id);
+      return {...b,connected:!!remote,used_bytes:remote?.used_bytes};
+    });
     const validUsage = usage.filter(b=>b.used_bytes!=null&&b.used_bytes>0);
     const max = Math.max(1,...validUsage.map(b=>b.used_bytes));
-    const chart = '<section class="panel storage-panel"><h2>▥ Использование по ботам</h2>'+
+    const chart = '<section class="panel storage-panel"><h2>▥ Облачные файлы по ботам</h2>'+
       (!usage.length?'<p class="sub">Нет подключённых ботов.</p>':
-      usage.map(b=>'<div class="storage-bar-row"><div><strong>'+esc(b.bot_id)+'</strong>'+
-        '<span>'+bytes(b.used_bytes)+'</span></div>'+
+      usage.map(b=>'<div class="storage-bar-row"><div><strong>'+esc(b.label)+'</strong>'+
+        '<span>'+(b.connected?bytes(b.used_bytes):data.cloud_error?'Недоступно':'Нет облачного подключения')+'</span></div>'+
         '<div class="storage-track"><div class="storage-fill" style="width:'+
         (b.used_bytes==null?0:Math.max(0,Math.min(100,b.used_bytes/max*100))).toFixed(1)+'%"></div></div></div>').join(''))+
       '<p class="sub">Показан объём объектов в зарегистрированных префиксах, не полная ёмкость бакетов.</p></section>';
     const books = selected==='little_legend'?(cloud.books||[]):[];
+    const remoteFiles=selected==='all'||selected==='little_legend'?[]:scoped.flatMap(p=>
+      (p.objects||[]).map(f=>({...f,provider:p.provider})));
+    const genericCloudSection = !remoteFiles.length?'':'<section class="panel storage-panel storage-local-panel">'+
+      '<h2>☁ Файлы в выбранных подключениях</h2><p class="sub">Показаны до 50 объектов. Просмотр без удаления.</p>'+
+      '<ul class="storage-local-files">'+remoteFiles.slice(0,50).map(f=>'<li class="storage-local-file">'+
+      '<strong>'+esc(f.key)+'</strong><span>'+esc(f.provider)+' · '+bytes(f.bytes)+' · '+esc(date(f.created_at))+
+      '</span></li>').join('')+'</ul></section>';
     const fileQuery=(state.storageFileSearch||'').trim().toLowerCase();
     const order=state.storageDateOrder||'desc';
     const visibleBooks=books.filter(b=>!fileQuery ||
@@ -170,11 +220,11 @@
       (b.files||[]).filter(f=>!fileQuery || String(f.key||'').toLowerCase().includes(fileQuery) || String(b.story_id??'').includes(fileQuery)).map(f=>'<tr><td><input class="r2-object" type="checkbox" data-provider="'+esc(f.provider)+'" value="'+esc(f.key)+'" aria-label="Выбрать файл для проверки"></td><td>🔒 '+esc(f.key)+'</td><td>'+esc(f.provider)+'</td><td>'+bytes(f.bytes)+'</td></tr>').join('')+
       '</tbody></table></div></details></td></tr>').join('');
     const booksMessage = selected==='all'?'Выберите конкретного бота для просмотра заказов.':
-      selected!=='little_legend'?'Реестр заказов этого бота ещё не подключён.':
+      selected!=='little_legend'?'Реестр облачных заказов этого бота ещё не подключён.':
       cloud.book_index_status==='error'?'⚠ Neon недоступен: список заказов не загружен.':
       !complete?'⚠ Инвентаризация неполная. Список файлов может быть неполным.':
       !books.length?'Файлов, связанных с книгами, пока нет.':'';
-    const bookSection = '<section class="panel storage-panel"><div class="storage-section-head"><h2>▤ Заказы и файлы</h2>'+
+    const bookSection = selected==='food_porn'?'':'<section class="panel storage-panel"><div class="storage-section-head"><h2>▤ Заказы и файлы</h2>'+
       '<span class="sub">🔒 Удаление заблокировано</span></div>'+
       (selected==='little_legend'?filterBar:'')+
       (booksMessage?'<p role="status">'+esc(booksMessage)+'</p>':'')+
@@ -256,14 +306,35 @@
       '<p class="sub">Сохранение обновляет только реестр в Neon. Подключения Railway и Little Legend сохраняются.</p></details>';
     const scratch = data.scratch||{};
     const disk = '<details class="panel storage-panel"><summary>⚙ Локальный диск и очистка</summary>'+
-      '<p>Свободно: '+bytes(data.free_bytes)+' · Проверено файлов: '+num(scratch.examined)+
+      '<p>Свободно: '+bytes(data.free_bytes)+' · Проверено временных файлов: '+num(scratch.examined)+
       ' · Можно освободить: '+bytes(scratch.reclaimable_bytes)+'</p>'+
       '<button class="secondary" data-action="storage-cleanup" '+(!scratch.eligible?'disabled':'')+
       '>🧹 Очистить временные файлы</button></details>';
     return heading('Контроль подключений, объёма и файлов по ботам.')+
       '<div class="storage-dashboard">'+tabs+metrics+
       (data.cloud_error?'<p role="alert">⚠ Не удалось получить инвентаризацию облака.</p>':'')+
-      table+chart+reconcilePanel+bookSection+historySection+bucketSection+connectionEditor+disk+'</div>';
+      (selected==='all'||selected==='food_porn'?localFileSection(data,selected==='food_porn')+disk:'')+
+      table+chart+genericCloudSection+reconcilePanel+bookSection+
+      historySection+bucketSection+connectionEditor+'</div>';
+  }
+  function getLocalFiles(){
+    return get('/storage/local?'+new URLSearchParams({
+      page:state.localStoragePage||1, search:state.localStorageSearch||'',
+      category:state.localStorageCategory||'all', sort:state.localStorageSort||'size',
+    }));
+  }
+  let localRefresh=0;
+  async function refreshLocalFiles(){
+    const version=state.version, request=++localRefresh;
+    const panel=document.querySelector('#storage-local-panel');
+    if(!panel)return;
+    panel.setAttribute('aria-busy','true');
+    try{
+      const localFiles=await getLocalFiles();
+      if(request!==localRefresh||version!==state.version||!panel.isConnected)return;
+      state.data={...state.data,localFiles,localFilesError:false};
+      panel.outerHTML=localFileSection(state.data,true);
+    }finally{if(request===localRefresh)panel.removeAttribute('aria-busy');}
   }
   async function render(){
     const version=++state.version;content.innerHTML='<div class="loading">Загружаем данные…</div>';
@@ -273,7 +344,7 @@
       let data;
       if(state.tab==='finance')data=await Promise.all([get('/dashboard?days='+state.days),get('/expenses?days='+state.days+'&page='+state.page),get('/ledger'),get('/finance/calendar?period='+state.financePeriod+'&year='+state.financeYear+'&index='+state.financeIndex)]);
       else if(state.tab==='ads')data=await get('/integrations');
-      else if(state.tab==='storage'){const [local,cloud,connections,checks,reconciliation]=await Promise.allSettled([get('/storage'),get('/storage/r2'),get('/storage/connections'),get('/storage/r2/preflight/history'),get('/storage/r2/reconcile')]);if(local.status!=='fulfilled')throw local.reason;data={...local.value,cloud:cloud.status==='fulfilled'?cloud.value:{providers:[],total_used_bytes:0},cloud_error:cloud.status==='rejected'?cloud.reason.message:'',connectionList:connections.status==='fulfilled'?connections.value.connections:[],connectionError:connections.status==='rejected',preflightHistory:checks.status==='fulfilled'?checks.value.items:[],historyError:checks.status==='rejected',reconciliation:reconciliation.status==='fulfilled'?reconciliation.value:null,reconciliationError:reconciliation.status==='rejected'};}
+      else if(state.tab==='storage'){const [local,cloud,connections,checks,reconciliation,localFiles]=await Promise.allSettled([get('/storage'),get('/storage/r2'),get('/storage/connections'),get('/storage/r2/preflight/history'),get('/storage/r2/reconcile'),getLocalFiles()]);if(local.status!=='fulfilled')throw local.reason;data={...local.value,localFiles:localFiles.status==='fulfilled'?localFiles.value:null,localFilesError:localFiles.status==='rejected',cloud:cloud.status==='fulfilled'?cloud.value:{providers:[],total_used_bytes:0},cloud_error:cloud.status==='rejected'?cloud.reason.message:'',connectionList:connections.status==='fulfilled'?connections.value.connections:[],connectionError:connections.status==='rejected',preflightHistory:checks.status==='fulfilled'?checks.value.items:[],historyError:checks.status==='rejected',reconciliation:reconciliation.status==='fulfilled'?reconciliation.value:null,reconciliationError:reconciliation.status==='rejected'};}
       else if(state.tab==='legend'){const [delivery,production,retention]=await Promise.all([get('/little-legend/delivery-queue'),get('/little-legend/paid-production?limit=100'),get('/little-legend/retention-operations?limit=20')]);data={...delivery,production,retention};}
       else if(state.tab==='products')data=await get('/settings');
       else if(state.tab==='dashboard'){const [overview,calendar,productScope,productMetrics,legendProduction]=await Promise.allSettled([get('/dashboard?days='+state.days),get('/finance/calendar?period=month&year='+now.getFullYear()+'&index='+(now.getMonth()+1)),get('/product-scope'),get('/product-metrics?days='+state.days),get('/little-legend/paid-production?limit=100')]);if(overview.status!=='fulfilled')throw overview.reason;if(calendar.status!=='fulfilled')throw calendar.reason;data={...overview.value,calendar:calendar.value,productScope:productScope.status==='fulfilled'?productScope.value:null,productMetrics:productMetrics.status==='fulfilled'?productMetrics.value:null,legendProduction:legendProduction.status==='fulfilled'?legendProduction.value:null};}
@@ -325,6 +396,10 @@
       if(action==='storage-bot'){
         state.storageBot=el.dataset.bot;await render();return;
       }
+      if(action==='storage-local-page'){
+        state.localStoragePage=Number(el.dataset.page);
+        await refreshLocalFiles();return;
+      }
       if(action==='storage-filter'){
         state.storageFileSearch=document.querySelector('#storage-file-search')?.value||'';
         await render();return;
@@ -369,6 +444,13 @@
     const data=Object.fromEntries(new FormData(form));const submit=form.querySelector('[type="submit"],button.primary');if(submit)submit.disabled=true;
     try{
       const type=form.dataset.form;
+      if(form.id==='storage-local-form'){
+        state.localStorageSearch=data.search.trim();
+        state.localStorageCategory=data.category;
+        state.localStorageSort=data.sort;
+        state.localStoragePage=1;
+        await refreshLocalFiles();return;
+      }
       if(form.id==='storage-connection-form'){
         const entries=[...(state.data?.connectionList||[]),data];
         await write('/storage/connections','PUT',{connections:entries});

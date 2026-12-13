@@ -18,11 +18,12 @@ def summarize(providers: list[dict[str, Any]]) -> dict[str, Any]:
         })
         bot["connections"] += 1
         good = p["status"] == "ok"
+        charge = not p.get("usage_duplicate")
         if good:
             bot["healthy"] += 1
-            if bot["object_count"] is not None:
+            if charge and bot["object_count"] is not None:
                 bot["object_count"] += p["object_count"]
-            if bot["used_bytes"] is not None:
+            if charge and bot["used_bytes"] is not None:
                 bot["used_bytes"] += p["used_bytes"]
         else:
             bot["used_bytes"] = None
@@ -37,9 +38,9 @@ def summarize(providers: list[dict[str, Any]]) -> dict[str, Any]:
         bucket["bots"].add(bot_id)
         bucket["connections"] += 1
         if good:
-            if bucket["used_bytes"] is not None:
+            if charge and bucket["used_bytes"] is not None:
                 bucket["used_bytes"] += p["used_bytes"]
-            if bucket["object_count"] is not None:
+            if charge and bucket["object_count"] is not None:
                 bucket["object_count"] += p["object_count"]
         else:
             bucket["used_bytes"] = None
