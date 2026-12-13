@@ -30,6 +30,7 @@ SLOT_BREAKFAST = "breakfast"
 SLOT_LUNCH = "lunch"
 SLOT_DINNER = "dinner"
 SLOT_OTHER = "other"
+SINGLE_MEAL_PERIODS = frozenset({MEAL_BREAKFAST, MEAL_DINNER})
 
 SKIP_WORDS = frozenset({"пас", "pass", "skip", "пропустить", "пропустити", "-", "—"})
 SURPRISE_TITLES = {"uk": "Сюрприз від шефа", "ru": "Сюрприз от повара", "en": "Chef's surprise"}
@@ -244,9 +245,11 @@ def parse_menu_plan(
     *,
     language: str = "ru",
     max_items: int = 18,
+    meal_period: str | None = None,
 ) -> list[MenuPlanEntry]:
-    """Parse one multiline message; meal headings are separators, never dishes."""
-    current_slot = SLOT_OTHER
+    """Keep single-meal orders together, while preserving legacy headings."""
+    fixed_slot = meal_period if meal_period in SINGLE_MEAL_PERIODS else None
+    current_slot = fixed_slot or SLOT_OTHER
     entries: list[MenuPlanEntry] = []
     seen: set[tuple[str, str]] = set()
     for raw in text.splitlines():
@@ -254,7 +257,7 @@ def parse_menu_plan(
             continue
         heading = _meal_heading(raw)
         if heading:
-            current_slot = heading
+            current_slot = fixed_slot or heading
             continue
         value = re.sub(r"\s+", " ", _without_list_marker(raw)).strip(" ,;–—")
         if not value or value.casefold() in SKIP_WORDS:

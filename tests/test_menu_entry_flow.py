@@ -96,6 +96,7 @@ async def test_food_product_walkthrough(monkeypatch, tmp_path, meal, style) -> N
 
         callback.data = f"menu_new:{meal}"
         await menu.create_meal_menu(callback, state, factory)
+        assert "\\n" not in message.answer.await_args.args[0]
         choices = [menu.MenuAction.unpack(value) for value in actions(message.answer)]
         assert all(choice.action == "set_mood" for choice in choices)
         mood = next(choice for choice in choices if choice.category == "family")
@@ -109,7 +110,7 @@ async def test_food_product_walkthrough(monkeypatch, tmp_path, meal, style) -> N
         await menu.prompt_menu_plan(callback, primary, state, factory)
         state.set_state.assert_awaited_with(menu.PremiumMenuStates.waiting_for_dish_list)
         state.get_data.return_value = state.update_data.await_args.kwargs
-        message.text = "Омлет\nКофе"
+        message.text = "Омлет\nОбед\nКофе"
         await menu.receive_dish_list(message, state, factory)
         assert menu.MenuAction.unpack(actions(message.answer)[0]).action == "req_cover"
 
@@ -125,5 +126,6 @@ async def test_food_product_walkthrough(monkeypatch, tmp_path, meal, style) -> N
             assert saved.visual_style == style
             assert saved.menu_mood == "festive"
             assert [item.title for item in saved.items] == ["Омлет", "Кофе"]
+            assert {item.meal_slot for item in saved.items} == {meal}
     finally:
         await engine.dispose()
