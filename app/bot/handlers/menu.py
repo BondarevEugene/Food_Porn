@@ -19,10 +19,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from html import escape as escape_title
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramNetworkError
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -61,6 +63,7 @@ from app.services.menu_portrait_guard import (
     rejected_portrait_role,
     require_menu_scene,
 )
+from app.services.menu_reprint import reprint_paid_menu
 from app.services.menu_wizard import (
     meal_label,
     parse_menu_plan,
@@ -524,6 +527,54 @@ async def resend_paid_menu(
     async with session_factory() as session:
         await MenuRepository(session).set_status(menu.id, MenuStatus.COMPLETED)
     await callback.message.answer("Оба документа повторно отправлены. 💛")
+
+
+_reprint_slot = asyncio.Semaphore(1)
+
+
+@router.message(Command("reprint"), F.chat.type == "private")
+async def reprint_menu_pdf(
+    message: Message,
+    command: CommandObject,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Send a fresh PDF copy to its owner without changing the saved order."""
+    number = (command.args or "").strip()
+    if not number.isascii() or not number.isdecimal() or not 1 <= len(number) <= 9:
+        await message.answer("Укажи номер сета, например: /reprint 143")
+        return
+    if message.from_user is None or message.chat.id != message.from_user.id:
+        return
+
+    async with session_factory() as session:
+        menu = await MenuRepository(session).get(int(number), full=True)
+    if not _owned_by(menu, message.from_user.id) or not menu.is_paid:
+        await message.answer("Готовый сет с таким номером не найден.")
+        return
+    if _reprint_slot.locked():
+        await message.answer("Уже собираю PDF. Подожди немного.")
+        return
+
+    async with _reprint_slot:
+        await message.answer("Собираю свежий PDF из сохранённых фото. Повторной оплаты не будет.")
+        try:
+            with TemporaryDirectory(prefix="menu-reprint-") as output:
+                pdf = await asyncio.to_thread(reprint_paid_menu, menu, settings, Path(output))
+                await message.bot.send_document(
+                    chat_id=message.from_user.id,
+                    document=FSInputFile(pdf, filename=f"Меню-{menu.id}-новая-вёрстка.pdf"),
+                    caption=f"Сет №{menu.id} · обновлённая вёрстка",
+                    request_timeout=180,
+                )
+        except (MenuPortraitUnavailable, OSError, ValueError):
+            logger.exception("Saved assets unavailable for menu reprint %s", menu.id)
+            await message.answer(
+                "Не удалось пересобрать PDF из сохранённых файлов. Старый PDF и заказ не изменены."
+            )
+        except Exception:
+            logger.exception("Menu reprint delivery failed for %s", menu.id)
+            await message.answer("Не удалось отправить обновлённый PDF. Заказ не изменён.")
 
 
 @router.callback_query(MenuAction.filter(F.action == "requirements"))
