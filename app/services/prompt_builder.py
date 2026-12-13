@@ -48,7 +48,10 @@ class PromptBuilder:
                 f"Art direction: {scene.art_direction}; mood: {scene.emotion}. "
                 f"Props: {scene.props}. Match the same restaurant editorial world "
                 "across all dishes in this order, with consistent light, tabletop and "
-                "color grading. Keep the plate fully visible and naturally appetizing. "
+                "color grading. Pull the camera back: show the entire dish and the full "
+                "rim of the plate, bowl or glass, with generous breathing room on all four sides. "
+                "Use warm directional light, clear tonal contrast, rich natural colors, "
+                "and realistic crisp and juicy textures; avoid muddy shadows or neon saturation. "
                 "No people, faces, hands, text, lettering, logos, watermark or border. "
                 "Square composition."
             )

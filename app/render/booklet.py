@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
@@ -408,19 +408,81 @@ class BookletRenderer:
             photo = ImageOps.contain(source, (x2 - x1, y2 - y1), Image.Resampling.LANCZOS)
         page.paste(photo, (x1 + (x2 - x1 - photo.width) // 2, y1 + (y2 - y1 - photo.height) // 2))
 
+    @staticmethod
+    def _edge_ambient(edge: Image.Image, size: tuple[int, int], color: tuple[int, int, int],
+                      *, axis: int, reverse: bool, easing: float) -> Image.Image:
+        """Carry only the edge pixels out onto the paper, never mirroring the subject."""
+        depth = size[axis]
+        def ramp(power: float) -> Image.Image:
+            alpha = [round(255 * (i / (depth - 1)) ** power) if depth > 1 else 255
+                     for i in range(depth)]
+            if reverse:
+                alpha.reverse()
+            strip = Image.frombytes("L", (depth, 1) if axis == 0 else (1, depth), bytes(alpha))
+            return strip.resize(size, Image.Resampling.NEAREST)
+
+        detail = edge.resize(size, Image.Resampling.NEAREST)
+        diffuse = edge.filter(ImageFilter.GaussianBlur(max(2, max(edge.size) // 22)))
+        ambient = Image.composite(detail, diffuse.resize(size, Image.Resampling.NEAREST), ramp(18))
+        return Image.composite(ambient, Image.new("RGB", size, color), ramp(easing))
+
+    def _paste_scene_background(
+        self, page: Image.Image, path: Path,
+        panel: tuple[int, int, int, int], protected: tuple[int, int, int, int],
+    ) -> None:
+        """Blend the atmosphere into the page outside the complete, unmasked scene.
+
+        All headings and cards remain outside the protected photo viewport.
+        Outer margins begin with the matching boundary pixels and gradually
+        become the paper color; the original complete scene is never masked.
+        """
+        x1, y1, x2, y2 = panel
+        px1, py1, px2, py2 = protected
+        with Image.open(path) as original:
+            source = ImageOps.exif_transpose(original).convert("RGB")
+            photo = ImageOps.contain(source, (px2 - px1, py2 - py1), Image.Resampling.LANCZOS)
+        width, height = photo.size
+        full_width, full_height = x2 - x1, y2 - y1
+        left = px1 - x1 + (px2 - px1 - width) // 2
+        top = py1 - y1 + (py2 - py1 - height) // 2
+        right, bottom = full_width - left - width, full_height - top - height
+
+        horizontal = Image.new("RGB", (full_width, height), self.PANEL)
+        if left:
+            left_edge = photo.crop((0, 0, 1, height))
+            horizontal.paste(self._edge_ambient(left_edge, (left, height), self.PANEL,
+                                                axis=0, reverse=False, easing=2.2), (0, 0))
+        horizontal.paste(photo, (left, 0))
+        if right:
+            right_edge = photo.crop((width - 1, 0, width, height))
+            horizontal.paste(self._edge_ambient(right_edge, (right, height), self.PANEL,
+                                                axis=0, reverse=True, easing=2.2), (left + width, 0))
+
+        backdrop = Image.new("RGB", (full_width, full_height), self.PANEL)
+        if top:
+            top_edge = horizontal.crop((0, 0, full_width, 1))
+            backdrop.paste(self._edge_ambient(top_edge, (full_width, top), self.PANEL,
+                                              axis=1, reverse=False, easing=4), (0, 0))
+        backdrop.paste(horizontal, (0, top))
+        if bottom:
+            bottom_edge = horizontal.crop((0, height - 1, full_width, height))
+            backdrop.paste(self._edge_ambient(bottom_edge, (full_width, bottom), self.PANEL,
+                                              axis=1, reverse=True, easing=4), (0, top + height))
+        page.paste(backdrop, (x1, y1))
+
     def _draw_editorial_cover(self, page, box, menu):
         x1, y1, x2, y2 = box
         pad = self._px(8)
         image_top = y1 + self._px(68)
+        self._paste_scene_background(page, Path(menu.cover_photo_path), box,
+                                     (x1, image_top, x2, y2 - pad))
         draw = ImageDraw.Draw(page)
-        draw.rectangle(box, fill=self.PANEL)
         title = self._menu_title(menu)
         self._fit_text(draw, title, (x1 + pad, y1 + self._px(13), x2 - pad, y1 + self._px(43)),
                        self._font(36, serif=True, bold=True), self.GOLD, max_lines=2, align="center")
         self._fit_text(draw, t("cover_subtitle", menu.customer.language),
                        (x1 + pad, y1 + self._px(46), x2 - pad, y1 + self._px(61)),
                        self._font(23, serif=True, italic=True), self.MUTED, max_lines=1, align="center")
-        self._paste_whole_photo(page, Path(menu.cover_photo_path), (x1, image_top, x2, y2 - pad))
 
     def _draw_inside(self, page: Image.Image, menu: Menu) -> None:
         x0, y0 = self.bleed, self.bleed
@@ -482,6 +544,9 @@ class BookletRenderer:
         )
         drinks = drinks or []
         columns = (2 if self.layout_variant in (0, 2, 4) else 3) if len(items) <= 9 else 3
+        editorial = bool(getattr(menu, "editorial_plan", None))
+        if editorial and len(items) <= 2:
+            columns = 2
         rows = (len(items) + columns - 1) // columns
         gap = self._px((3, 5, 7, 4, 6)[self.layout_variant])
         grid_x, grid_y = x1 + pad, y1 + self._px(27)
@@ -494,6 +559,9 @@ class BookletRenderer:
         grid_w, grid_h = x2 - x1 - 2 * pad, y2 - grid_y - pad - reserved
         card_w = (grid_w - gap * (columns - 1)) // columns
         card_h = min(self._px(156), (grid_h - gap * (rows - 1)) // rows) if rows else 0
+        if editorial:
+            # Fresh plates in a sparse grid still get a near-square photo well.
+            card_h = min(card_h, card_w + self._px(34))
         for index, item in enumerate(items):
             row, col = divmod(index, columns)
             if self.layout_variant in (1, 3):
@@ -597,14 +665,18 @@ class BookletRenderer:
         payment_h = self._px(6) if playful_price else 0
         caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
         photo_h = height - caption_h
-        picture = self._safe_item_image(item.image_path, width, photo_h)
-        card_bg = self.BG
+        editorial = bool(getattr(menu, "editorial_plan", None))
         caption_color = (24, 25, 26) if self.style != "dark" else (249, 243, 232)
-        card = Image.new("RGB", (width, height), card_bg)
-        card.paste(picture, (0, 0))
-        mask = Image.new("L", card.size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, fill=255)
-        page.paste(card, (x1, y1), mask)
+        if editorial:
+            dish = self._editorial_dish_image(Path(item.image_path), width, photo_h)
+            page.paste(dish, (x1 + (width - dish.width) // 2, y1 + (photo_h - dish.height) // 2))
+        else:
+            picture = self._safe_item_image(item.image_path, width, photo_h)
+            card = Image.new("RGB", (width, height), self.BG)
+            card.paste(picture, (0, 0))
+            mask = Image.new("L", card.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, fill=255)
+            page.paste(card, (x1, y1), mask)
 
         draw = ImageDraw.Draw(page)
         # Open editorial layout: captions and photography need no enclosing border.
@@ -660,14 +732,16 @@ class BookletRenderer:
         pad = self._px(8)
         columns = min(4 if len(drinks) <= 8 else 6, len(drinks))
         rows = (len(drinks) + columns - 1) // columns if columns else 0
-        card_h = 56 if rows == 1 else 43
-        photo_mm = 32 if rows == 1 else 21
+        card_h = 66 if rows == 1 else 43
+        photo_mm = 42 if rows == 1 else 21
         strip = self._px(20 + rows * card_h) if drinks else 0
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
         width = x2 - x1 - 2 * pad
-        self._paste_whole_photo(page, Path(menu.spread_photo_path),
-                               (x1 + pad, photo_top + pad, x2 - pad, photo_bottom - pad))
+        # Let the setting reach the panel edges instead of drawing an inset photo frame.
+        scene_pad = self._px(2)
+        self._paste_scene_background(page, Path(menu.spread_photo_path), box,
+                                     (x1, photo_top + scene_pad, x2, photo_bottom - scene_pad))
         if not drinks:
             return
         top = (y1 if drinks_top else photo_bottom) + pad
@@ -676,14 +750,17 @@ class BookletRenderer:
         label = {"uk": "НАПОЇ", "ru": "НАПИТКИ", "en": "DRINKS"}.get(lang, "НАПИТКИ")
         draw.text((x1 + pad, top), label, font=self._font(15, serif=True, bold=True), fill=self.GOLD)
         gap = self._px(3)
-        card_w = (width - gap * (columns - 1)) // columns
+        # One or two drinks still occupy standard card slots, not a full-width banner.
+        slots = max(3, columns)
+        card_w = (width - gap * (slots - 1)) // slots
         photo_h = self._px(photo_mm)
         prices = self._printed_prices(menu)
         for index, item in enumerate(drinks):
             row, col = divmod(index, columns)
             xx = x1 + pad + col * (card_w + gap)
             img_y = top + self._px(12 + row * card_h)
-            page.paste(self._safe_item_image(item.image_path, card_w, photo_h), (xx, img_y))
+            self._paste_whole_photo(page, Path(item.image_path),
+                                   (xx, img_y, xx + card_w, img_y + photo_h))
             self._fit_card_title(draw, display_dish_title(item.title),
                                  (xx, img_y + photo_h, xx + card_w, img_y + self._px(card_h - 10)),
                                  compact=True, text_color=self.CREAM)
@@ -821,6 +898,17 @@ class BookletRenderer:
             y = (height - foreground.height) // 2
             backdrop.paste(foreground, (x, y))
             return backdrop
+
+    def _editorial_dish_image(self, path: Path, width: int, height: int) -> Image.Image:
+        """A whole, color-corrected dish; keep the original file and aspect ratio."""
+        with Image.open(path) as original:
+            source = ImageOps.exif_transpose(original).convert("RGB")
+            food = ImageOps.contain(source, (width, height), Image.Resampling.LANCZOS)
+        strength = {"light": (1.14, 1.10, 1.02), "dark": (1.18, 1.12, 1.04),
+                    "color": (1.12, 1.09, 1.02)}[self.style]
+        food = ImageEnhance.Color(food).enhance(strength[0])
+        food = ImageEnhance.Contrast(food).enhance(strength[1])
+        return ImageEnhance.Brightness(food).enhance(strength[2])
 
     def _safe_item_image(self, path: str | None, width: int, height: int) -> Image.Image:
         if not path or not Path(path).is_file():

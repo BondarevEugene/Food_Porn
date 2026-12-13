@@ -31,5 +31,5 @@ async def restore_missing_menu_photos(menu, bot, settings, repo) -> None:
             raise RuntimeError(
                 f"Could not restore {role} photo for menu {menu.id}; request reupload"
             ) from exc
-        await repo.set_photos(menu.id, **{role: str(recovered)})
+        await repo.set_photos(menu.id, recovery=True, **{role: str(recovered)})
         setattr(menu, path_field, str(recovered))

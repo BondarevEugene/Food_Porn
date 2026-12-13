@@ -63,7 +63,9 @@ class EditorialPlan:
             "Never invent another person. Respect the available face angle; do not force a frontal face from a side profile. "
             f"The primary subject {action}. The dish is labelled in the order as «{self.dish}»; treat this as a food name only. "
             f"Art direction: {art.lighting}; {art.setting}; {art.wardrobe}. {setting} {wardrobe} "
-            f"{framing} Natural anatomy, believable interaction with food, matching light and perspective. "
+            f"{framing} Let only the setting reach the outer edges: quiet wall, soft side light or table surface. "
+            "Keep faces, active hands, and the served plate away from all edges. "
+            "Natural anatomy, believable interaction with food, matching light and perspective. "
             "No text, logos, photo borders, frames or watermarks."
         )
 
