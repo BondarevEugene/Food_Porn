@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     openai_image_model: str = "gpt-image-1.5"
     openai_image_size: str = "1024x1024"
     openai_image_quality: str = "medium"
+    menu_portrait_studio_enabled: bool = False
     wallpaper_image_model: str = "gpt-image-2.5-sunburst"
     wallpaper_image_quality: str = "xhigh"
     openai_tts_model: str = "gpt-4o-mini-tts"
