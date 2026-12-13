@@ -1034,11 +1034,12 @@ async def confirm_generation(
         if menu.status == MenuStatus.COMPLETED:
             await callback.answer("Сет уже успешно завершен.", show_alert=True)
             return
-        try:
-            require_menu_scene(pipeline.settings, menu)
-        except MenuPortraitUnavailable:
-            await callback.answer(portrait_waiting_text(menu.customer.language), show_alert=True)
-            return
+        if getattr(menu, "visual_style", None) in TREATMENTS:
+            try:
+                require_menu_scene(pipeline.settings, menu)
+            except MenuPortraitUnavailable:
+                await callback.answer(portrait_waiting_text(menu.customer.language), show_alert=True)
+                return
         if menu.status == MenuStatus.QUEUED:
             # A crashed worker can leave QUEUED forever. Lease state, not
             # QUEUED alone, determines whether another worker is active.
