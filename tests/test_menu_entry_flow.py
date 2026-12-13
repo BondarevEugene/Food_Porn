@@ -66,7 +66,7 @@ async def test_legacy_unavailable_generation_button_is_answered() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("meal,style", [("breakfast", "premium_light"), ("dinner", "premium_dark")])
+@pytest.mark.parametrize("meal,style", [("breakfast", "light"), ("breakfast", "dark"), ("dinner", "color")])
 async def test_food_product_walkthrough(monkeypatch, tmp_path, meal, style) -> None:
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'menu.db'}")
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -102,6 +102,9 @@ async def test_food_product_walkthrough(monkeypatch, tmp_path, meal, style) -> N
         state.update_data.assert_awaited_with(menu_id=mood.menu_id)
 
         await menu.select_menu_mood(callback, mood, factory)
+        treatments = [menu.MenuAction.unpack(value) for value in actions(message.answer)]
+        assert [choice.category for choice in treatments] == ["light", "dark", "color"]
+        await menu.select_menu_treatment(callback, next(choice for choice in treatments if choice.category == style), factory)
         dashboard_actions = actions(message.answer)
         primary = menu.MenuAction.unpack(dashboard_actions[0])
         assert primary.action == "bulk_items"

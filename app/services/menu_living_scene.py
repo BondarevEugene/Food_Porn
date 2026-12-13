@@ -10,6 +10,7 @@ import hashlib
 from dataclasses import dataclass
 
 from app.services.menu_art_directions import choose_direction
+from app.services.menu_editorial import ART
 
 MEAL_STYLES = {
     "breakfast": ("light", "airy sunlit spacious kitchen", "soft morning window light"),
@@ -83,7 +84,7 @@ class LivingSceneBrief:
         )
 
 
-def plan_living_scene(*, meal: str, mood: str, order_seed: str | int) -> LivingSceneBrief:
+def plan_living_scene(*, meal: str, mood: str, order_seed: str | int, treatment: str | None = None) -> LivingSceneBrief:
     """Same inputs give the same scene; different seeds offer curated variety."""
     if meal not in MEAL_STYLES:
         raise ValueError(f"Unsupported meal: {meal}")
@@ -95,6 +96,12 @@ def plan_living_scene(*, meal: str, mood: str, order_seed: str | int) -> LivingS
     key = f"living-scene:v1:{meal}:{mood}:{seed}"
     setting = _pick(SETTINGS[meal], key + ":setting")
     actions = ACTIONS[int.from_bytes(hashlib.sha256((key + ":actions").encode()).digest()[:8], "big") % len(ACTIONS)]
+    if treatment in ART:
+        theme = treatment
+        art = ART[theme]
+        base_setting, lighting = art.setting, art.lighting
+        setting = f"{meal} service"
+        wardrobe = f"{art.wardrobe}; {wardrobe}"
     direction = choose_direction(theme, key)
     return LivingSceneBrief(
         seed=seed,

@@ -47,6 +47,7 @@ from app.database.models import Customer, ItemCategory, Menu, MenuStatus
 from app.database.repositories import MenuRepository
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
+from app.services.menu_editorial import TREATMENTS
 from app.services.menu_wizard import (
     meal_label,
     parse_menu_plan,
@@ -201,9 +202,62 @@ async def select_menu_mood(
             return
         menu = await repo.get(menu.id, full=True)
     await callback.answer("Тематика сохранена")
+    if menu.visual_style not in TREATMENTS:
+        await _show_treatment(callback.message, menu)
+        return
     await callback.message.answer(
         format_premium_dashboard(menu),
         reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
+    )
+
+
+async def _show_treatment(message: Message, menu: Menu) -> None:
+    language = str(menu.customer.language)
+    choices = (
+        ("light", text_for(language, "Світла", "Светлая", "Light")),
+        ("dark", text_for(language, "Темна", "Тёмная", "Dark")),
+        ("color", text_for(language, "Кольорова", "Цветная", "Color")),
+    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=label, callback_data=MenuAction(
+            action="set_treatment", menu_id=menu.id, category=treatment,
+        ).pack())] for treatment, label in choices
+    ])
+    await message.answer(text_for(
+        language, "Яке оформлення вам до вподоби?", "Какое оформление вам нравится?", "Choose a look for your menu.",
+    ), reply_markup=keyboard)
+
+
+@router.callback_query(MenuAction.filter(F.action.in_({"choose_treatment", "set_treatment"})))
+async def select_menu_treatment(
+    callback: CallbackQuery, callback_data: MenuAction,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        repo = MenuRepository(session)
+        menu = await repo.get(callback_data.menu_id, full=True)
+        if not _owned_by(menu, callback.from_user.id):
+            await callback.answer("Заказ не найден.", show_alert=True)
+            return
+        if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
+            await callback.answer("Готовый заказ нельзя изменить.", show_alert=True)
+            return
+        if callback_data.action == "choose_treatment":
+            await callback.answer()
+            await _show_treatment(callback.message, menu)
+            return
+        if callback_data.category not in TREATMENTS:
+            await callback.answer("Неизвестное оформление.", show_alert=True)
+            return
+        try:
+            await repo.set_premium_preferences(menu.id, visual_style=callback_data.category)
+        except ValueError:
+            await callback.answer("Готовый заказ нельзя изменить.", show_alert=True)
+            return
+        menu = await repo.get(menu.id, full=True)
+    await callback.answer()
+    await callback.message.answer(
+        format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
     )
 
 
@@ -378,6 +432,10 @@ async def show_menu_edit_options(
     if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
         builder.button(text="🎭 Изменить тематику",
                        callback_data=MenuAction(action="choose_mood", menu_id=menu.id))
+        builder.button(
+            text=text_for(str(menu.customer.language), "🎨 Змінити оформлення", "🎨 Изменить оформление", "🎨 Change look"),
+            callback_data=MenuAction(action="choose_treatment", menu_id=menu.id),
+        )
     builder.button(text="⬅️ К заказу", callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id))
     builder.adjust(1)
     await callback.answer()
