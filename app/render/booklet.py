@@ -660,8 +660,8 @@ class BookletRenderer:
         pad = self._px(8)
         columns = min(4 if len(drinks) <= 8 else 6, len(drinks))
         rows = (len(drinks) + columns - 1) // columns if columns else 0
-        card_h = 56 if rows == 1 else 43
-        photo_mm = 32 if rows == 1 else 21
+        card_h = 66 if rows == 1 else 43
+        photo_mm = 42 if rows == 1 else 21
         strip = self._px(20 + rows * card_h) if drinks else 0
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
@@ -676,14 +676,17 @@ class BookletRenderer:
         label = {"uk": "НАПОЇ", "ru": "НАПИТКИ", "en": "DRINKS"}.get(lang, "НАПИТКИ")
         draw.text((x1 + pad, top), label, font=self._font(15, serif=True, bold=True), fill=self.GOLD)
         gap = self._px(3)
-        card_w = (width - gap * (columns - 1)) // columns
+        # One or two drinks still occupy standard card slots, not a full-width banner.
+        slots = max(3, columns)
+        card_w = (width - gap * (slots - 1)) // slots
         photo_h = self._px(photo_mm)
         prices = self._printed_prices(menu)
         for index, item in enumerate(drinks):
             row, col = divmod(index, columns)
             xx = x1 + pad + col * (card_w + gap)
             img_y = top + self._px(12 + row * card_h)
-            page.paste(self._safe_item_image(item.image_path, card_w, photo_h), (xx, img_y))
+            self._paste_whole_photo(page, Path(item.image_path),
+                                   (xx, img_y, xx + card_w, img_y + photo_h))
             self._fit_card_title(draw, display_dish_title(item.title),
                                  (xx, img_y + photo_h, xx + card_w, img_y + self._px(card_h - 10)),
                                  compact=True, text_color=self.CREAM)
