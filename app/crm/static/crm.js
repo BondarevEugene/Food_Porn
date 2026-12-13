@@ -234,14 +234,14 @@
         '</thead><tbody>'+reconcileRows+'</tbody></table></div>':
         '<p class="sub">'+(reconciliation?.status==='complete'?'Расхождений не обнаружено.':'Нет подтверждённых результатов сверки.')+'</p>')+
       '</section>';
-    const connectionRows = (data.connectionList||[]).map((c,i)=>
+    const editorConnectionRows = (data.connectionList||[]).map((c,i)=>
       '<tr><td>'+esc(c.bot_id)+'</td><td>'+esc(c.name)+'</td>'+
       '<td>'+esc(c.prefix)+'</td><td><button class="secondary" data-action="storage-remove-connection" data-index="'+i+'">✕ Убрать</button></td></tr>').join('');
     const connectionEditor = '<details class="panel"><summary>⚙ Управление подключениями · Neon</summary>'+
       '<p class="sub">Добавляйте подключения по именам переменных Railway. Секретные ключи здесь вводить нельзя.</p>'+
       (data.connectionError?'<p role="alert">Не удалось загрузить настройки подключений.</p>':'')+
       '<div style="overflow-x:auto"><table><thead><tr><th>Бот</th><th>Подключение</th><th>Префикс</th><th></th></tr></thead><tbody>'+
-      connectionRows+'</tbody></table></div>'+
+      editorConnectionRows+'</tbody></table></div>'+
       '<form id="storage-connection-form"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">'+
       [['bot_id','Код бота (food_porn)'],['name','Название подключения'],['prefix','Префикс (food-porn/)'],
       ['endpoint_env','ENV адреса S3'],['bucket_env','ENV бакета'],['region_env','ENV региона'],
