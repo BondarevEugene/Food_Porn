@@ -74,23 +74,57 @@ async def enqueue_writer_job(job: WriterJob) -> WriterJob:
     return job
 
 
-async def claim_next_writer_job(policy: JobPolicy) -> WriterJob | None:
-    """Claim one job using SKIP LOCKED for multi-worker concurrency."""
-    now = datetime.now(UTC)
+async def snapshot_fresh_writer_jobs(
+    *, story_id: int, max_jobs: int,
+) -> tuple[str, ...]:
+    """Read bounded IDs only; never print story or owner details."""
     async with async_session_maker() as session:
         rows = (await session.execute(
-            select(writer_jobs)
+            select(writer_jobs.c.job_id, writer_jobs.c.status)
+            .where(writer_jobs.c.story_id == story_id)
             .where(writer_jobs.c.status.in_([
-                JobStatus.QUEUED.value,
-                JobStatus.RETRY_WAIT.value,
-                JobStatus.RUNNING.value,
+                JobStatus.QUEUED.value, JobStatus.RUNNING.value, JobStatus.RETRY_WAIT.value,
             ]))
-            .order_by(writer_jobs.c.created_at)
-            .with_for_update(skip_locked=True)
-            .limit(50)
+            .order_by(writer_jobs.c.created_at, writer_jobs.c.job_id)
+            .limit(max_jobs + 1)
+        )).all()
+    if len(rows) > max_jobs:
+        raise ValueError("Story queue exceeds the authorized chapter limit")
+    if any(status != JobStatus.QUEUED.value for _, status in rows):
+        raise ValueError("Story queue already has active or retrying work")
+    return tuple(job_id for job_id, _ in rows)
+
+
+async def claim_next_writer_job(
+    policy: JobPolicy, *, story_id: int | None = None, job_id: str | None = None,
+) -> WriterJob | None:
+    """Claim one job using SKIP LOCKED for multi-worker concurrency."""
+    if (story_id is None) != (job_id is None):
+        raise ValueError("Scoped claim requires both story and job")
+    now = datetime.now(UTC)
+    statement = select(writer_jobs)
+    if story_id is None:
+        statement = statement.where(writer_jobs.c.status.in_([
+            JobStatus.QUEUED.value,
+            JobStatus.RETRY_WAIT.value,
+            JobStatus.RUNNING.value,
+        ]))
+    else:
+        statement = statement.where(
+            writer_jobs.c.story_id == story_id, writer_jobs.c.job_id == job_id,
+            writer_jobs.c.status == JobStatus.QUEUED.value,
+        )
+    async with async_session_maker() as session:
+        rows = (await session.execute(
+            statement.order_by(writer_jobs.c.created_at).with_for_update(skip_locked=True).limit(50)
         )).mappings().all()
         for row in rows:
             job = WriterJob.model_validate_json(row["payload"])
+            if story_id is not None and (
+                job.story_id != story_id or job.job_id != job_id
+                or job.owner_id != row["owner_id"] or job.attempt != 0
+            ):
+                raise ValueError("Scoped job payload does not match a fresh queue record")
             try:
                 claimed = claim_job(
                     job, token=secrets.token_urlsafe(32),
