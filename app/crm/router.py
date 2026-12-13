@@ -31,7 +31,13 @@ from app.crm import (
 )
 from app.crm.login_tickets import consume_crm_login_ticket
 from app.crm.models import Audit, CustomerNote, Expense, Integration
-from app.crm.security import _crm_session_identity, crm_identity, decrypt_credentials, encrypt_credentials, require_owner
+from app.crm.security import (
+    _crm_session_identity,
+    crm_identity,
+    decrypt_credentials,
+    encrypt_credentials,
+    require_owner,
+)
 from app.database.models import AppSetting, Customer, WallpaperOrder
 from app.database.session import async_session_maker
 from app.little_legend.retention_alert_state import alert_delivery_status
