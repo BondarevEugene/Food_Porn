@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     openai_image_size: str = "1024x1024"
     openai_image_quality: str = "medium"
     menu_portrait_studio_enabled: bool = False
+    menu_portrait_test_order_ids: Annotated[tuple[int, ...], NoDecode] = ()
     wallpaper_image_model: str = "gpt-image-2.5-sunburst"
     wallpaper_image_quality: str = "xhigh"
     openai_tts_model: str = "gpt-4o-mini-tts"
@@ -199,7 +200,7 @@ class Settings(BaseSettings):
             query["ssl"] = ssl_mode
         return url.set(query=query).render_as_string(hide_password=False)
 
-    @field_validator("admin_telegram_ids", "crm_vip_telegram_ids", "free_generation_telegram_ids", mode="before")
+    @field_validator("admin_telegram_ids", "crm_vip_telegram_ids", "free_generation_telegram_ids", "menu_portrait_test_order_ids", mode="before")
     @classmethod
     def parse_admin_ids(cls, value: object) -> tuple[int, ...]:
         if value in (None, "", (), []):

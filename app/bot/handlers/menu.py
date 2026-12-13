@@ -48,6 +48,11 @@ from app.database.repositories import MenuRepository
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
 from app.services.menu_editorial import TREATMENTS
+from app.services.menu_portrait_guard import (
+    MenuPortraitUnavailable,
+    portrait_waiting_text,
+    require_menu_scene,
+)
 from app.services.menu_wizard import (
     meal_label,
     parse_menu_plan,
@@ -1028,6 +1033,11 @@ async def confirm_generation(
             return
         if menu.status == MenuStatus.COMPLETED:
             await callback.answer("Сет уже успешно завершен.", show_alert=True)
+            return
+        try:
+            require_menu_scene(pipeline.settings, menu)
+        except MenuPortraitUnavailable:
+            await callback.answer(portrait_waiting_text(menu.customer.language), show_alert=True)
             return
         if menu.status == MenuStatus.QUEUED:
             # A crashed worker can leave QUEUED forever. Lease state, not

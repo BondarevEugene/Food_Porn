@@ -45,6 +45,15 @@ from app.services.image_generation import ImageGenerationService
 from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_photo_recovery import restore_missing_menu_photos
+from app.services.menu_portrait_guard import (
+    ROLES,
+    MenuPortraitUnavailable,
+    apply_menu_scene_images,
+    menu_scene_enabled,
+    portrait_waiting_text,
+    require_menu_scene,
+    validate_scene_file,
+)
 from app.services.menu_premium import portrait_prompt
 from app.services.menu_premium import progress_text as menu_progress_text
 from app.services.menu_processing_lease import MenuProcessingLease
@@ -168,7 +177,9 @@ class MenuPipeline:
                 logger.error(f"Menu ID:{menu_id} not found in database.")
                 return
 
+            language = menu.customer.language
             try:
+                require_menu_scene(self.settings, menu)
                 if self.settings.use_mock_images:
                     raise RuntimeError("USE_MOCK_IMAGES=true: настоящие фотографии отключены. Установите false в .env")
                 # Restore missing uploads before any billable AI operation.
@@ -212,8 +223,8 @@ class MenuPipeline:
                         treatment=treatment,
                     )
                 portrait_paths = {}
-                if self.settings.menu_portrait_studio_enabled:
-                    for role in ("cover", "spread"):
+                if menu_scene_enabled(self.settings, menu):
+                    for role in ROLES:
                         await lease.assert_owned()
                         source = Path(getattr(menu, f"{role}_photo_path"))
                         prompt = editorial.prompt(
@@ -227,14 +238,20 @@ class MenuPipeline:
                             identity.update(prompt.encode())
                             filename = f"editorial_{identity.hexdigest()[:24]}_{role}.jpg"
                         destination = self.settings.uploads_dir / str(menu.id) / filename
-                        portrait_paths[role] = await self.image_service.edit_portrait(
-                            source, prompt,
-                            destination,
-                            customer_id=customer_telegram_id,
-                            order_id=menu.id,
-                            role=role,
-                        )
+                        try:
+                            output = await self.image_service.edit_portrait(
+                                source, prompt, destination,
+                                customer_id=customer_telegram_id, order_id=menu.id, role=role,
+                            )
+                            if editorial:
+                                validate_scene_file(Path(output), source, destination=destination)
+                        except Exception as exc:
+                            if editorial:
+                                raise MenuPortraitUnavailable("Portrait Studio could not prepare a scene") from exc
+                            raise
+                        portrait_paths[role] = Path(output)
                         await lease.assert_owned()
+                    logger.info("Menu portrait scenes ready: menu=%s roles=%s", menu_id, ",".join(portrait_paths))
                 # Шаг 1: Генерация изображений блюд с защитой от дублирования
                 dishes_total = sum(1 for item in menu.items if item.title != "—")
                 dishes_done = 0
@@ -326,9 +343,7 @@ class MenuPipeline:
                 # Resolve every ORM attribute on the event loop before the
                 # CPU-bound Pillow/ReportLab renderer enters its worker thread.
                 render_input = menu_render_snapshot(menu)
-                for role, portrait_path in portrait_paths.items():
-                    setattr(render_input, f"{role}_photo_path", str(portrait_path))
-                render_input.editorial_plan = editorial
+                apply_menu_scene_images(render_input, portrait_paths, editorial)
                 if scene is not None:
                     render_input.visual_style = scene.visual_theme
                     render_input.design_preset = scene.art_direction
@@ -670,6 +685,8 @@ class MenuPipeline:
                                 "Комплект подготовлен, но доставка не завершилась. "
                                 "Ваш оплаченный заказ сохранён; повторная оплата не требуется."
                                 if failure_status == MenuStatus.PARTIAL_SUCCESS
+                                else portrait_waiting_text(language)
+                                if isinstance(proc_exc, MenuPortraitUnavailable)
                                 else "Не удалось подготовить полный комплект. "
                                      "Если оплата уже прошла, не оплачивайте повторно; "
                                      "обратитесь в поддержку."
