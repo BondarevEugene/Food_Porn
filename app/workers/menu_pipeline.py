@@ -62,6 +62,30 @@ from app.services.wayforpay import WayForPayService
 logger = logging.getLogger(__name__)
 
 
+
+def menu_progress_text(language: str, stage: str, done: int = 0, total: int = 0) -> str:
+    """Customer-facing milestones, separate from operational logs."""
+    lang = str(language).lower()
+    if lang in ("uk", "ua", "ukrainian"):
+        messages = {
+            "artwork": f"🍽 Створюємо атмосферу\n\nОформлено {done} з {total} страв. Продовжуємо роботу над вашим меню.",
+            "recipes": "✦ Смак у кожній деталі\n\nІлюстрації готові. Готуємо рецепти та список покупок.",
+            "print": "✨ Останні штрихи\n\nОформлюємо ваше персональне меню та готуємо його до друку.",
+        }
+    elif lang in ("en", "english"):
+        messages = {
+            "artwork": f"🍽 Setting the scene\n\n{done} of {total} dish illustrations are ready. Your menu is taking shape.",
+            "recipes": "✦ Every delicious detail\n\nThe illustrations are ready. We are preparing recipes and a shopping list.",
+            "print": "✨ Finishing touches\n\nWe are arranging your personalised menu and preparing it for print.",
+        }
+    else:
+        messages = {
+            "artwork": f"🍽 Создаём атмосферу\n\nОформлено {done} из {total} блюд. Ваше меню постепенно обретает форму.",
+            "recipes": "✦ Вкус в каждой детали\n\nИллюстрации готовы. Подготавливаем рецепты и список покупок.",
+            "print": "✨ Последние штрихи\n\nОформляем ваше персональное меню и готовим его к печати.",
+        }
+    return messages[stage]
+
 class MenuPipeline:
     def __init__(self, bot, settings: Settings, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self.bot = bot
@@ -134,7 +158,7 @@ class MenuPipeline:
         try:
             await asyncio.wait_for(
                 self.bot.send_message(
-                    chat_id=chat_id, text=f"🍽 Сет #{menu_id}: {text}"
+                    chat_id=chat_id, text=text
                 ),
                 timeout=8,
             )
@@ -162,6 +186,7 @@ class MenuPipeline:
                 validate_customer_photos(menu)
                 customer_telegram_id = menu.customer.telegram_user_id
                 is_telegram = menu.source_channel == "telegram"
+                language = getattr(menu.customer, "language", "uk") or "uk"
                 username = None
                 if is_telegram and customer_telegram_id not in (
                     *self.settings.admin_telegram_ids, *self.settings.free_generation_telegram_ids,
@@ -225,8 +250,7 @@ class MenuPipeline:
                         ):
                             await self._notify_menu_progress(
                                 customer_telegram_id, menu_id,
-                                f"готовы изображения {dishes_done}/{dishes_total}. "
-                                "Продолжаю создание…",
+                                menu_progress_text(language, "artwork", dishes_done, dishes_total),
                             )
                     except Exception as img_exc:
                         logger.error(f"Image generation failed for item {item.id}: {img_exc}")
@@ -242,11 +266,10 @@ class MenuPipeline:
                 if is_telegram and customer_telegram_id:
                     await self._notify_menu_progress(
                         customer_telegram_id, menu_id,
-                        "изображения блюд готовы. Готовлю рецепты и PDF…",
+                        menu_progress_text(language, "recipes"),
                     )
 
                 # Шаг 2: Генерация рецептов через LLM или локальный фоллбэк
-                language = getattr(menu.customer, "language", "uk") or "uk"
                 cached_details, missing_titles = split_recipe_work(menu.items)
                 menu_details = dict(cached_details)
                 if missing_titles:
@@ -275,6 +298,10 @@ class MenuPipeline:
                 if scene is not None:
                     render_input.visual_style = scene.visual_theme
                     render_input.design_preset = scene.art_direction
+                if is_telegram and customer_telegram_id:
+                    await self._notify_menu_progress(
+                        customer_telegram_id, menu_id, menu_progress_text(language, "print"),
+                    )
                 rendered_artifacts = await asyncio.to_thread(
                     self.renderer.render, render_input
                 )
