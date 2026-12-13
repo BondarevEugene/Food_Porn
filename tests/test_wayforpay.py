@@ -372,206 +372,41 @@ async def test_wayforpay_does_not_override_stars_wallpaper_payment() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("provider_owns_order", "expected_delivery", "expected_alert"),
-    [
-        (True, True, False),
-        (False, False, True),
-    ],
+    ("owner", "delivered", "sandbox", "queued"),
+    [(True, False, False, True), (False, False, False, False),
+     (True, True, False, False), (True, False, True, False)],
 )
-async def test_wayforpay_new_approved_payment_delivery(
-    monkeypatch, provider_owns_order, expected_delivery, expected_alert
+async def test_wayforpay_fallback_only_queues_unshipped_paid_order(
+    monkeypatch, owner, delivered, sandbox, queued
 ) -> None:
-    """Перевірка нової оплати: доставка лише власнику замовлення."""
     from app.bot.handlers import wayforpay as handler
 
-    attempt = payment()
+    attempt = payment(
+        status="approved", test_mode=sandbox, delivery_due_at=None,
+        delivery_sent_at=datetime.now(UTC) if delivered else None,
+    )
     callback = SimpleNamespace(
         data="check_wayforpay:7",
         from_user=SimpleNamespace(id=12345),
-        message=SimpleNamespace(answer=AsyncMock()),
         answer=AsyncMock(),
     )
-    session = SimpleNamespace()
+    session = SimpleNamespace(commit=AsyncMock())
     factory = Mock()
     factory.return_value.__aenter__ = AsyncMock(return_value=session)
     factory.return_value.__aexit__ = AsyncMock(return_value=None)
-
     monkeypatch.setattr(
-        handler.WayForPayPaymentRepository,
-        "get_for_user",
-        AsyncMock(return_value=attempt),
+        handler.WayForPayPaymentRepository, "get_for_user", AsyncMock(return_value=attempt)
     )
     monkeypatch.setattr(
-        handler.WayForPayService, "check_status",
-        AsyncMock(return_value={"transactionStatus": "Approved"}),
+        handler, "wayforpay_entitlement_is_active", AsyncMock(return_value=owner)
     )
-
-    async def approve(session_arg, payment_arg, payload):
-        payment_arg.status = "approved"
-        return provider_owns_order
-
-    monkeypatch.setattr(handler, "apply_verified_payment", approve)
-    deliver = AsyncMock(return_value=True)
-    monkeypatch.setattr(handler, "_deliver_menu", deliver)
 
     await handler.check_wayforpay(callback, settings(), factory)
 
-    assert deliver.await_count == int(expected_delivery)
-    assert callback.answer.await_args.kwargs.get("show_alert", False) == expected_alert
-
-
-@pytest.mark.asyncio
-async def test_wayforpay_repeated_approval_checks_entitlement(monkeypatch) -> None:
-    """Повторний запит не повинен видавати файли чужої спроби оплати."""
-    from app.bot.handlers import wayforpay as handler
-
-    attempt = payment(status="approved")
-    callback = SimpleNamespace(
-        data="check_wayforpay:7",
-        from_user=SimpleNamespace(id=12345),
-        message=SimpleNamespace(answer=AsyncMock()),
-        answer=AsyncMock(),
-    )
-    factory = Mock()
-    factory.return_value.__aenter__ = AsyncMock(return_value=SimpleNamespace())
-    factory.return_value.__aexit__ = AsyncMock(return_value=None)
-    monkeypatch.setattr(
-        handler.WayForPayPaymentRepository,
-        "get_for_user",
-        AsyncMock(return_value=attempt),
-    )
-    entitlement = AsyncMock(return_value=False)
-    deliver = AsyncMock(return_value=True)
-    monkeypatch.setattr(handler, "wayforpay_entitlement_is_active", entitlement)
-    monkeypatch.setattr(handler, "_deliver_menu", deliver)
-
-    await handler.check_wayforpay(callback, settings(), factory)
-
-    entitlement.assert_awaited_once()
-    deliver.assert_not_awaited()
-    assert callback.answer.await_args.kwargs["show_alert"] is True
-
-
-@pytest.mark.asyncio
-async def test_wayforpay_missing_files_reports_delivery_failure(monkeypatch) -> None:
-    """Підтверджена оплата без готових файлів не вважається доставкою."""
-    from app.bot.handlers import wayforpay as handler
-
-    attempt = payment(status="approved")
-    callback = SimpleNamespace(
-        data="check_wayforpay:7",
-        from_user=SimpleNamespace(id=12345),
-        message=SimpleNamespace(answer=AsyncMock()),
-        answer=AsyncMock(),
-    )
-    factory = Mock()
-    factory.return_value.__aenter__ = AsyncMock(return_value=SimpleNamespace())
-    factory.return_value.__aexit__ = AsyncMock(return_value=None)
-    monkeypatch.setattr(
-        handler.WayForPayPaymentRepository,
-        "get_for_user",
-        AsyncMock(return_value=attempt),
-    )
-    monkeypatch.setattr(
-        handler, "wayforpay_entitlement_is_active", AsyncMock(return_value=True)
-    )
-    monkeypatch.setattr(handler, "_deliver_menu", AsyncMock(return_value=False))
-
-    await handler.check_wayforpay(callback, settings(), factory)
-
-    assert callback.answer.await_args.kwargs["show_alert"] is True
-    assert "файли" in callback.answer.await_args.args[0]
-
-
-@pytest.mark.asyncio
-async def test_wayforpay_telegram_delivery_failure_can_retry(monkeypatch) -> None:
-    """Помилка Telegram не скасовує оплату; повторний запит доставляє файли."""
-    from aiogram.exceptions import TelegramNetworkError
-
-    from app.bot.handlers import wayforpay as handler
-
-    attempt = payment(status="approved")
-    callback = SimpleNamespace(
-        data="check_wayforpay:7",
-        from_user=SimpleNamespace(id=12345),
-        message=SimpleNamespace(answer=AsyncMock()),
-        answer=AsyncMock(),
-    )
-    factory = Mock()
-    factory.return_value.__aenter__ = AsyncMock(return_value=SimpleNamespace())
-    factory.return_value.__aexit__ = AsyncMock(return_value=None)
-    monkeypatch.setattr(
-        handler.WayForPayPaymentRepository,
-        "get_for_user",
-        AsyncMock(return_value=attempt),
-    )
-    entitlement = AsyncMock(return_value=True)
-    monkeypatch.setattr(handler, "wayforpay_entitlement_is_active", entitlement)
-    deliver = AsyncMock(
-        side_effect=[
-            TelegramNetworkError(method=Mock(), message="Temporary network failure"),
-            True,
-        ]
-    )
-    monkeypatch.setattr(handler, "_deliver_menu", deliver)
-
-    await handler.check_wayforpay(callback, settings(), factory)
-    assert attempt.status == "approved"
-    assert callback.answer.await_args.kwargs["show_alert"] is True
-    assert "Повторіть" in callback.answer.await_args.args[0]
-
-    callback.answer.reset_mock()
-    await handler.check_wayforpay(callback, settings(), factory)
-    assert attempt.status == "approved"
-    assert deliver.await_count == 2
-    assert entitlement.await_count == 2
-    assert callback.answer.await_args.kwargs.get("show_alert", False) is False
-
-
-@pytest.mark.asyncio
-async def test_wayforpay_second_menu_document_failure_is_retryable(
-    monkeypatch, tmp_path
-) -> None:
-    """Часткова доставка не змінює оплату та дозволяє повторну відправку."""
-    from aiogram.exceptions import TelegramNetworkError
-
-    from app.bot.handlers import wayforpay as handler
-    from app.database.models import FileKind
-
-    pdf = tmp_path / "menu.pdf"
-    recipe = tmp_path / "recipe.pdf"
-    pdf.write_bytes(b"pdf")
-    recipe.write_bytes(b"recipe")
-    menu = SimpleNamespace(
-        is_paid=True,
-        customer=SimpleNamespace(telegram_user_id=12345),
-        files=[
-            SimpleNamespace(kind=FileKind.PRINT_PDF, path=str(pdf)),
-            SimpleNamespace(kind=FileKind.RECIPE_SHEET, path=str(recipe)),
-        ],
-    )
-    monkeypatch.setattr(
-        handler.MenuRepository, "get", AsyncMock(return_value=menu)
-    )
-    callback = SimpleNamespace(
-        from_user=SimpleNamespace(id=12345),
-        message=SimpleNamespace(
-            answer_document=AsyncMock(
-                side_effect=[
-                    None,
-                    TelegramNetworkError(method=Mock(), message="Temporary network failure"),
-                    None,
-                    None,
-                ]
-            )
-        ),
-    )
-    with pytest.raises(TelegramNetworkError):
-        await handler._deliver_menu(callback, 17, SimpleNamespace())
-
-    assert menu.is_paid is True
-    assert await handler._deliver_menu(callback, 17, SimpleNamespace()) is True
-    assert callback.message.answer_document.await_count == 4
+    assert (attempt.delivery_due_at is not None) is queued
+    assert session.commit.await_count == int(queued)
+    if delivered:
+        assert "вже надіслано" in callback.answer.await_args.args[0]
 
 
 @pytest.mark.asyncio

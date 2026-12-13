@@ -14,24 +14,17 @@ Responsibilities:
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from pathlib import Path
+from datetime import UTC, datetime
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramAPIError
-from aiogram.types import CallbackQuery, FSInputFile
+from aiogram.types import CallbackQuery
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.database.models import FileKind
-from app.database.repositories import (
-    MenuRepository,
-    WallpaperOrderRepository,
-    WayForPayPaymentRepository,
-)
-from app.services.print_bundle import create_print_bundle
+from app.database.repositories import WayForPayPaymentRepository
 from app.services.wayforpay import (
+    WAYFORPAY_AUTO_DELIVERY_PRODUCTS,
     WayForPayService,
     apply_verified_payment,
     wayforpay_entitlement_is_active,
@@ -39,53 +32,6 @@ from app.services.wayforpay import (
 
 logger = logging.getLogger(__name__)
 router = Router(name="wayforpay")
-
-
-async def _deliver_menu(callback: CallbackQuery, menu_id: int, session: AsyncSession) -> bool:
-    menu = await MenuRepository(session).get(menu_id, full=True)
-    if menu is None or menu.customer.telegram_user_id != callback.from_user.id or not menu.is_paid:
-        return False
-    files = {file.kind: Path(file.path) for file in menu.files}
-    pdf = files.get(FileKind.PRINT_PDF)
-    recipe = files.get(FileKind.RECIPE_SHEET)
-    if pdf is None or recipe is None or not pdf.is_file() or not recipe.is_file():
-        return False
-    await callback.message.answer_document(
-        FSInputFile(str(pdf)), caption="Ваш готовий електронний буклет 💛"
-    )
-    await callback.message.answer_document(
-        FSInputFile(str(recipe)), caption="Рецепти та список покупок"
-    )
-    return True
-
-
-async def _deliver_wallpaper(
-    callback: CallbackQuery, order_id: int, session: AsyncSession, settings: Settings
-) -> bool:
-    order = await WallpaperOrderRepository(session).get_for_user(order_id, callback.from_user.id)
-    if order is None or not order.paid:
-        return False
-    mobile, desktop = Path(order.mobile_path), Path(order.desktop_path)
-    if not mobile.is_file() or not desktop.is_file():
-        return False
-    await callback.message.answer_document(FSInputFile(str(mobile)), caption="Заставка для телефона 💛")
-    await callback.message.answer_document(FSInputFile(str(desktop)), caption="Заставка для комп’ютера 💛")
-    try:
-        archive = await asyncio.to_thread(
-            create_print_bundle,
-            order.id,
-            mobile,
-            desktop,
-            width_mm=settings.print_poster_width_mm,
-            height_mm=settings.print_poster_height_mm,
-            dpi=settings.print_dpi,
-        )
-        await callback.message.answer_document(
-            FSInputFile(str(archive)), caption="Архів для друкарні"
-        )
-    except Exception:
-        logger.exception("Could not create WayForPay print bundle for order %s", order.id)
-    return True
 
 
 @router.callback_query(F.data.startswith("check_wayforpay:"))
@@ -110,6 +56,10 @@ async def check_wayforpay(
         if payment.status != "approved":
             try:
                 payload = await WayForPayService(settings).check_status(payment)
+                payment = await repository.get_for_user(payment_id, callback.from_user.id, lock=True)
+                if payment is None:
+                    await callback.answer("Платіж WayForPay не знайдено.", show_alert=True)
+                    return
                 owns_order = await apply_verified_payment(session, payment, payload)
             except Exception:
                 logger.exception(
@@ -141,54 +91,35 @@ async def check_wayforpay(
             )
             return
 
-        if not payment.grants_entitlement:
-            await callback.message.answer("Тестовий платіж WayForPay підтверджено.")
-            await callback.answer()
+        if payment.test_mode or not payment.grants_entitlement:
+            await callback.answer("Тестовий платіж WayForPay підтверджено.")
             return
 
-        try:
-            reference_id = int(payment.reference_id)
-        except (TypeError, ValueError):
-            logger.error("Invalid WayForPay reference for payment %s", payment.id)
+        if payment.product not in WAYFORPAY_AUTO_DELIVERY_PRODUCTS:
             await callback.answer(
-                "Некоректний номер замовлення. Зверніться до підтримки.",
-                show_alert=True,
+                "Оплату підтверджено. Перевірте статус у картці замовлення."
             )
             return
 
-        try:
-            if payment.product == "menu":
-                delivered = await _deliver_menu(callback, reference_id, session)
-            elif payment.product == "wallpaper":
-                delivered = await _deliver_wallpaper(
-                    callback, reference_id, session, settings
-                )
-            else:
-                delivered = None
-        except TelegramAPIError:
-            logger.exception(
-                "WayForPay delivery failed for payment %s", payment.order_reference
-            )
-            delivered = False
-
-        if delivered is None:
-            logger.error(
-                "Unsupported WayForPay product %r for payment %s",
-                payment.product,
-                payment.order_reference,
-            )
-            await callback.answer(
-                "Невідомий тип замовлення. Зверніться до підтримки.",
-                show_alert=True,
-            )
+        if payment.delivery_sent_at is not None:
+            await callback.answer("Файли вже надіслано в цей чат.")
             return
 
-        if not delivered:
-            await callback.answer(
-                "Оплату підтверджено, але не всі файли вдалося надіслати. "
-                "Повторіть перевірку оплати пізніше або зверніться до підтримки.",
-                show_alert=True,
-            )
-            return
+        if payment.delivery_due_at is None:
+            # Old approved orders aren't queued on deploy. A customer may still
+            # recover their own paid order using the original button.
+            payment = await repository.get_for_user(payment_id, callback.from_user.id, lock=True)
+            if payment is None or not await wayforpay_entitlement_is_active(session, payment):
+                await callback.answer("Не вдалося знайти оплачене замовлення.", show_alert=True)
+                return
+            if payment.delivery_sent_at is not None:
+                await callback.answer("Файли вже надіслано в цей чат.")
+                return
+            if payment.delivery_due_at is None:
+                payment.delivery_due_at = datetime.now(UTC)
+                await session.commit()
 
-        await callback.answer("Оплату WayForPay підтверджено!")
+        await callback.answer(
+            "Оплату підтверджено. Бот надішле файли в цей чат. Не сплачуйте повторно.",
+            show_alert=True,
+        )

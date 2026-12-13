@@ -43,6 +43,7 @@ from app.services.factory_monitor import FactoryStorageMonitor
 from app.services.openai_costs import OpenAICostSynchronizer
 from app.services.scheduled_delivery import ScheduledDeliveryWorker
 from app.services.video_retention import VideoRetentionWorker
+from app.services.wayforpay_delivery import WayForPayDeliveryWorker
 from app.workers.menu_pipeline import MenuPipeline
 from src.payment.portmone.router import router as portmone_router
 
@@ -323,6 +324,12 @@ async def main() -> None:
             close_resource, "scheduled gift delivery", scheduled_delivery.stop
         )
         await scheduled_delivery.start()
+
+        wayforpay_delivery = WayForPayDeliveryWorker(database.session_factory, bot, settings)
+        resources.push_async_callback(
+            close_resource, "WayForPay delivery", wayforpay_delivery.stop
+        )
+        await wayforpay_delivery.start()
 
         video_retention = VideoRetentionWorker(database.session_factory)
         resources.push_async_callback(close_resource, "video retention", video_retention.stop)

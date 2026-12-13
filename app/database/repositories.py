@@ -741,15 +741,15 @@ class WayForPayPaymentRepository:
         return result.scalar_one_or_none()
 
     async def get_for_user(
-        self, payment_id: int, telegram_user_id: int
+        self, payment_id: int, telegram_user_id: int, *, lock: bool = False
     ) -> WayForPayPayment | None:
-        result = await self.session.execute(
-            select(WayForPayPayment).where(
-                WayForPayPayment.id == payment_id,
-                WayForPayPayment.telegram_user_id == telegram_user_id,
-            )
+        query = select(WayForPayPayment).where(
+            WayForPayPayment.id == payment_id,
+            WayForPayPayment.telegram_user_id == telegram_user_id,
         )
-        return result.scalar_one_or_none()
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return (await self.session.execute(query)).scalar_one_or_none()
 
     async def by_order_reference(
         self, order_reference: str, *, lock: bool = False
