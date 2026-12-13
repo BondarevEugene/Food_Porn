@@ -67,6 +67,7 @@ from app.services.menu_quality import (
     validate_menu_files,
 )
 from app.services.menu_recipe_cache import split_recipe_work
+from app.services.menu_reprint import editorial_scene_path
 from app.services.payment import PaymentService
 from app.services.portmone_sandbox import send_portmone_sandbox_offer
 from app.services.prompt_builder import PromptBuilder
@@ -240,12 +241,9 @@ class MenuPipeline:
                         ) if editorial else portrait_prompt(
                             menu.meal_period or "dinner", menu.menu_mood or "romantic", cover=role == "cover",
                         )
-                        filename = f"portrait_studio_{role}.jpg"
-                        if editorial:
-                            identity = hashlib.sha256(source.read_bytes())
-                            identity.update(prompt.encode())
-                            filename = f"editorial_{identity.hexdigest()[:24]}_{role}.jpg"
-                        destination = self.settings.uploads_dir / str(menu.id) / filename
+                        folder = self.settings.uploads_dir / str(menu.id)
+                        destination = (editorial_scene_path(source, prompt, folder, role)
+                                       if editorial else folder / f"portrait_studio_{role}.jpg")
                         try:
                             output = await self.image_service.edit_portrait(
                                 source, prompt, destination,
