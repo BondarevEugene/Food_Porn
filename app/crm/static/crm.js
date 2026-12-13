@@ -106,11 +106,13 @@
     const partial=local?.status==='partial';
     const groupCards=groups.map(g=>'<div class="storage-kpi"><span>'+esc(g.label)+'</span><strong>'+
       (partial?'≥ ':'')+storageBytes(g.bytes)+'</strong><small>Файлов: '+num(g.files)+'</small></div>').join('');
-    const items=(local?.items||[]).map(f=>'<li class="storage-local-file"><strong>'+esc(f.path)+'</strong>'+
-      '<span>'+esc(typeLabel[f.category])+' · '+storageBytes(f.bytes)+' · '+esc(date(f.modified_at))+'</span></li>').join('');
+    const items=(local?.items||[]).map((f,index)=>'<li class="storage-local-file"><strong>'+esc(f.path)+'</strong>'+
+      '<span>'+esc(typeLabel[f.category])+' · '+storageBytes(f.bytes)+' · '+esc(date(f.modified_at))+'</span>'+
+      (state.owner&&f.delete_revision?'<button type="button" class="secondary storage-delete" data-action="storage-local-delete" data-index="'+index+'">Удалить PDF</button>':'')+'</li>').join('');
     return '<section id="storage-local-panel" class="panel storage-panel storage-local-panel">'+
-      '<div class="storage-section-head"><h2>▣ Food_Porn · файлы Railway</h2><span class="sub">🔒 Файлы заказов защищены</span></div>'+
+      '<div class="storage-section-head"><h2>▣ Food_Porn · файлы Railway</h2><span class="sub">Исходные фото и активные заказы защищены</span></div>'+
       '<p class="sub">Объём файлов этого сервиса, не ёмкость всего диска.</p>'+
+      (showFiles?'<p class="sub">Можно удалить печатный PDF завершённого сета. Остальные файлы доступны только для просмотра.</p>':'')+
       (data.localFilesError?'<p role="alert">Локальные файлы пока недоступны.</p>':'')+
       (partial?'<p role="status">⚠ Сканирование неполное. Показан найденный минимум.</p>':'')+
       (groups.length?'<div class="storage-kpis storage-local-kpis">'+groupCards+'</div>':'')+
@@ -426,6 +428,18 @@
           '</tbody></table></div><button class="secondary" data-action="close-dialog">Закрыть</button>');
         return;
       }
+      if(action==='storage-local-delete'){
+        const file=state.data?.localFiles?.items?.[Number(el.dataset.index)];
+        if(!state.owner||!file?.delete_revision)return;
+        showDialog('<h2>Удалить PDF с диска Railway?</h2><p class="storage-delete-name">'+esc(file.path)+
+          ' · '+storageBytes(file.bytes)+'</p><p>Сначала сохраните копию из Telegram. Уже отправленный файл останется в чате, но бот не сможет повторно отправить эту копию из истории. Заказ, оплата, рецепты и фото останутся на месте.</p>'+
+          '<form data-form="storage-local-delete"><input type="hidden" name="path" value="'+esc(file.path)+
+          '"><input type="hidden" name="revision" value="'+esc(file.delete_revision)+
+          '"><label>Введите УДАЛИТЬ <input name="confirmation" required pattern="УДАЛИТЬ" maxlength="7" autocomplete="off"></label>'+
+          '<div class="form-footer"><button type="button" class="secondary" data-action="close-dialog">Отмена</button>'+
+          '<button type="submit" class="secondary storage-delete">Удалить PDF</button></div></form>');
+        return;
+      }
       if(action==='storage-cleanup'){if(!window.confirm('Удалить только временные файлы gift_scratch старше 24 часов?'))return;const result=await write('/storage/cleanup','POST',{});toast('Удалено временных файлов: '+result.deleted);await render();return;}
       if(action==='prev'||action==='next'){state.page+=action==='next'?1:-1;await render();return;}
       if(action==='close-dialog'){closeDialog();return;}
@@ -450,6 +464,11 @@
         state.localStorageSort=data.sort;
         state.localStoragePage=1;
         await refreshLocalFiles();return;
+      }
+      if(type==='storage-local-delete'){
+        const result=await write('/storage/local/delete','POST',data);
+        closeDialog();toast('PDF удалён · '+storageBytes(result.reclaimed_bytes));
+        await render();return;
       }
       if(form.id==='storage-connection-form'){
         const entries=[...(state.data?.connectionList||[]),data];

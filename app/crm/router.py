@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import secrets
 import shutil
@@ -15,7 +16,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
@@ -40,7 +41,7 @@ from app.crm.security import (
     encrypt_credentials,
     require_owner,
 )
-from app.database.models import AppSetting, Customer, WallpaperOrder
+from app.database.models import AppSetting, Customer, Menu, MenuStatus, WallpaperOrder
 from app.database.session import async_session_maker
 from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
@@ -48,6 +49,7 @@ from app.services.gift_cleanup import cleanup_scratch
 from app.services.payment import PaymentService
 from app.services.settings_service import PRODUCT_KEYS, PRODUCT_MODES, product_modes
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/crm", tags=["Mini CRM"])
 STATIC = Path(__file__).with_name("static")
 Identity = Annotated[dict, Depends(crm_identity)]
@@ -173,12 +175,65 @@ async def local_storage_inventory(
 ):
     require_owner(identity)
     try:
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             local_storage.inventory, get_settings().storage_root,
             page=page, search=search, category=category, sort=sort,
         )
     except OSError as exc:
         raise HTTPException(503, "Локальные файлы Railway временно недоступны") from exc
+
+    candidates = {i["path"]: local_storage.print_pdf_order(i["path"])
+                  for i in result["items"] if i["delete_revision"]}
+    if candidates:
+        async with async_session_maker() as session:
+            eligible = set(await session.scalars(
+                _deletable_menu_ids().where(Menu.id.in_(candidates.values())),
+            ))
+        for item in result["items"]:
+            if candidates.get(item["path"]) not in eligible:
+                item["delete_revision"] = None
+    return result
+
+
+def _deletable_menu_ids():
+    return select(Menu.id).where(
+        Menu.status == MenuStatus.COMPLETED,
+        or_(Menu.processing_lease_until.is_(None), Menu.processing_lease_until <= datetime.now(UTC)),
+    )
+
+
+class LocalPrintDelete(Payload):
+    path: str = Field(max_length=128)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmation: Literal["УДАЛИТЬ"]
+
+
+@router.post("/api/storage/local/delete")
+async def delete_local_print(payload: LocalPrintDelete, identity: Identity):
+    require_owner(identity)
+    order_id = local_storage.print_pdf_order(payload.path)
+    if order_id is None:
+        raise HTTPException(423, "Можно удалить только печатный PDF завершённого меню")
+    async with async_session_maker() as session:
+        eligible = await session.scalar(_deletable_menu_ids().where(Menu.id == order_id).with_for_update())
+        if eligible is None:
+            raise HTTPException(423, "Сет не завершён или сейчас обрабатывается")
+        service.audit(session, identity["actor"], "storage.local.delete_print", {"menu_id": order_id})
+        await session.flush()
+        try:
+            freed = await asyncio.to_thread(
+                local_storage.delete_print_pdf, get_settings().storage_root, payload.path, payload.revision,
+            )
+        except (FileNotFoundError, FileExistsError) as exc:
+            raise HTTPException(409, "Файл изменился или уже удалён. Обновите список.") from exc
+        except OSError as exc:
+            raise HTTPException(423, "Файл защищён или недоступен для удаления") from exc
+        try:
+            await session.commit()
+        except Exception:
+            # The file is already gone. Do not report that deletion failed.
+            logger.exception("Local print PDF for menu %s deleted; CRM audit commit failed", order_id)
+    return {"deleted": 1, "reclaimed_bytes": freed}
 
 
 class R2DeleteRequest(BaseModel):
