@@ -158,6 +158,11 @@ def _legend_home(lang: str, studio_url: str | None, *, expanded: bool):
 
 @router.callback_query(F.data == "prod_little_legend")
 async def open_little_legend(callback: CallbackQuery) -> None:
+    from app.services.settings_service import product_available
+
+    if not await product_available("little_legend", callback.from_user.id):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
     lang = await little_legend_language(callback.from_user)
     studio_url = little_legend_studio_url(get_settings().miniapp_url)
     message, keyboard = _legend_home(lang, studio_url, expanded=False)
