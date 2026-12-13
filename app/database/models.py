@@ -121,6 +121,7 @@ class Menu(TimestampMixin, Base):
     spread_photo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     cover_telegram_file_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     spread_telegram_file_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    portrait_ai_consent: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     processing_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     processing_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

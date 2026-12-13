@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageOps
 
 from app.services.menu_editorial import TREATMENTS
+from app.services.menu_photo_consent import menu_photo_consent_valid
 
 ROLES = ("cover", "spread")
 
@@ -15,14 +16,19 @@ class MenuPortraitUnavailable(RuntimeError):
 
 
 def menu_scene_enabled(settings, menu) -> bool:
-    return settings.menu_portrait_studio_enabled or (
-        menu.visual_style in TREATMENTS and menu.id in settings.menu_portrait_test_order_ids
+    return menu.visual_style in TREATMENTS and (
+        settings.menu_portrait_studio_enabled or menu.id in settings.menu_portrait_test_order_ids
     )
 
 
 def require_menu_scene(settings, menu) -> None:
     if menu.visual_style in TREATMENTS and not menu_scene_enabled(settings, menu):
         raise MenuPortraitUnavailable("Portrait Studio disabled for this editorial menu")
+
+
+def require_menu_scene_consent(menu) -> None:
+    if menu.visual_style in TREATMENTS and not menu_photo_consent_valid(menu):
+        raise MenuPortraitUnavailable("No consent for the current editorial portrait references")
 
 
 def validate_scene_file(output: Path, source: Path, *, destination: Path) -> None:

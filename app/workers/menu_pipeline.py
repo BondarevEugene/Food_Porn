@@ -52,6 +52,7 @@ from app.services.menu_portrait_guard import (
     menu_scene_enabled,
     portrait_waiting_text,
     require_menu_scene,
+    require_menu_scene_consent,
     validate_scene_file,
 )
 from app.services.menu_premium import portrait_prompt
@@ -180,6 +181,7 @@ class MenuPipeline:
             language = menu.customer.language
             try:
                 require_menu_scene(self.settings, menu)
+                require_menu_scene_consent(menu)
                 if self.settings.use_mock_images:
                     raise RuntimeError("USE_MOCK_IMAGES=true: настоящие фотографии отключены. Установите false в .env")
                 # Restore missing uploads before any billable AI operation.

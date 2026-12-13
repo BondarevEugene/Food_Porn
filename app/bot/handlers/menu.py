@@ -48,6 +48,12 @@ from app.database.repositories import MenuRepository
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
 from app.services.menu_editorial import TREATMENTS
+from app.services.menu_photo_consent import (
+    accept_menu_photo_consent,
+    menu_consent_copy,
+    menu_photo_consent_valid,
+    menu_photo_fingerprint,
+)
 from app.services.menu_portrait_guard import (
     MenuPortraitUnavailable,
     portrait_waiting_text,
@@ -404,6 +410,11 @@ async def choose_menu_dish_method(
         ("🌍 По кухне мира", "choose_cuisine"),
     ):
         builder.button(text=label, callback_data=MenuAction(action=action, menu_id=menu.id))
+    if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid and menu_photo_consent_valid(menu):
+        builder.button(
+            text=menu_consent_copy(menu.customer.language)[3],
+            callback_data=MenuAction(action="photo_consent_withdraw", menu_id=menu.id),
+        )
     builder.button(text="⬅️ К заказу", callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id))
     builder.adjust(1)
     await callback.answer()
@@ -992,6 +1003,10 @@ async def receive_photo(
             )
             await repo.set_photos(menu_id, **kwargs)
             menu = await repo.get(menu_id, full=True)
+    except ValueError:
+        await state.set_state(None)
+        await _photo_status_notice(message, "Сет уже в обработке. Фото не заменены.")
+        return
     except SQLAlchemyError:
         logger.exception("Menu photo DB persistence failed for menu %s", menu_id)
         await _photo_status_notice(
@@ -1018,7 +1033,29 @@ async def photo_invalid_format(message: Message, settings: Settings) -> None:
     await message.answer(f"⚠️ Пожалуйста, отправьте сжатое фото (до {settings.max_upload_mb} MB).")
 
 
-@router.callback_query(MenuAction.filter(F.action == "generate"))
+@router.callback_query(MenuAction.filter(F.action.in_({"photo_consent_no", "photo_consent_withdraw"})))
+async def stop_menu_photo_consent(
+    callback: CallbackQuery, callback_data: MenuAction,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        menu = await MenuRepository(session).get(callback_data.menu_id, full=True, for_update=True)
+        if not _owned_by(menu, callback.from_user.id):
+            await callback.answer("Сет не найден.", show_alert=True)
+            return
+        if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
+            await callback.answer("Этот заказ уже в обработке или завершён.", show_alert=True)
+            return
+        _, _, later, _, withdrawn, _ = menu_consent_copy(menu.customer.language)
+        if callback_data.action == "photo_consent_withdraw":
+            menu.portrait_ai_consent = None
+            await session.commit()
+            await callback.answer(withdrawn, show_alert=True)
+        else:
+            await callback.answer(later)
+
+
+@router.callback_query(MenuAction.filter(F.action.in_({"generate", "photo_consent_yes"})))
 async def confirm_generation(
         callback: CallbackQuery, callback_data: MenuAction,
         state: FSMContext, session_factory: async_sessionmaker[AsyncSession],
@@ -1026,7 +1063,7 @@ async def confirm_generation(
 ) -> None:
     async with session_factory() as session:
         repo = MenuRepository(session)
-        menu = await repo.get(callback_data.menu_id, full=True)
+        menu = await repo.get(callback_data.menu_id, full=True, for_update=True)
 
         if not _owned_by(menu, callback.from_user.id):
             await callback.answer("Сет не найден.", show_alert=True)
@@ -1041,6 +1078,12 @@ async def confirm_generation(
                 await callback.answer(portrait_waiting_text(menu.customer.language), show_alert=True)
                 return
         if menu.status == MenuStatus.QUEUED:
+            if callback_data.action == "photo_consent_yes":
+                await callback.answer("Сет уже формируется.", show_alert=True)
+                return
+            if getattr(menu, "visual_style", None) in TREATMENTS and not menu_photo_consent_valid(menu):
+                await callback.answer(portrait_waiting_text(menu.customer.language), show_alert=True)
+                return
             # A crashed worker can leave QUEUED forever. Lease state, not
             # QUEUED alone, determines whether another worker is active.
             active = await session.scalar(
@@ -1058,6 +1101,34 @@ async def confirm_generation(
             return
         if not menu.items or not menu.cover_photo_path or not menu.spread_photo_path:
             await callback.answer("Добавьте блюда и загрузите два фото.", show_alert=True)
+            return
+
+        if getattr(menu, "visual_style", None) in TREATMENTS and not menu_photo_consent_valid(menu):
+            plain, allow, later, _, _, stale = menu_consent_copy(menu.customer.language)
+            fingerprint = menu_photo_fingerprint(menu)
+            if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid or not fingerprint:
+                await callback.answer(stale, show_alert=True)
+                return
+            if callback_data.action == "photo_consent_yes":
+                try:
+                    accept_menu_photo_consent(menu, callback_data.category or "")
+                except ValueError:
+                    await callback.answer(stale, show_alert=True)
+                    return
+            else:
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text=allow, callback_data=MenuAction(
+                        action="photo_consent_yes", menu_id=menu.id, category=fingerprint[:24],
+                    ).pack())],
+                    [InlineKeyboardButton(text=later, callback_data=MenuAction(
+                        action="photo_consent_no", menu_id=menu.id,
+                    ).pack())],
+                ])
+                await callback.answer()
+                await callback.message.answer(plain, reply_markup=keyboard)
+                return
+        elif callback_data.action == "photo_consent_yes":
+            await callback.answer("Этот запрос уже обработан.", show_alert=True)
             return
 
         await repo.set_status(menu.id, MenuStatus.QUEUED)

@@ -38,6 +38,7 @@ from app.database.models import (
     WallpaperSceneVersion,
     WayForPayPayment,
 )
+from app.services.menu_photo_consent import menu_photo_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -150,8 +151,10 @@ class MenuRepository:
         await self.session.refresh(menu)
         return menu
 
-    async def get(self, menu_id: int, *, full: bool = False) -> Menu | None:
+    async def get(self, menu_id: int, *, full: bool = False, for_update: bool = False) -> Menu | None:
         statement = select(Menu).where(Menu.id == menu_id)
+        if for_update:
+            statement = statement.with_for_update()
         if full:
             statement = statement.options(
                 selectinload(Menu.customer), selectinload(Menu.items), selectinload(Menu.files)
@@ -280,10 +283,14 @@ class MenuRepository:
     async def set_photos(
         self, menu_id: int, *, cover: str | None = None, spread: str | None = None,
         cover_file_id: str | None = None, spread_file_id: str | None = None,
+        recovery: bool = False,
     ) -> None:
-        menu = await self.get(menu_id)
+        menu = await self.get(menu_id, for_update=True)
         if menu is None:
             raise LookupError(f"Menu {menu_id} not found")
+        if not recovery and (menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid):
+            raise ValueError("Photos cannot change once an order is queued or paid")
+        fingerprint_before = menu_photo_fingerprint(menu)
         if cover is not None:
             menu.cover_photo_path = cover
         if spread is not None:
@@ -292,6 +299,8 @@ class MenuRepository:
             menu.cover_telegram_file_id = cover_file_id
         if spread_file_id is not None:
             menu.spread_telegram_file_id = spread_file_id
+        if menu_photo_fingerprint(menu) != fingerprint_before:
+            menu.portrait_ai_consent = None
         await self._commit()
 
     async def set_status(

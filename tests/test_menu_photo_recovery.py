@@ -51,7 +51,7 @@ async def test_missing_photo_restores_and_updates_database(tmp_path: Path, monke
     current = menu(None, str(restored), cover_id="telegram-file")
     await restore_missing_menu_photos(current, None, SimpleNamespace(), repo)
     download.assert_awaited_once()
-    repo.set_photos.assert_awaited_once_with(92, cover=str(restored))
+    repo.set_photos.assert_awaited_once_with(92, recovery=True, cover=str(restored))
     assert current.cover_photo_path == str(restored)
 
 
