@@ -23,12 +23,14 @@ async def test_lease_rejected_skips_generation(monkeypatch) -> None:
     pipeline = object.__new__(MenuPipeline)
     pipeline.session_factory = object()
     pipeline._active_menu_ids = set()
+    pipeline._progress_messages = {92: 123, 51: 456}
     pipeline._process_unlocked = AsyncMock()
 
     await pipeline._process(51)
 
     pipeline._process_unlocked.assert_not_awaited()
     assert pipeline._active_menu_ids == set()
+    assert 51 not in pipeline._progress_messages
 
 
 @pytest.mark.asyncio
@@ -50,6 +52,7 @@ async def test_lease_release_only_after_processing(monkeypatch) -> None:
     pipeline = object.__new__(MenuPipeline)
     pipeline.session_factory = object()
     pipeline._active_menu_ids = set()
+    pipeline._progress_messages = {92: 123, 51: 456}
 
     async def process(menu_id, *, lease):
         events.append("generated")
@@ -59,6 +62,7 @@ async def test_lease_release_only_after_processing(monkeypatch) -> None:
 
     assert events == ["acquired", "generated", "released"]
     assert pipeline._active_menu_ids == set()
+    assert 51 not in pipeline._progress_messages
 
 
 @pytest.mark.asyncio
@@ -79,6 +83,7 @@ async def test_lease_releases_on_exception(monkeypatch) -> None:
     pipeline = object.__new__(MenuPipeline)
     pipeline.session_factory = object()
     pipeline._active_menu_ids = set()
+    pipeline._progress_messages = {92: 123, 51: 456}
     pipeline._process_unlocked = AsyncMock(side_effect=RuntimeError("generation failed"))
 
     with pytest.raises(RuntimeError, match="generation failed"):
@@ -86,3 +91,4 @@ async def test_lease_releases_on_exception(monkeypatch) -> None:
 
     assert events == ["released"]
     assert pipeline._active_menu_ids == set()
+    assert 51 not in pipeline._progress_messages

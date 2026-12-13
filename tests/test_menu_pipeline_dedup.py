@@ -24,6 +24,7 @@ async def test_duplicate_menu_is_not_processed_concurrently(monkeypatch) -> None
     monkeypatch.setattr("app.workers.menu_pipeline.MenuProcessingLease", FakeLease)
     pipeline = object.__new__(MenuPipeline)
     pipeline._active_menu_ids = set()
+    pipeline._progress_messages = {92: 123, 51: 456}
     pipeline.session_factory = object()
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -40,6 +41,7 @@ async def test_duplicate_menu_is_not_processed_concurrently(monkeypatch) -> None
     release.set()
     await asyncio.wait_for(first, timeout=2)
     assert pipeline._active_menu_ids == set()
+    assert 92 not in pipeline._progress_messages
 
 
 @pytest.mark.asyncio
@@ -47,11 +49,13 @@ async def test_failed_processing_releases_menu_id(monkeypatch) -> None:
     monkeypatch.setattr("app.workers.menu_pipeline.MenuProcessingLease", FakeLease)
     pipeline = object.__new__(MenuPipeline)
     pipeline._active_menu_ids = set()
+    pipeline._progress_messages = {92: 123, 51: 456}
     pipeline.session_factory = object()
     pipeline._process_unlocked = AsyncMock(side_effect=RuntimeError("failed"))
     with pytest.raises(RuntimeError, match="failed"):
         await pipeline._process(92)
     assert pipeline._active_menu_ids == set()
+    assert 92 not in pipeline._progress_messages
 
 
 @pytest.mark.asyncio
@@ -59,6 +63,7 @@ async def test_distinct_menus_can_run_concurrently(monkeypatch) -> None:
     monkeypatch.setattr("app.workers.menu_pipeline.MenuProcessingLease", FakeLease)
     pipeline = object.__new__(MenuPipeline)
     pipeline._active_menu_ids = set()
+    pipeline._progress_messages = {92: 123, 51: 456}
     pipeline.session_factory = object()
     entered = set()
     release = asyncio.Event()
@@ -75,3 +80,4 @@ async def test_distinct_menus_can_run_concurrently(monkeypatch) -> None:
     )
     assert entered == {92, 93}
     assert pipeline._active_menu_ids == set()
+    assert 92 not in pipeline._progress_messages

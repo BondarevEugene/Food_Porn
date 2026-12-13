@@ -43,6 +43,8 @@ from app.services.free_access import has_free_generation_access
 from app.services.image_generation import ImageGenerationService
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_photo_recovery import restore_missing_menu_photos
+from app.services.menu_premium import portrait_prompt
+from app.services.menu_premium import progress_text as menu_progress_text
 from app.services.menu_processing_lease import MenuProcessingLease
 from app.services.menu_quality import (
     validate_customer_photos,
@@ -63,29 +65,6 @@ logger = logging.getLogger(__name__)
 
 
 
-def menu_progress_text(language: str, stage: str, done: int = 0, total: int = 0) -> str:
-    """Customer-facing milestones, separate from operational logs."""
-    lang = str(language).lower()
-    if lang in ("uk", "ua", "ukrainian"):
-        messages = {
-            "artwork": f"🍽 Створюємо атмосферу\n\nОформлено {done} з {total} страв. Продовжуємо роботу над вашим меню.",
-            "recipes": "✦ Смак у кожній деталі\n\nІлюстрації готові. Готуємо рецепти та список покупок.",
-            "print": "✨ Останні штрихи\n\nОформлюємо ваше персональне меню та готуємо його до друку.",
-        }
-    elif lang in ("en", "english"):
-        messages = {
-            "artwork": f"🍽 Setting the scene\n\n{done} of {total} dish illustrations are ready. Your menu is taking shape.",
-            "recipes": "✦ Every delicious detail\n\nThe illustrations are ready. We are preparing recipes and a shopping list.",
-            "print": "✨ Finishing touches\n\nWe are arranging your personalised menu and preparing it for print.",
-        }
-    else:
-        messages = {
-            "artwork": f"🍽 Создаём атмосферу\n\nОформлено {done} из {total} блюд. Ваше меню постепенно обретает форму.",
-            "recipes": "✦ Вкус в каждой детали\n\nИллюстрации готовы. Подготавливаем рецепты и список покупок.",
-            "print": "✨ Последние штрихи\n\nОформляем ваше персональное меню и готовим его к печати.",
-        }
-    return messages[stage]
-
 class MenuPipeline:
     def __init__(self, bot, settings: Settings, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self.bot = bot
@@ -94,6 +73,7 @@ class MenuPipeline:
         self.queue: asyncio.Queue[int] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
         self._active_menu_ids: set[int] = set()
+        self._progress_messages: dict[int, int] = {}
 
         self.image_service = ImageGenerationService(settings)
         self.prompt_builder = PromptBuilder()
@@ -152,16 +132,25 @@ class MenuPipeline:
                 await self._process_unlocked(menu_id, lease=lease)
         finally:
             self._active_menu_ids.discard(menu_id)
+            self._progress_messages.pop(menu_id, None)
 
     async def _notify_menu_progress(self, chat_id: int, menu_id: int, text: str) -> None:
         """Best-effort progress notice that never blocks paid generation."""
         try:
-            await asyncio.wait_for(
-                self.bot.send_message(
-                    chat_id=chat_id, text=text
-                ),
-                timeout=8,
-            )
+            message_id = self._progress_messages.get(menu_id)
+            if message_id is not None:
+                await asyncio.wait_for(
+                    self.bot.edit_message_text(
+                        chat_id=chat_id, message_id=message_id, text=text,
+                    ),
+                    timeout=8,
+                )
+            else:
+                message = await asyncio.wait_for(
+                    self.bot.send_message(chat_id=chat_id, text=text),
+                    timeout=8,
+                )
+                self._progress_messages[menu_id] = message.message_id
         except Exception:
             logger.info(
                 "Menu progress notice unavailable: menu=%s", menu_id,
@@ -187,6 +176,10 @@ class MenuPipeline:
                 customer_telegram_id = menu.customer.telegram_user_id
                 is_telegram = menu.source_channel == "telegram"
                 language = getattr(menu.customer, "language", "uk") or "uk"
+                if is_telegram and customer_telegram_id:
+                    await self._notify_menu_progress(
+                        customer_telegram_id, menu_id, menu_progress_text(language, "concept"),
+                    )
                 username = None
                 if is_telegram and customer_telegram_id not in (
                     *self.settings.admin_telegram_ids, *self.settings.free_generation_telegram_ids,
@@ -209,9 +202,33 @@ class MenuPipeline:
                         mood=menu.menu_mood if menu.menu_mood in ("family", "romantic", "sensual", "festive", "playful") else "romantic",
                         order_seed=getattr(menu, "design_seed", None) or menu.id,
                     )
+                portrait_paths = {}
+                if self.settings.menu_portrait_studio_enabled:
+                    for role in ("cover", "spread"):
+                        await lease.assert_owned()
+                        source = Path(getattr(menu, f"{role}_photo_path"))
+                        destination = (
+                            self.settings.uploads_dir / str(menu.id)
+                            / f"portrait_studio_{role}.jpg"
+                        )
+                        portrait_paths[role] = await self.image_service.edit_portrait(
+                            source,
+                            portrait_prompt(
+                                menu.meal_period or "dinner",
+                                menu.menu_mood or "romantic",
+                                cover=role == "cover",
+                            ),
+                            destination,
+                        )
+                        await lease.assert_owned()
                 # Шаг 1: Генерация изображений блюд с защитой от дублирования
                 dishes_total = sum(1 for item in menu.items if item.title != "—")
                 dishes_done = 0
+                if is_telegram and customer_telegram_id:
+                    await self._notify_menu_progress(
+                        customer_telegram_id, menu_id,
+                        menu_progress_text(language, "artwork", 0, dishes_total),
+                    )
                 for item in menu.items:
                     if item.title == "—":
                         continue
@@ -295,6 +312,8 @@ class MenuPipeline:
                 # Resolve every ORM attribute on the event loop before the
                 # CPU-bound Pillow/ReportLab renderer enters its worker thread.
                 render_input = menu_render_snapshot(menu)
+                for role, portrait_path in portrait_paths.items():
+                    setattr(render_input, f"{role}_photo_path", str(portrait_path))
                 if scene is not None:
                     render_input.visual_style = scene.visual_theme
                     render_input.design_preset = scene.art_direction
@@ -325,6 +344,10 @@ class MenuPipeline:
                         if item.title != "—" and item.image_path
                     },
                 )
+                if is_telegram and customer_telegram_id:
+                    await self._notify_menu_progress(
+                        customer_telegram_id, menu_id, menu_progress_text(language, "check"),
+                    )
                 validate_menu_files(menu, (production_pdf_path, recipe_path,
                                            rendered_artifacts.inside_preview,
                                            rendered_artifacts.outside_preview), menu_details)
