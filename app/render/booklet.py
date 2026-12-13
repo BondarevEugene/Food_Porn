@@ -319,12 +319,7 @@ class BookletRenderer:
     def _draw_cover(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:
         width = box[2] - box[0]
         height = box[3] - box[1]
-        photo = self._cover_image(
-            Path(menu.cover_photo_path),
-            width,
-            height,
-            centering=(0.6, 0.5),
-        )
+        photo = self._portrait_contain_image(Path(menu.cover_photo_path), width, height)
 
         # Keep the supplied photo's pixels intact. Only a narrow text-side
         # overlay provides contrast; theme never color-grades customer photos.
@@ -503,16 +498,14 @@ class BookletRenderer:
             radius=radius,
             fill=(0, 0, 0, 150),
         )
-        if self.style == "dark":
-            shadow = shadow.filter(ImageFilter.GaussianBlur(self._px(1.6)))
-            page.paste(shadow, (x1, y1), shadow)
+
 
         # Render directly to the actual photograph viewport. Cropping an image
         # sized for the entire card used to remove the lower half of dishes.
         caption_h = min(height // 3, self._px(28 if compact else 32))
         photo_h = height - caption_h
         picture = self._safe_item_image(item.image_path, width, photo_h)
-        card_bg = self.PANEL
+        card_bg = self.BG
         caption_color = (24, 25, 26) if self.style != "dark" else (249, 243, 232)
         card = Image.new("RGB", (width, height), card_bg)
         card.paste(picture, (0, 0))
@@ -521,8 +514,7 @@ class BookletRenderer:
         page.paste(card, (x1, y1), mask)
 
         draw = ImageDraw.Draw(page)
-        card_border = self.MUTED if self.style == "dark" else self.GOLD
-        draw.rounded_rectangle(box, radius=radius, outline=card_border, width=max(1, self._px(0.18)))
+        # Open editorial layout: captions and photography need no enclosing border.
         item_title = display_dish_title(item.title)
         self._fit_card_title(
             draw, item_title,
@@ -582,34 +574,17 @@ class BookletRenderer:
         portrait = self._portrait_contain_image(
             Path(menu.spread_photo_path), px2 - px1, py2 - py1
         )
-        if self.style == "light":
-            # Imperial gallery frame; do not overlay ornaments on the face.
-            frame_color = (183, 145, 76)
-            ImageDraw.Draw(page).rectangle(
-                (px1-self._px(2), py1-self._px(2),
-                 px2+self._px(2), py2+self._px(2)),
-                outline=frame_color, width=max(2, self._px(.4)),
+        # Feather only the outer edges; keep the central portrait intact.
+        alpha = Image.new("L", portrait.size, 255)
+        mask_draw = ImageDraw.Draw(alpha)
+        fade = max(1, min(self._px(12), portrait.width // 8, portrait.height // 8))
+        for offset in range(fade):
+            value = round(255 * offset / fade)
+            mask_draw.rectangle(
+                (offset, offset, portrait.width - 1 - offset, portrait.height - 1 - offset),
+                outline=value,
             )
-            page.paste(portrait, (px1, py1))
-        elif self.style == "color":
-            # Botanical theme: soft vertical edge blend into the ivory page.
-            alpha = Image.new("L", portrait.size, 255)
-            fade = max(1, self._px(5))
-            mask_draw = ImageDraw.Draw(alpha)
-            for offset in range(fade):
-                value = round(255 * offset / fade)
-                mask_draw.line((0, offset, alpha.width-1, offset), fill=value)
-                mask_draw.line(
-                    (0, alpha.height-1-offset, alpha.width-1, alpha.height-1-offset),
-                    fill=value,
-                )
-            page.paste(portrait, (px1, py1), alpha)
-        else:
-            # Noir: full-strength portrait, thin gold editorial border.
-            page.paste(portrait, (px1, py1))
-            ImageDraw.Draw(page).rectangle(
-                portrait_box, outline=self.GOLD, width=max(1, self._px(.25))
-            )
+        page.paste(portrait, (px1, py1), alpha)
 
         draw = ImageDraw.Draw(page)
         lang = str(getattr(menu.customer.language, "value", menu.customer.language) or "ru")
