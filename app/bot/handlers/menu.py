@@ -57,6 +57,8 @@ from app.services.menu_photo_consent import (
 from app.services.menu_portrait_guard import (
     MenuPortraitUnavailable,
     portrait_waiting_text,
+    rejected_portrait_copy,
+    rejected_portrait_role,
     require_menu_scene,
 )
 from app.services.menu_wizard import (
@@ -1070,6 +1072,16 @@ async def confirm_generation(
             return
         if menu.status == MenuStatus.COMPLETED:
             await callback.answer("Сет уже успешно завершен.", show_alert=True)
+            return
+        blocked_role = rejected_portrait_role(menu)
+        if blocked_role:
+            note, label = rejected_portrait_copy(menu.customer.language, blocked_role)
+            await callback.answer()
+            await callback.message.answer(
+                note, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text=label, callback_data=MenuAction(action=f"req_{blocked_role}", menu_id=menu.id).pack(),
+                )]]),
+            )
             return
         if getattr(menu, "visual_style", None) in TREATMENTS:
             try:

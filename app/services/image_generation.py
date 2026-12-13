@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, RateLimitError
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, BadRequestError, RateLimitError
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.config import Settings
@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 class ImageGenerationError(Exception):
     """An item has no usable image; never publish a finished menu."""
+
+
+class PortraitInputRejected(ImageGenerationError):
+    """The provider refused the submitted input; do not retry the same photo."""
 
 
 class RetryableImageGenerationError(ImageGenerationError):
@@ -120,15 +124,20 @@ class ImageGenerationService:
             with Image.open(destination) as cached:
                 cached.verify()
             return destination
-        with source.open("rb") as reference:
-            response = await self.openai_client.images.edit(
-                model=self.settings.openai_image_model,
-                image=reference,
-                prompt=prompt,
-                size=self.settings.openai_image_size,
-                quality=self.settings.openai_image_quality,
-                n=1,
-            )
+        try:
+            with source.open("rb") as reference:
+                response = await self.openai_client.images.edit(
+                    model=self.settings.openai_image_model,
+                    image=reference,
+                    prompt=prompt,
+                    size=self.settings.openai_image_size,
+                    quality=self.settings.openai_image_quality,
+                    n=1,
+                )
+        except BadRequestError as exc:
+            if self._openai_error_code(exc) == "moderation_blocked":
+                raise PortraitInputRejected("The portrait input was not accepted") from None
+            raise
         try:
             measured_cost = image_cost_usd(response.usage, self.settings.openai_image_model)
         except (AttributeError, ValueError):

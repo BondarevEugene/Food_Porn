@@ -21,7 +21,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -41,16 +41,19 @@ from app.render.booklet import BookletRenderer, menu_render_snapshot
 from app.render.recipes import render_recipe_sheet
 from app.services.evening_plan import build_evening_plan, save_evening_plan
 from app.services.free_access import has_free_generation_access
-from app.services.image_generation import ImageGenerationService
+from app.services.image_generation import ImageGenerationService, PortraitInputRejected
 from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_photo_recovery import restore_missing_menu_photos
 from app.services.menu_portrait_guard import (
     ROLES,
+    MenuPortraitInputRejected,
     MenuPortraitUnavailable,
     apply_menu_scene_images,
     menu_scene_enabled,
     portrait_waiting_text,
+    rejected_portrait_copy,
+    rejected_portrait_role,
     require_menu_scene,
     require_menu_scene_consent,
     validate_scene_file,
@@ -182,6 +185,9 @@ class MenuPipeline:
             try:
                 require_menu_scene(self.settings, menu)
                 require_menu_scene_consent(menu)
+                blocked_role = rejected_portrait_role(menu)
+                if blocked_role:
+                    raise MenuPortraitInputRejected(menu, blocked_role)
                 if self.settings.use_mock_images:
                     raise RuntimeError("USE_MOCK_IMAGES=true: настоящие фотографии отключены. Установите false в .env")
                 # Restore missing uploads before any billable AI operation.
@@ -247,6 +253,8 @@ class MenuPipeline:
                             )
                             if editorial:
                                 validate_scene_file(Path(output), source, destination=destination)
+                        except PortraitInputRejected:
+                            raise MenuPortraitInputRejected(menu, role) from None
                         except Exception as exc:
                             if editorial:
                                 raise MenuPortraitUnavailable("Portrait Studio could not prepare a scene") from exc
@@ -629,7 +637,10 @@ class MenuPipeline:
                 # menu.files/menu.customer/menu.is_paid after a rollback:
                 # implicit async ORM I/O raises MissingGreenlet and hides the
                 # original error (this happened to menu #98).
-                logger.exception("Pipeline processing failed for Menu ID:%s", menu_id)
+                if isinstance(proc_exc, MenuPortraitInputRejected):
+                    logger.warning("Menu portrait input rejected: menu=%s role=%s", menu_id, proc_exc.role)
+                else:
+                    logger.exception("Pipeline processing failed for Menu ID:%s", menu_id)
                 try:
                     await lease.assert_owned()
                 except RuntimeError:
@@ -681,6 +692,15 @@ class MenuPipeline:
 
                 if source_channel == "telegram":
                     try:
+                        if isinstance(proc_exc, MenuPortraitInputRejected) and failure_status != MenuStatus.PARTIAL_SUCCESS:
+                            note, label = rejected_portrait_copy(language, proc_exc.role)
+                            await self.bot.send_message(
+                                telegram_user_id, note,
+                                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                                    text=label, callback_data=f"menu:req_{proc_exc.role}:{menu_id}:",
+                                )]]),
+                            )
+                            return
                         await self.bot.send_message(
                             telegram_user_id,
                             (
