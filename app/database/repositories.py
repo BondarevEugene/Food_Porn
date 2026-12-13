@@ -242,7 +242,7 @@ class MenuRepository:
         if "selection_mode" in changes and changes["selection_mode"] not in ("manual", "cuisine"):
             raise ValueError("Invalid selection mode")
         if "visual_style" in changes and changes["visual_style"] not in (
-            "premium_dark", "premium_light", "premium_colorful",
+            "premium_dark", "premium_light", "premium_colorful", "dark", "light", "color",
         ):
             raise ValueError("Invalid visual style")
         if "menu_mood" in changes and changes["menu_mood"] not in (

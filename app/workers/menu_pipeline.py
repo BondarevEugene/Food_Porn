@@ -32,6 +32,7 @@ from app.database.models import (
     FileKind,
     GeneratedFile,
     GenerationStatus,
+    ItemCategory,
     Menu,
     MenuStatus,
 )
@@ -41,6 +42,7 @@ from app.render.recipes import render_recipe_sheet
 from app.services.evening_plan import build_evening_plan, save_evening_plan
 from app.services.free_access import has_free_generation_access
 from app.services.image_generation import ImageGenerationService
+from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_photo_recovery import restore_missing_menu_photos
 from app.services.menu_premium import portrait_prompt
@@ -78,7 +80,6 @@ class MenuPipeline:
         self.image_service = ImageGenerationService(settings)
         self.prompt_builder = PromptBuilder()
         self.recipe_service = RecipeGeneratorService(settings)
-        self.renderer = BookletRenderer(settings.generated_dir)
 
     async def start(self) -> None:
         """Запускает фоновые воркеры обработки меню."""
@@ -196,28 +197,38 @@ class MenuPipeline:
                 # One reproducible art direction for dishes and print layout.
                 # Legacy full-day orders retain their existing rendering contract.
                 scene = None
+                editorial = None
+                treatment = menu.visual_style if menu.visual_style in TREATMENTS else None
+                if treatment:
+                    dishes = sorted(menu.items, key=lambda item: (item.position, item.id))
+                    editorial = editorial_plan(
+                        menu.id, treatment, [item.title for item in dishes if item.category != ItemCategory.DRINK],
+                    )
                 if menu.meal_period in ("breakfast", "lunch", "dinner"):
                     scene = plan_living_scene(
                         meal=menu.meal_period,
                         mood=menu.menu_mood if menu.menu_mood in ("family", "romantic", "sensual", "festive", "playful") else "romantic",
                         order_seed=getattr(menu, "design_seed", None) or menu.id,
+                        treatment=treatment,
                     )
                 portrait_paths = {}
                 if self.settings.menu_portrait_studio_enabled:
                     for role in ("cover", "spread"):
                         await lease.assert_owned()
                         source = Path(getattr(menu, f"{role}_photo_path"))
-                        destination = (
-                            self.settings.uploads_dir / str(menu.id)
-                            / f"portrait_studio_{role}.jpg"
+                        prompt = editorial.prompt(
+                            role=role, wardrobe=scene.wardrobe if scene else "",
+                        ) if editorial else portrait_prompt(
+                            menu.meal_period or "dinner", menu.menu_mood or "romantic", cover=role == "cover",
                         )
+                        filename = f"portrait_studio_{role}.jpg"
+                        if editorial:
+                            identity = hashlib.sha256(source.read_bytes())
+                            identity.update(prompt.encode())
+                            filename = f"editorial_{identity.hexdigest()[:24]}_{role}.jpg"
+                        destination = self.settings.uploads_dir / str(menu.id) / filename
                         portrait_paths[role] = await self.image_service.edit_portrait(
-                            source,
-                            portrait_prompt(
-                                menu.meal_period or "dinner",
-                                menu.menu_mood or "romantic",
-                                cover=role == "cover",
-                            ),
+                            source, prompt,
                             destination,
                             customer_id=customer_telegram_id,
                             order_id=menu.id,
@@ -317,6 +328,8 @@ class MenuPipeline:
                 render_input = menu_render_snapshot(menu)
                 for role, portrait_path in portrait_paths.items():
                     setattr(render_input, f"{role}_photo_path", str(portrait_path))
+                if len(portrait_paths) == 2:
+                    render_input.editorial_plan = editorial
                 if scene is not None:
                     render_input.visual_style = scene.visual_theme
                     render_input.design_preset = scene.art_direction
@@ -325,7 +338,7 @@ class MenuPipeline:
                         customer_telegram_id, menu_id, menu_progress_text(language, "print"),
                     )
                 rendered_artifacts = await asyncio.to_thread(
-                    self.renderer.render, render_input
+                    BookletRenderer(self.settings.generated_dir).render, render_input
                 )
                 preview_image_path = rendered_artifacts.outside_preview
                 production_pdf_path = rendered_artifacts.print_pdf

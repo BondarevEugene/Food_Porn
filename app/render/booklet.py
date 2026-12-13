@@ -27,6 +27,7 @@ from reportlab.pdfgen import canvas
 from app.database.models import FileKind, ItemCategory, Language, Menu
 from app.locales.messages import t
 from app.services.menu_art_directions import BY_CODE, choose_direction
+from app.services.menu_editorial import TREATMENTS
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_romance_copy import romantic_copy
 from app.services.menu_wizard import (
@@ -64,6 +65,7 @@ def menu_render_snapshot(menu: Menu) -> SimpleNamespace:
             if getattr(menu, "menu_mood", "romantic") in ("family", "romantic", "sensual", "festive", "playful")
             else "romantic",
             order_seed=getattr(menu, "design_seed", None) or menu.id,
+            treatment=menu.visual_style if getattr(menu, "visual_style", None) in TREATMENTS else None,
         )
         if meal in ("breakfast", "lunch", "dinner") else None
     )
@@ -319,7 +321,9 @@ class BookletRenderer:
     def _draw_cover(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:
         width = box[2] - box[0]
         height = box[3] - box[1]
+        editorial = getattr(menu, "editorial_plan", None)
         photo = self._portrait_contain_image(Path(menu.cover_photo_path), width, height)
+        title_right = bool(editorial and editorial.title_side == "right")
 
         # Keep the supplied photo's pixels intact. Only a narrow text-side
         # overlay provides contrast; theme never color-grades customer photos.
@@ -328,16 +332,27 @@ class BookletRenderer:
         shade_width = max(1, self._px(128))
         for x in range(min(width, shade_width)):
             strength = 1.0 - x / shade_width
-            alpha = int((160 if self.style == "dark" else 90) * strength * strength)
-            shade_draw.line((x, 0, x, height), fill=(10, 10, 12, alpha))
+            if editorial:
+                fade_start = self._px(95)
+                fade_end = self._px(120)
+                alpha = round(242 * max(0, min(1, (fade_end - x) / (fade_end - fade_start))))
+                color = self.PANEL
+            else:
+                alpha = int((160 if self.style == "dark" else 90) * strength * strength)
+                color = (10, 10, 12)
+            xx = width - 1 - x if title_right else x
+            shade_draw.line((xx, 0, xx, height), fill=(*color, alpha))
         photo = Image.alpha_composite(photo.convert("RGBA"), shade).convert("RGB")
         page.paste(photo, (box[0], box[1]))
 
         draw = ImageDraw.Draw(page)
         text_x = box[0] + self._px(14)
         text_right = box[0] + self._px(125)
-        title_font = self._font(38, serif=True, bold=True)
-        script_font = self._font(30, serif=True, italic=True)
+        if editorial:
+            text_x = box[2] - self._px(98) if title_right else box[0] + self._px(12)
+            text_right = text_x + self._px(85)
+        title_font = self._font(31 if editorial else 38, serif=True, bold=True)
+        script_font = self._font(24 if editorial else 30, serif=True, italic=True)
         sub_font = self._font(18, serif=True)
         self._fit_text(
             draw,
@@ -351,7 +366,7 @@ class BookletRenderer:
         draw.line((text_x, line_y, text_x + self._px(38), line_y), fill=self.GOLD, width=max(2, self._px(0.35)))
         draw.ellipse((text_x + self._px(49), line_y - self._px(2), text_x + self._px(52), line_y + self._px(1)), fill=self.GOLD)
         draw.line(
-            (text_x + self._px(59), line_y, text_x + self._px(97), line_y),
+            (text_x + self._px(59), line_y, min(text_right, text_x + self._px(97)), line_y),
             fill=self.GOLD,
             width=max(2, self._px(0.35)),
         )
@@ -359,7 +374,12 @@ class BookletRenderer:
         self._fit_text(draw, t("cover_whisper", menu.customer.language),
                        (text_x, box[1]+self._px(160), text_right, box[1]+self._px(211)),
                        self._font(12, serif=True, italic=True), self.CREAM, max_lines=3)
-        draw.text((text_x, box[3] - self._px(28)), menu.customer.name, font=sub_font, fill=self.CREAM)
+        if editorial:
+            self._fit_text(draw, menu.customer.name,
+                           (text_x, box[3] - self._px(30), text_right, box[3] - self._px(10)),
+                           sub_font, self.CREAM, max_lines=2)
+        else:
+            draw.text((text_x, box[3] - self._px(28)), menu.customer.name, font=sub_font, fill=self.CREAM)
 
     def _draw_inside(self, page: Image.Image, menu: Menu) -> None:
         x0, y0 = self.bleed, self.bleed
@@ -381,8 +401,13 @@ class BookletRenderer:
             raise ValueError("Menu contains no dishes")
         if len(left_items) > 18 or len(drinks) > 18:
             raise ValueError("Too many menu items for the two-panel print layout")
-        self._draw_food_grid(page, left, left_items, menu, drinks=drinks)
-        self._draw_right_panel(page, right, menu, drinks=[])
+        editorial = getattr(menu, "editorial_plan", None)
+        if editorial and len(drinks) <= 4:
+            self._draw_food_grid(page, left, left_items, menu)
+            self._draw_editorial_spread(page, right, menu, drinks, editorial.drinks_top)
+        else:
+            self._draw_food_grid(page, left, left_items, menu, drinks=drinks)
+            self._draw_right_panel(page, right, menu, drinks=[])
 
     def _draw_food_grid(self, page: Image.Image, box: tuple[int, int, int, int], items: list, menu: Menu, *, drinks: list | None = None) -> None:
         draw = ImageDraw.Draw(page)
@@ -558,6 +583,41 @@ class BookletRenderer:
                 return
         # No ellipsis: fail visibly rather than ship a misleading shortened title.
         raise ValueError(f"Dish title does not fit the card: {text!r}")
+
+    def _draw_editorial_spread(self, page, box, menu, drinks, drinks_top):
+        """Put beverage cards and the staged portrait in disjoint print-safe zones."""
+        x1, y1, x2, y2 = box
+        pad = self._px(8)
+        strip = self._px(70) if drinks else 0
+        photo_top = y1 + strip if drinks_top else y1
+        photo_bottom = y2 if drinks_top else y2 - strip
+        # Inset from the fold and trim without placing a contrasting photo frame.
+        width, height = x2 - x1 - 2 * pad, photo_bottom - photo_top - 2 * pad
+        portrait = self._portrait_contain_image(Path(menu.spread_photo_path), width, height)
+        alpha = Image.new("L", portrait.size, 255)
+        mask = ImageDraw.Draw(alpha)
+        fade = self._px(8)
+        for offset in range(fade):
+            mask.rectangle((offset, offset, width - 1 - offset, height - 1 - offset),
+                           outline=round(255 * offset / fade))
+        page.paste(portrait, (x1 + pad, photo_top + pad), alpha)
+        if not drinks:
+            return
+        top = (y1 if drinks_top else photo_bottom) + pad
+        draw = ImageDraw.Draw(page)
+        lang = str(getattr(menu.customer.language, "value", menu.customer.language))
+        label = {"uk": "НАПОЇ", "ru": "НАПИТКИ", "en": "DRINKS"}.get(lang, "НАПИТКИ")
+        draw.text((x1 + pad, top), label, font=self._font(15, serif=True, bold=True), fill=self.GOLD)
+        gap = self._px(3)
+        card_w = (width - gap * (len(drinks) - 1)) // len(drinks)
+        img_y = top + self._px(12)
+        photo_h = self._px(32)
+        for index, item in enumerate(drinks):
+            xx = x1 + pad + index * (card_w + gap)
+            page.paste(self._safe_item_image(item.image_path, card_w, photo_h), (xx, img_y))
+            self._fit_card_title(draw, display_dish_title(item.title),
+                                 (xx, img_y + photo_h, xx + card_w, img_y + self._px(48)),
+                                 compact=True, text_color=self.CREAM)
 
     def _draw_right_panel(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu, *, drinks: list | None = None) -> None:
         """Editorial portrait hero: about 40 percent of the full A3 spread.
