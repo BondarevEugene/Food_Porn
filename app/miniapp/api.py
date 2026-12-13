@@ -348,6 +348,10 @@ async def create_gift(
     user: Annotated[dict, Depends(current_user)],
     goals: str = Form(...), style: str = Form("dark"), language: str = Form("uk"),
 ) -> dict:
+    from app.services.settings_service import product_available
+
+    if not await product_available("gift", user["id"]):
+        raise HTTPException(403, "Product unavailable")
     uid = user["id"]
     settings = get_settings()
     try:
@@ -1044,6 +1048,10 @@ async def create_video_story_order(
     order_id: int,
     user: Annotated[dict, Depends(current_user)],
 ) -> dict:
+    from app.services.settings_service import product_available
+
+    if not await product_available("video", user["id"]):
+        raise HTTPException(403, "Product unavailable")
     """Окреме замовлення відео, не пов'язане з оплатою колажу."""
     settings = get_settings()
     # Stars-only deployments must not depend on WayForPay configuration.
@@ -1457,6 +1465,10 @@ async def create_menu(
     dishes: str = Form(...), name: str = Form(""), phone: str = Form(""),
     language: str = Form("uk"),
 ) -> dict:
+    from app.services.settings_service import product_available
+
+    if not await product_available("menu", user["id"]):
+        raise HTTPException(403, "Product unavailable")
     settings = get_settings()
     pipeline = getattr(request.app.state, "pipeline", None)
     if pipeline is None:

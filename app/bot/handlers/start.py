@@ -31,6 +31,7 @@ from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
 from app.services.admin_access import has_admin_access
+from app.services.settings_service import product_available, product_mode_allows, product_modes
 
 router = Router(name="start")
 
@@ -212,7 +213,26 @@ async def get_user_products_menu_keyboard(user: object, lang: str = "uk") -> Inl
     allowed = await has_admin_access(
         user.id, getattr(user, "username", None), get_settings(), async_session_maker
     )
-    return get_products_menu_keyboard(user.id, lang, is_admin=allowed)
+    keyboard = get_products_menu_keyboard(user.id, lang, is_admin=allowed)
+    async with async_session_maker() as session:
+        modes = await product_modes(session)
+    mapping = {
+        "prod_food_porn": "menu",
+        "prod_manifestation": "gift",
+        "prod_little_legend": "little_legend",
+    }
+    owner = user.id in get_settings().admin_telegram_ids
+    rows = []
+    for row in keyboard.inline_keyboard:
+        product = mapping.get(row[0].callback_data)
+        if product:
+            mode = modes[product]
+            if not product_mode_allows(mode, owner):
+                continue
+            if mode == "test":
+                row[0].text += " · 🧪 TEST"
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def language_menu() -> InlineKeyboardMarkup:
@@ -495,6 +515,9 @@ async def receive_contact(
 
 @router.callback_query(F.data == "prod_manifestation")
 async def start_manifestation_flow(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await product_available("gift", callback.from_user.id):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
     await start_wallpaper_from_start(
         callback.message,
         state,
@@ -518,6 +541,9 @@ async def cancel_wallpaper_flow(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "prod_food_porn")
 async def start_food_porn_flow(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await product_available("menu", callback.from_user.id):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
     async with async_session_maker() as session:
         customer_repo = CustomerRepository(session)
         customer = await customer_repo.by_telegram_id(callback.from_user.id)

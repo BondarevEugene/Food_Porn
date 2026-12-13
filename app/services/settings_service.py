@@ -56,3 +56,29 @@ async def get_collage_price(session: AsyncSession) -> int:
         return int(val)
     except ValueError:
         return 500
+
+
+PRODUCT_KEYS = ("menu", "gift", "video", "little_legend")
+PRODUCT_MODES = ("public", "test", "off")
+
+
+def product_mode_allows(mode: str, is_admin: bool) -> bool:
+    return mode == "public" or (mode == "test" and is_admin)
+
+
+async def product_modes(session: AsyncSession) -> dict[str, str]:
+    return {
+        key: await get_setting(session, f"product_availability_{key}", "public")
+        for key in PRODUCT_KEYS
+    }
+
+
+async def product_available(product: str, telegram_id: int) -> bool:
+    from app.config import get_settings
+    from app.database.session import async_session_maker
+
+    if product not in PRODUCT_KEYS:
+        return False
+    async with async_session_maker() as session:
+        mode = await get_setting(session, f"product_availability_{product}", "public")
+    return product_mode_allows(mode, telegram_id in get_settings().admin_telegram_ids)

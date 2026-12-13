@@ -510,6 +510,11 @@ async def select_gift_style(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "start_wallpaper_flow")
 async def start_wallpaper(callback: CallbackQuery, state: FSMContext, settings: Settings) -> None:
+    from app.services.settings_service import product_available
+
+    if not await product_available("gift", callback.from_user.id):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
     if callback.message:
         await start_wallpaper_from_start(
             callback.message, state, settings,
@@ -616,7 +621,12 @@ async def gift_back_to_product(
 @router.callback_query(F.data.startswith("gift_product:"))
 async def select_gift_product(callback: CallbackQuery, state: FSMContext,
                               session_factory: async_sessionmaker[AsyncSession] | None = None) -> None:
+    from app.services.settings_service import product_available
+
     product = (callback.data or "").removeprefix("gift_product:")
+    if product in {"video", "both"} and not await product_available("video", callback.from_user.id):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
     if product not in {"collage", "video", "both"} or (
         await state.get_state()
     ) != WallpaperStates.waiting_for_product.state:
