@@ -38,8 +38,10 @@ def test_romantic_menu_copy_and_print_layout(tmp_path: Path, monkeypatch) -> Non
     box = (renderer.bleed, renderer.bleed, renderer.bleed + renderer.panel_w,
            renderer.bleed + renderer.trim_h)
     renderer._draw_back_cover(outside, box, menu)
+    # The exterior now uses a meal-specific dedication, not the interior letter.
+    assert t("love_letter", "uk") not in seen
     renderer._draw_inside_letter(inside, box, menu)
-    assert seen.count(t("love_letter", "uk")) == 2
+    assert seen.count(t("love_letter", "uk")) == 1
 
 
 def test_five_wishes_are_rendered_on_both_photo_styles(tmp_path: Path, monkeypatch) -> None:
