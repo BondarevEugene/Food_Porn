@@ -208,6 +208,6 @@ async def payment_return() -> HTMLResponse:
     return HTMLResponse(
         """<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Food Porn · Payment</title><style>body{margin:0;background:#11100f;color:#f2dfbf;font-family:system-ui;display:grid;place-items:center;min-height:100vh}.card{max-width:520px;padding:38px;text-align:center;border:1px solid #735f43;border-radius:22px;background:#1b1815}</style></head>
-<body><main class="card"><h1>Дякуємо 💛</h1><p>Поверніться до Telegram і натисніть «Перевірити оплату». Файли відкриються тільки після підтвердження банком.</p></main></body></html>""",
+<body><main class="card"><h1>Дякуємо 💛</h1><p>Поверніться до Telegram. Для меню й колажів бот надішле файли після підтвердження оплати. Якщо файли не надійшли, натисніть «Перевірити оплату» в боті. Не сплачуйте повторно.</p></main></body></html>""",
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )

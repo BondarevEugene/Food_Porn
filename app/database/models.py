@@ -368,6 +368,9 @@ class WayForPayPayment(TimestampMixin, Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
+    delivery_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    delivery_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 
 class ShareLink(TimestampMixin, Base):
     __tablename__ = "share_links"

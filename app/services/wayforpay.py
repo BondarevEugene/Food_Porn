@@ -37,6 +37,7 @@ from app.database.repositories import WayForPayPaymentRepository
 
 logger = logging.getLogger(__name__)
 
+WAYFORPAY_AUTO_DELIVERY_PRODUCTS = ("menu", "wallpaper")
 WAYFORPAY_CHECKOUT_URL = "https://secure.wayforpay.com/pay"
 WAYFORPAY_API_URL = "https://api.wayforpay.com/api"
 
@@ -699,6 +700,13 @@ async def apply_verified_payment(
         product.payment_system = "wayforpay"
         product.amount = payment.amount
         product.paid_at = datetime.now(UTC)
+
+    if (
+        not payment.test_mode
+        and payment.product in WAYFORPAY_AUTO_DELIVERY_PRODUCTS
+        and getattr(product, "source_channel", "telegram") == "telegram"
+    ):
+        payment.delivery_due_at = datetime.now(UTC)
 
     await session.commit()
     return True

@@ -115,17 +115,17 @@ def add_wayforpay_option(
     lang = str(language).lower()
     if lang in {"uk", "ukrainian"}:
         pay = "💳 Оплатити карткою · WayForPay"
-        check = "✅ Я оплатив · перевірити WayForPay"
+        check = "🔄 Перевірити, якщо замовлення не надійшло"
         test = "🧪 ТЕСТ · "
         back = "⬅️ Назад"
     elif lang in {"en", "english"}:
         pay = "💳 Pay by card · WayForPay"
-        check = "✅ I paid · check WayForPay"
+        check = "🔄 Check if your order hasn’t arrived"
         test = "🧪 TEST · "
         back = "⬅️ Back"
     else:
         pay = "💳 Оплатить картой · WayForPay"
-        check = "✅ Я оплатил · проверить WayForPay"
+        check = "🔄 Проверить, если заказ не пришёл"
         test = "🧪 ТЕСТ · "
         back = "⬅️ Назад"
     rows = [list(row) for row in (keyboard.inline_keyboard if keyboard else [])]
