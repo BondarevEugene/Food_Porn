@@ -699,10 +699,14 @@ class BookletRenderer:
                 row, column = divmod(index, 2)
                 xx = x1 + column * ((x2 - x1) // 2)
                 yy = y1 + self._px(12 + row * 8)
-                self._draw_playful_price(
-                    draw, rule,
-                    (xx + self._px(2), yy, xx + (x2 - x1) // 2 - self._px(2), yy + self._px(8)),
-                )
+                available = (x2 - x1) // 2 - self._px(4)
+                for size in (10, 9, 8, 7):
+                    font = self._font(size, serif=True)
+                    if draw.textlength(rule, font=font) <= available:
+                        draw.text((xx + self._px(2), yy), rule, font=font, fill=self.CREAM)
+                        break
+                else:
+                    raise ValueError(f"Payment rule does not fit: {rule!r}")
             self._center_text(draw, note, (x1 + x2) // 2, y2 - self._px(7),
                               self._font(9, serif=True, italic=True), self.GOLD)
             return
