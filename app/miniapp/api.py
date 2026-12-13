@@ -348,7 +348,11 @@ async def create_gift(
     user: Annotated[dict, Depends(current_user)],
     goals: str = Form(...), style: str = Form("dark"), language: str = Form("uk"),
 ) -> dict:
-    uid = user["id"]
+     from app.services.settings_service import product_available
+
+    if not await product_available("gift", user["id"]):
+        raise HTTPException(403, "Product unavailable")
+   uid = user["id"]
     settings = get_settings()
     try:
         parsed = parse_five_goals(goals)
@@ -1044,7 +1048,11 @@ async def create_video_story_order(
     order_id: int,
     user: Annotated[dict, Depends(current_user)],
 ) -> dict:
-    """Окреме замовлення відео, не пов'язане з оплатою колажу."""
+     from app.services.settings_service import product_available
+
+    if not await product_available("video", user["id"]):
+        raise HTTPException(403, "Product unavailable")
+   """Окреме замовлення відео, не пов'язане з оплатою колажу."""
     settings = get_settings()
     # Stars-only deployments must not depend on WayForPay configuration.
     if settings.wayforpay_video_story_price_uah is None and not settings.video_story_price_stars:
@@ -1457,7 +1465,11 @@ async def create_menu(
     dishes: str = Form(...), name: str = Form(""), phone: str = Form(""),
     language: str = Form("uk"),
 ) -> dict:
-    settings = get_settings()
+     from app.services.settings_service import product_available
+
+    if not await product_available("menu", user["id"]):
+        raise HTTPException(403, "Product unavailable")
+   settings = get_settings()
     pipeline = getattr(request.app.state, "pipeline", None)
     if pipeline is None:
         raise HTTPException(503, "Run the Mini App together with the bot via launcher.py start")
