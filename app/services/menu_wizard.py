@@ -200,9 +200,19 @@ def _contains_term(value: str, terms: frozenset[str], stems: frozenset[str] = fr
     return any(token.startswith(stem) for token in value.split() for stem in stems)
 
 
+def is_cocoa_drink(title: str) -> bool:
+    """Recognize the drink, not pastries or desserts containing cocoa."""
+    words = _normalize_words(title).split()
+    return bool(words) and (
+        words in (["kakao"], ["cocoa"], ["hot", "cocoa"], ["goryachee", "kakao"], ["garyache", "kakao"])
+        or (words[0] in {"kakao", "cocoa"} and len(words) > 2
+            and words[1] in {"s", "z", "iz", "na", "bez", "with", "without"})
+    )
+
+
 def infer_item_category(title: str) -> ItemCategory:
     normalized = _normalize_words(title)
-    if _contains_term(normalized, DRINK_TERMS):
+    if is_cocoa_drink(title) or _contains_term(normalized, DRINK_TERMS):
         return ItemCategory.DRINK
     if _contains_term(normalized, DESSERT_TERMS, DESSERT_STEMS):
         return ItemCategory.DESSERT
