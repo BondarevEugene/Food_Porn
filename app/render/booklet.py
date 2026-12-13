@@ -29,6 +29,7 @@ from app.locales.messages import t
 from app.services.menu_art_directions import BY_CODE, choose_direction
 from app.services.menu_editorial import TREATMENTS
 from app.services.menu_living_scene import plan_living_scene
+from app.services.menu_playful_payment import RULES, playful_prices
 from app.services.menu_romance_copy import romantic_copy
 from app.services.menu_wizard import (
     MEAL_FULL_DAY,
@@ -444,9 +445,8 @@ class BookletRenderer:
             raise ValueError("Too many menu items for the two-panel print layout")
         editorial = getattr(menu, "editorial_plan", None)
         if editorial:
-            use_right_drinks = len(drinks) <= 4
-            self._draw_food_grid(page, left, left_items, menu, drinks=[] if use_right_drinks else drinks)
-            self._draw_editorial_spread(page, right, menu, drinks if use_right_drinks else [], editorial.drinks_top)
+            self._draw_food_grid(page, left, left_items, menu)
+            self._draw_editorial_spread(page, right, menu, drinks, editorial.drinks_top)
         else:
             self._draw_food_grid(page, left, left_items, menu, drinks=drinks)
             self._draw_right_panel(page, right, menu, drinks=[])
@@ -487,8 +487,9 @@ class BookletRenderer:
         grid_x, grid_y = x1 + pad, y1 + self._px(27)
         # Reserve dedicated space for drinks and the playful, non-monetary bill.
         drinks_rows = (len(drinks) + 2) // 3
-        drinks_h = self._px(14 + drinks_rows * 13) if drinks else 0
-        bill_h = self._px(59)
+        drinks_h = self._px(14 + drinks_rows * 16) if drinks else 0
+        bill_h = self._px(52)
+        prices = self._printed_prices(menu)
         reserved = drinks_h + bill_h + self._px(8)
         grid_w, grid_h = x2 - x1 - 2 * pad, y2 - grid_y - pad - reserved
         card_w = (grid_w - gap * (columns - 1)) // columns
@@ -499,7 +500,8 @@ class BookletRenderer:
                 col = columns - 1 - col
             bx = grid_x + col * (card_w + gap)
             by = grid_y + row * (card_h + gap)
-            self._draw_item_card(page, (bx, by, bx + card_w, by + card_h), item, menu, compact=True)
+            self._draw_item_card(page, (bx, by, bx + card_w, by + card_h), item, menu,
+                                 compact=True, playful_price=prices.get(item.id, ""))
 
         section_y = y2 - pad - reserved + self._px(5)
         if drinks:
@@ -515,34 +517,56 @@ class BookletRenderer:
         draw.text((x1, y1), title, font=self._font(13, serif=True, bold=True), fill=self.GOLD)
         draw.line((x1 + self._px(48), y1 + self._px(8), x2, y1 + self._px(8)), fill=self.GOLD, width=max(1, self._px(.25)))
         width = (x2 - x1) // 3
+        prices = self._printed_prices(menu)
         for index, item in enumerate(drinks):
             row, col = divmod(index, 3)
-            xx, yy = x1 + col * width, y1 + self._px(14 + row * 13)
+            xx, yy = x1 + col * width, y1 + self._px(14 + row * 16)
             self._fit_text(draw, display_dish_title(item.title),
                            (xx + self._px(1), yy, xx + width - self._px(2), yy + self._px(11)),
                            self._font(9.6, serif=True), self.CREAM, max_lines=2)
 
+            self._draw_playful_price(draw, prices.get(item.id, ""),
+                                     (xx + self._px(1), yy + self._px(10), xx + width - self._px(2), yy + self._px(16)))
+
+    @staticmethod
+    def _printed_prices(menu: Menu) -> dict[int, str]:
+        language = str(getattr(menu.customer.language, "value", menu.customer.language))
+        return playful_prices(menu.id, [item.id for item in menu.items if item.id is not None and item.title != "—"], language)
+
+    def _draw_playful_price(self, draw, text, box):
+        if not text:
+            return
+        x1, y1, x2, y2 = box
+        for size in (10.5, 9.5, 8.5, 7.5, 6.5, 6):
+            font = self._font(size, serif=True, italic=True)
+            _, _, right, bottom = draw.textbbox((0, 0), text, font=font)
+            if right <= x2 - x1 and bottom <= y2 - y1:
+                draw.text((x1, y1), text, fill=self.GOLD, font=font)
+                return
+        # Dense drinks tables still print every word instead of truncating.
+        words = text.split()
+        for cut in sorted(range(1, len(words)), key=lambda i: abs(i - len(words) / 2)):
+            lines = (" ".join(words[:cut]), " ".join(words[cut:]))
+            spacing = max(1, self._px(.25))
+            bounds = draw.multiline_textbbox((0, 0), "\n".join(lines), font=font, spacing=spacing)
+            if bounds[2] <= x2 - x1 and bounds[3] <= y2 - y1:
+                draw.multiline_text((x1, y1), "\n".join(lines), fill=self.GOLD, font=font, spacing=spacing)
+                return
+        raise ValueError(f"Playful price does not fit: {text!r}")
+
     def _draw_love_bill(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:
-        """A romantic game printed on the menu, never a real payment method."""
+        """Explain the printed game separately from any real payment method."""
         x1, y1, x2, y2 = box
         draw = ImageDraw.Draw(page)
-        lang = str(getattr(menu.customer.language, "value", menu.customer.language) or "ru")
-        translations = {
-            "uk": ("РАХУНОК ДО СПЛАТИ", ("Ніжний поцілунок", "Теплі обійми", "Щирий комплімент"), ("2 шт.", "3 шт.", "1 шт."), "РАЗОМ: БЕЗЦІННО"),
-            "ru": ("СЧЁТ К ОПЛАТЕ", ("Нежный поцелуй", "Тёплые объятия", "Искренний комплимент"), ("2 шт.", "3 шт.", "1 шт."), "ИТОГО: БЕСЦЕННО"),
-            "en": ("A BILL OF LOVE", ("A tender kiss", "A warm hug", "A sincere compliment"), ("2", "3", "1"), "TOTAL: PRICELESS"),
-        }
-        title, labels, amounts, total = translations.get(lang, translations["ru"])
+        lang = str(getattr(menu.customer.language, "value", menu.customer.language))
+        title, rules, note = RULES.get(lang, RULES["ru"])
         draw.rounded_rectangle((x1, y1, x2, y2), radius=self._px(4), outline=self.MUTED, width=max(1, self._px(.25)))
-        self._center_text(draw, title, (x1 + x2) // 2, y1 + self._px(5), self._font(13, serif=True, bold=True), self.GOLD)
-        draw.line((x1 + self._px(8), y1 + self._px(17), x2 - self._px(8), y1 + self._px(17)), fill=(113, 86, 53), width=max(1, self._px(.2)))
-        for index, (label, amount) in enumerate(zip(labels, amounts, strict=True)):
-            yy = y1 + self._px(20 + index * 9)
-            draw.text((x1 + self._px(8), yy), label, font=self._font(10.5, serif=True), fill=self.CREAM)
-            amount_font = self._font(9.5, serif=True, italic=True)
-            amount_w = draw.textbbox((0, 0), amount, font=amount_font)[2]
-            draw.text((x2 - self._px(8) - amount_w, yy), amount, font=amount_font, fill=self.GOLD)
-        self._center_text(draw, total, (x1 + x2) // 2, y2 - self._px(11), self._font(11, serif=True, bold=True), self.GOLD)
+        self._center_text(draw, title, (x1 + x2) // 2, y1 + self._px(4), self._font(14, serif=True, bold=True), self.GOLD)
+        draw.line((x1 + self._px(8), y1 + self._px(13), x2 - self._px(8), y1 + self._px(13)), fill=self.MUTED, width=max(1, self._px(.2)))
+        for index, rule in enumerate(rules):
+            yy = y1 + self._px(16 + index * 6)
+            draw.text((x1 + self._px(8), yy), rule, font=self._font(10, serif=True), fill=self.CREAM)
+        self._center_text(draw, note, (x1 + x2) // 2, y2 - self._px(9), self._font(9, serif=True, italic=True), self.GOLD)
 
     def _draw_item_card(
         self,
@@ -552,6 +576,7 @@ class BookletRenderer:
         menu: Menu,
         *,
         compact: bool = False,
+        playful_price: str = "",
     ) -> None:
         x1, y1, x2, y2 = box
         width = x2 - x1
@@ -569,7 +594,8 @@ class BookletRenderer:
 
         # Render directly to the actual photograph viewport. Cropping an image
         # sized for the entire card used to remove the lower half of dishes.
-        caption_h = min(height // 3, self._px(28 if compact else 32))
+        payment_h = self._px(6) if playful_price else 0
+        caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
         photo_h = height - caption_h
         picture = self._safe_item_image(item.image_path, width, photo_h)
         card_bg = self.BG
@@ -585,10 +611,12 @@ class BookletRenderer:
         item_title = display_dish_title(item.title)
         self._fit_card_title(
             draw, item_title,
-            (x1 + self._px(4), y2 - caption_h + self._px(2), x2 - self._px(4), y2 - self._px(2)),
+            (x1 + self._px(4), y2 - caption_h + self._px(2), x2 - self._px(4), y2 - self._px(2) - payment_h),
             compact=compact,
             text_color=caption_color,
         )
+        self._draw_playful_price(draw, playful_price,
+                                 (x1 + self._px(4), y2 - payment_h - self._px(1), x2 - self._px(4), y2 - self._px(1)))
 
     def _fit_card_title(
         self, draw: ImageDraw.ImageDraw, text: str,
@@ -630,7 +658,11 @@ class BookletRenderer:
         """Put beverage cards and the staged portrait in disjoint print-safe zones."""
         x1, y1, x2, y2 = box
         pad = self._px(8)
-        strip = self._px(70) if drinks else 0
+        columns = min(4 if len(drinks) <= 8 else 6, len(drinks))
+        rows = (len(drinks) + columns - 1) // columns if columns else 0
+        card_h = 56 if rows == 1 else 43
+        photo_mm = 32 if rows == 1 else 21
+        strip = self._px(20 + rows * card_h) if drinks else 0
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
         width = x2 - x1 - 2 * pad
@@ -644,15 +676,19 @@ class BookletRenderer:
         label = {"uk": "НАПОЇ", "ru": "НАПИТКИ", "en": "DRINKS"}.get(lang, "НАПИТКИ")
         draw.text((x1 + pad, top), label, font=self._font(15, serif=True, bold=True), fill=self.GOLD)
         gap = self._px(3)
-        card_w = (width - gap * (len(drinks) - 1)) // len(drinks)
-        img_y = top + self._px(12)
-        photo_h = self._px(32)
+        card_w = (width - gap * (columns - 1)) // columns
+        photo_h = self._px(photo_mm)
+        prices = self._printed_prices(menu)
         for index, item in enumerate(drinks):
-            xx = x1 + pad + index * (card_w + gap)
+            row, col = divmod(index, columns)
+            xx = x1 + pad + col * (card_w + gap)
+            img_y = top + self._px(12 + row * card_h)
             page.paste(self._safe_item_image(item.image_path, card_w, photo_h), (xx, img_y))
             self._fit_card_title(draw, display_dish_title(item.title),
-                                 (xx, img_y + photo_h, xx + card_w, img_y + self._px(48)),
+                                 (xx, img_y + photo_h, xx + card_w, img_y + self._px(card_h - 10)),
                                  compact=True, text_color=self.CREAM)
+            self._draw_playful_price(draw, prices.get(item.id, ""),
+                                     (xx, img_y + self._px(card_h - 10), xx + card_w, img_y + self._px(card_h - 1)))
 
     def _draw_right_panel(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu, *, drinks: list | None = None) -> None:
         """Editorial portrait hero: about 40 percent of the full A3 spread.
