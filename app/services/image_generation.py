@@ -108,6 +108,8 @@ class ImageGenerationService:
 
     async def edit_portrait(
         self, source: Path, prompt: str, destination: Path,
+        *, customer_id: int | None = None, order_id: int | None = None,
+        role: str = "portrait",
     ) -> Path:
         """Create a reference-based scene without overwriting the upload."""
         if self.settings.use_mock_images:
@@ -127,6 +129,31 @@ class ImageGenerationService:
                 quality=self.settings.openai_image_quality,
                 n=1,
             )
+        try:
+            measured_cost = image_cost_usd(response.usage, self.settings.openai_image_model)
+        except (AttributeError, ValueError):
+            measured_cost = getattr(self.settings, "openai_image_fallback_cost_usd", Decimal("0.040"))
+        try:
+            async with async_session_maker() as session:
+                await log_openai_response(
+                    session,
+                    settings=self.settings,
+                    response=response,
+                    user_id=customer_id or 0,
+                    model_name=self.settings.openai_image_model,
+                    operation="menu_portrait_image",
+                    product_type="menu",
+                    order_id=order_id,
+                    cost_usd=Decimal(measured_cost),
+                    details={
+                        "role": role,
+                        "size": self.settings.openai_image_size,
+                        "quality": self.settings.openai_image_quality,
+                    },
+                )
+        except Exception:
+            logger.exception("Failed to persist AI image cost")
+
         if not response.data:
             raise ImageGenerationError("Portrait API returned no image")
         result = response.data[0]
