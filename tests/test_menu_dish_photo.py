@@ -69,3 +69,31 @@ def test_legacy_food_card_uses_same_grade_without_affecting_portraits(tmp_path):
     dish = renderer._safe_item_image(str(path), 65, 50)
     assert dish.size == (65, 50)
     assert dish.getpixel((20, 20))[0] > 128
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 6, 8, 9, 12, 15, 18])
+def test_editorial_grid_preserves_space_for_large_photos_and_all_rows(tmp_path, count):
+    renderer = BookletRenderer(tmp_path)
+    px = renderer._px
+    width_px, height_px, gap = px(194), px(197), px(4)
+    columns, width, height = renderer._editorial_food_grid(count, width_px, height_px, gap, 2)
+    rows = (count + columns - 1) // columns
+    photo_height = height - renderer._editorial_food_title_height(height) - px(7)
+    assert rows * height + (rows - 1) * gap <= height_px
+    assert columns * width + (columns - 1) * gap <= width_px
+    assert photo_height >= px(12)
+    if count in (5, 6):
+        assert columns == 3
+        assert min(width, photo_height) >= px(60)
+
+
+def test_menu_prompt_requests_large_food_not_background():
+    scene = plan_living_scene(meal="dinner", mood="romantic", order_seed=143, treatment="color")
+    prompt = PromptBuilder().build(
+        SimpleNamespace(title="Стейк", category=ItemCategory.MAIN), scene=scene,
+    )
+
+    assert "about 80 percent of the frame" in prompt
+    assert "full rim" in prompt
+    assert "narrow safety margin" in prompt
+    assert "Pull the camera back" not in prompt

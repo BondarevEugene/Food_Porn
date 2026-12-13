@@ -544,11 +544,8 @@ class BookletRenderer:
             ),
         )
         drinks = drinks or []
-        columns = (2 if self.layout_variant in (0, 2, 4) else 3) if len(items) <= 9 else 3
         editorial = bool(getattr(menu, "editorial_plan", None))
-        if editorial and len(items) <= 2:
-            columns = 2
-        rows = (len(items) + columns - 1) // columns
+        columns = (2 if self.layout_variant in (0, 2, 4) else 3) if len(items) <= 9 else 3
         gap = self._px((3, 5, 7, 4, 6)[self.layout_variant])
         grid_x, grid_y = x1 + pad, y1 + self._px(27)
         # Reserve dedicated space for drinks and the playful, non-monetary bill.
@@ -558,16 +555,22 @@ class BookletRenderer:
         prices = self._printed_prices(menu)
         reserved = drinks_h + bill_h + self._px(8)
         grid_w, grid_h = x2 - x1 - 2 * pad, y2 - grid_y - pad - reserved
-        card_w = (grid_w - gap * (columns - 1)) // columns
-        card_h = min(self._px(156), (grid_h - gap * (rows - 1)) // rows) if rows else 0
-        if editorial:
-            # Fresh plates in a sparse grid still get a near-square photo well.
-            card_h = min(card_h, card_w + self._px(34))
+        if editorial and items:
+            gap = self._px(4)
+            columns, card_w, card_h = self._editorial_food_grid(
+                len(items), grid_w, grid_h, gap, columns,
+            )
+        else:
+            rows = (len(items) + columns - 1) // columns
+            card_w = (grid_w - gap * (columns - 1)) // columns
+            card_h = min(self._px(156), (grid_h - gap * (rows - 1)) // rows) if rows else 0
         for index, item in enumerate(items):
             row, col = divmod(index, columns)
+            row_count = min(columns, len(items) - row * columns) if editorial else columns
             if self.layout_variant in (1, 3):
-                col = columns - 1 - col
-            bx = grid_x + col * (card_w + gap)
+                col = row_count - 1 - col
+            row_offset = (grid_w - (row_count * card_w + (row_count - 1) * gap)) // 2 if editorial else 0
+            bx = grid_x + row_offset + col * (card_w + gap)
             by = grid_y + row * (card_h + gap)
             self._draw_item_card(page, (bx, by, bx + card_w, by + card_h), item, menu,
                                  compact=True, playful_price=prices.get(item.id, ""))
@@ -577,6 +580,35 @@ class BookletRenderer:
             self._draw_drinks_section(page, (x1 + pad, section_y, x2 - pad, section_y + drinks_h), drinks, menu)
             section_y += drinks_h
         self._draw_love_bill(page, (x1 + pad, section_y, x2 - pad, y2 - pad), menu)
+
+    def _editorial_food_grid(
+        self, count: int, grid_w: int, grid_h: int, gap: int, preferred: int,
+    ) -> tuple[int, int, int]:
+        """Choose the column count that leaves the largest whole plate."""
+        if count <= 2:
+            candidates = (count,)
+        elif count <= 9:
+            candidates = (2, 3)
+        else:
+            candidates = (3,)
+
+        def measure(columns: int) -> tuple[int, int, int]:
+            rows = (count + columns - 1) // columns
+            column_w = (grid_w - gap * (columns - 1)) // columns
+            height = (grid_h - gap * (rows - 1)) // rows
+            width = min(column_w, self._px(112)) if columns == 1 else column_w
+            title_h = self._editorial_food_title_height(height)
+            return columns, width, min(height, width + title_h + self._px(7))
+
+        def photo_size(plan: tuple[int, int, int]) -> tuple[int, bool]:
+            columns, width, height = plan
+            return min(width, height - self._editorial_food_title_height(height) - self._px(7)), columns == preferred
+
+        return max(map(measure, candidates), key=photo_size)
+
+    def _editorial_food_title_height(self, card_height: int) -> int:
+        # Compact the title area in dense menus, but leave room for wrapping.
+        return min(self._px(17), max(self._px(10), card_height // 3))
 
     def _draw_drinks_section(self, page: Image.Image, box: tuple[int, int, int, int], drinks: list, menu: Menu) -> None:
         x1, y1, x2, _ = box
@@ -602,7 +634,7 @@ class BookletRenderer:
         language = str(getattr(menu.customer.language, "value", menu.customer.language))
         return playful_prices(menu.id, [item.id for item in menu.items if item.id is not None and item.title != "—"], language)
 
-    def _draw_playful_price(self, draw, text, box):
+    def _draw_playful_price(self, draw, text, box, *, centered=False):
         if not text:
             return
         x1, y1, x2, y2 = box
@@ -610,7 +642,8 @@ class BookletRenderer:
             font = self._font(size, serif=True, italic=True)
             _, _, right, bottom = draw.textbbox((0, 0), text, font=font)
             if right <= x2 - x1 and bottom <= y2 - y1:
-                draw.text((x1, y1), text, fill=self.GOLD, font=font)
+                xx = x1 + (x2 - x1 - right) // 2 if centered else x1
+                draw.text((xx, y1), text, fill=self.GOLD, font=font)
                 return
         # Dense drinks tables still print every word instead of truncating.
         words = text.split()
@@ -619,7 +652,9 @@ class BookletRenderer:
             spacing = max(1, self._px(.25))
             bounds = draw.multiline_textbbox((0, 0), "\n".join(lines), font=font, spacing=spacing)
             if bounds[2] <= x2 - x1 and bounds[3] <= y2 - y1:
-                draw.multiline_text((x1, y1), "\n".join(lines), fill=self.GOLD, font=font, spacing=spacing)
+                xx = x1 + (x2 - x1 - bounds[2]) // 2 if centered else x1
+                draw.multiline_text((xx, y1), "\n".join(lines), fill=self.GOLD, font=font,
+                                    spacing=spacing, align="center" if centered else "left")
                 return
         raise ValueError(f"Playful price does not fit: {text!r}")
 
@@ -663,14 +698,18 @@ class BookletRenderer:
 
         # Render directly to the actual photograph viewport. Cropping an image
         # sized for the entire card used to remove the lower half of dishes.
-        payment_h = self._px(6) if playful_price else 0
-        caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
-        photo_h = height - caption_h
         editorial = bool(getattr(menu, "editorial_plan", None))
+        if editorial:
+            payment_h = self._px(7) if playful_price else 0
+            caption_h = self._editorial_food_title_height(height) + payment_h
+        else:
+            payment_h = self._px(6) if playful_price else 0
+            caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
+        photo_h = height - caption_h
         caption_color = (24, 25, 26) if self.style != "dark" else (249, 243, 232)
         if editorial:
             dish = self._editorial_dish_image(Path(item.image_path), width, photo_h)
-            page.paste(dish, (x1 + (width - dish.width) // 2, y1 + (photo_h - dish.height) // 2))
+            page.paste(dish, (x1 + (width - dish.width) // 2, y1 + photo_h - dish.height))
         else:
             picture = self._safe_item_image(item.image_path, width, photo_h)
             card = Image.new("RGB", (width, height), self.BG)
@@ -687,14 +726,17 @@ class BookletRenderer:
             (x1 + self._px(4), y2 - caption_h + self._px(2), x2 - self._px(4), y2 - self._px(2) - payment_h),
             compact=compact,
             text_color=caption_color,
+            centered=editorial,
         )
         self._draw_playful_price(draw, playful_price,
-                                 (x1 + self._px(4), y2 - payment_h - self._px(1), x2 - self._px(4), y2 - self._px(1)))
+                                 (x1 + self._px(4), y2 - payment_h - self._px(1), x2 - self._px(4), y2 - self._px(1)),
+                                 centered=editorial)
 
     def _fit_card_title(
         self, draw: ImageDraw.ImageDraw, text: str,
         box: tuple[int, int, int, int], *, compact: bool,
         text_color: tuple[int, int, int] | None = None,
+        centered: bool = False,
     ) -> None:
         """Fit the complete dish name; never silently truncate a paid menu."""
         x1, y1, x2, y2 = box
@@ -721,7 +763,9 @@ class BookletRenderer:
             if len(lines) * line_height <= available_height:
                 yy = y1 + max(0, (available_height - len(lines) * line_height) // 2)
                 for line in lines:
-                    draw.text((x1, yy), line, font=font, fill=text_color or self.CREAM)
+                    left, _, right, _ = draw.textbbox((0, 0), line, font=font)
+                    xx = x1 + (available_width - right + left) // 2 - left if centered else x1
+                    draw.text((xx, yy), line, font=font, fill=text_color or self.CREAM)
                     yy += line_height
                 return
         # No ellipsis: fail visibly rather than ship a misleading shortened title.

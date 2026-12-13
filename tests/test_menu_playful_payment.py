@@ -47,7 +47,7 @@ def test_print_layout_applies_a_price_to_every_dish_and_drink(tmp_path, monkeypa
     captured = []
     price = renderer._draw_playful_price
     monkeypatch.setattr(renderer, "_draw_playful_price",
-                        lambda draw, text, box: (captured.append(text), price(draw, text, box)))
+                        lambda draw, text, box, **kwargs: (captured.append(text), price(draw, text, box, **kwargs)))
     headings = []
     center = renderer._center_text
     monkeypatch.setattr(renderer, "_center_text",
