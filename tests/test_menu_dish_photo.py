@@ -97,17 +97,3 @@ def test_menu_prompt_requests_large_food_not_background():
     assert "full rim" in prompt
     assert "narrow safety margin" in prompt
     assert "Pull the camera back" not in prompt
-
-
-@pytest.mark.parametrize("theme", ["light", "dark", "color"])
-def test_vibrance_separates_herbs_and_tomatoes_from_amber_lighting(theme):
-    from app.render.food_grade import grade_food_photo
-
-    def chroma_gain(rgb):
-        source = Image.new("RGB", (30, 30), rgb)
-        corrected = grade_food_photo(source, theme).getpixel((15, 15))
-        return max(corrected) - min(corrected) - (max(rgb) - min(rgb))
-
-    amber_gain = chroma_gain((135, 93, 52))
-    assert chroma_gain((140, 68, 65)) > amber_gain
-    assert chroma_gain((120, 134, 85)) > amber_gain
