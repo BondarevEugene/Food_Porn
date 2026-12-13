@@ -106,6 +106,40 @@ class ImageGenerationService:
             await asyncio.sleep(min(2**attempt, 8))
         raise RetryableImageGenerationError("Image API unavailable")
 
+    async def edit_portrait(
+        self, source: Path, prompt: str, destination: Path,
+    ) -> Path:
+        """Create a reference-based scene without overwriting the upload."""
+        if self.settings.use_mock_images:
+            raise ImageGenerationError("Portrait editing requires real images")
+        if source.resolve() == destination.resolve():
+            raise ValueError("Portrait output must differ from source")
+        if destination.is_file():
+            with Image.open(destination) as cached:
+                cached.verify()
+            return destination
+        with source.open("rb") as reference:
+            response = await self.openai_client.images.edit(
+                model=self.settings.openai_image_model,
+                image=reference,
+                prompt=prompt,
+                size=self.settings.openai_image_size,
+                quality=self.settings.openai_image_quality,
+                n=1,
+            )
+        if not response.data:
+            raise ImageGenerationError("Portrait API returned no image")
+        result = response.data[0]
+        if result.b64_json:
+            payload = base64.b64decode(result.b64_json, validate=True)
+        elif result.url:
+            download = await self.http_client.get(result.url)
+            download.raise_for_status()
+            payload = download.content
+        else:
+            raise ImageGenerationError("Portrait API returned no image bytes")
+        return self._save_verified_jpeg(payload, destination)
+
     async def _request_image(
         self,
         prompt: str,
