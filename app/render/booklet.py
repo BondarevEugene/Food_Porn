@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
@@ -544,6 +544,9 @@ class BookletRenderer:
         )
         drinks = drinks or []
         columns = (2 if self.layout_variant in (0, 2, 4) else 3) if len(items) <= 9 else 3
+        editorial = bool(getattr(menu, "editorial_plan", None))
+        if editorial and len(items) <= 2:
+            columns = 2
         rows = (len(items) + columns - 1) // columns
         gap = self._px((3, 5, 7, 4, 6)[self.layout_variant])
         grid_x, grid_y = x1 + pad, y1 + self._px(27)
@@ -556,6 +559,9 @@ class BookletRenderer:
         grid_w, grid_h = x2 - x1 - 2 * pad, y2 - grid_y - pad - reserved
         card_w = (grid_w - gap * (columns - 1)) // columns
         card_h = min(self._px(156), (grid_h - gap * (rows - 1)) // rows) if rows else 0
+        if editorial:
+            # Fresh plates in a sparse grid still get a near-square photo well.
+            card_h = min(card_h, card_w + self._px(34))
         for index, item in enumerate(items):
             row, col = divmod(index, columns)
             if self.layout_variant in (1, 3):
@@ -659,14 +665,18 @@ class BookletRenderer:
         payment_h = self._px(6) if playful_price else 0
         caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
         photo_h = height - caption_h
-        picture = self._safe_item_image(item.image_path, width, photo_h)
-        card_bg = self.BG
+        editorial = bool(getattr(menu, "editorial_plan", None))
         caption_color = (24, 25, 26) if self.style != "dark" else (249, 243, 232)
-        card = Image.new("RGB", (width, height), card_bg)
-        card.paste(picture, (0, 0))
-        mask = Image.new("L", card.size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, fill=255)
-        page.paste(card, (x1, y1), mask)
+        if editorial:
+            dish = self._editorial_dish_image(Path(item.image_path), width, photo_h)
+            page.paste(dish, (x1 + (width - dish.width) // 2, y1 + (photo_h - dish.height) // 2))
+        else:
+            picture = self._safe_item_image(item.image_path, width, photo_h)
+            card = Image.new("RGB", (width, height), self.BG)
+            card.paste(picture, (0, 0))
+            mask = Image.new("L", card.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, fill=255)
+            page.paste(card, (x1, y1), mask)
 
         draw = ImageDraw.Draw(page)
         # Open editorial layout: captions and photography need no enclosing border.
@@ -888,6 +898,17 @@ class BookletRenderer:
             y = (height - foreground.height) // 2
             backdrop.paste(foreground, (x, y))
             return backdrop
+
+    def _editorial_dish_image(self, path: Path, width: int, height: int) -> Image.Image:
+        """A whole, color-corrected dish; keep the original file and aspect ratio."""
+        with Image.open(path) as original:
+            source = ImageOps.exif_transpose(original).convert("RGB")
+            food = ImageOps.contain(source, (width, height), Image.Resampling.LANCZOS)
+        strength = {"light": (1.14, 1.10, 1.02), "dark": (1.18, 1.12, 1.04),
+                    "color": (1.12, 1.09, 1.02)}[self.style]
+        food = ImageEnhance.Color(food).enhance(strength[0])
+        food = ImageEnhance.Contrast(food).enhance(strength[1])
+        return ImageEnhance.Brightness(food).enhance(strength[2])
 
     def _safe_item_image(self, path: str | None, width: int, height: int) -> Image.Image:
         if not path or not Path(path).is_file():
