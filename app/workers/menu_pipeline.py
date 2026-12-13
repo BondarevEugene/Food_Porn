@@ -71,7 +71,7 @@ from app.services.menu_reprint import editorial_scene_path
 from app.services.payment import PaymentService
 from app.services.portmone_sandbox import send_portmone_sandbox_offer
 from app.services.prompt_builder import PromptBuilder
-from app.services.recipe_generator import RecipeGeneratorService
+from app.services.recipe_generator import MenuRecipesUnavailable, RecipeGeneratorService
 from app.services.settings_service import get_setting
 from app.services.shopping import aggregate_shopping_list, aggregate_shopping_sections
 from app.services.stars import OrderRef, create_invoice
@@ -330,16 +330,19 @@ class MenuPipeline:
                 menu_details = dict(cached_details)
                 if missing_titles:
                     await lease.assert_owned()
-                    generated_details = await self.recipe_service.generate_menu_details(
-                        missing_titles,
-                        language,
-                        user_id=customer_telegram_id,
-                        order_id=menu.id,
-                    )
+                    failure = None
+                    try:
+                        generated_details = await self.recipe_service.generate_menu_details(
+                            missing_titles, language, user_id=customer_telegram_id, order_id=menu.id,
+                        )
+                    except MenuRecipesUnavailable as exc:
+                        generated_details, failure = exc.partial, exc
                     await lease.assert_owned()
                     for item in menu.items:
-                        if item.title in missing_titles:
+                        if item.title in generated_details:
                             await repo.save_recipe_details(item, generated_details[item.title])
+                    if failure is not None:
+                        raise failure
                     menu_details.update(generated_details)
 
                 # Шаг 3: Агрегация списка покупок
@@ -696,6 +699,23 @@ class MenuPipeline:
                                 telegram_user_id, note,
                                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
                                     text=label, callback_data=f"menu:req_{proc_exc.role}:{menu_id}:",
+                                )]]),
+                            )
+                            return
+                        if isinstance(proc_exc, MenuRecipesUnavailable) and failure_status == MenuStatus.FAILED:
+                            lang = str(getattr(language, "value", language))
+                            note, label = {
+                                "ru": ("Фото готовы. Не хватило части рецептов. Продолжи этот заказ без новой оплаты.",
+                                       "Продолжить заказ"),
+                                "uk": ("Фото готові. Бракує частини рецептів. Продовж це замовлення без нової оплати.",
+                                       "Продовжити замовлення"),
+                                "en": ("Your photos are ready. Some recipes are missing. Resume this order without paying again.",
+                                       "Resume order"),
+                            }.get(lang, ("Your photos are ready. Resume this order to finish the recipes.", "Resume order"))
+                            await self.bot.send_message(
+                                telegram_user_id, note,
+                                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                                    text=label, callback_data=f"menu:generate:{menu_id}:",
                                 )]]),
                             )
                             return
