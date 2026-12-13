@@ -37,6 +37,7 @@ from app.config import Settings, get_settings
 from app.database.session import Database
 from app.little_legend.router import router as little_legend_web_router
 from app.miniapp.api import router as miniapp_router
+from app.services.emergency_storage import prune_before
 from app.services.factory_alerts import FactoryAlertNotifier
 from app.services.factory_monitor import FactoryStorageMonitor
 from app.services.openai_costs import OpenAICostSynchronizer
@@ -287,6 +288,9 @@ async def main() -> None:
     configure_logging(settings.log_level)
     settings.validate_runtime()
     settings.ensure_directories()
+    cutoff = os.getenv("MENU_STORAGE_PRUNE_BEFORE", "")
+    if cutoff:
+        prune_before(settings.storage_root, cutoff)
     web_port = resolve_web_port(settings)
     logger.info("Starting Food_Porn | environment=%s | web_port=%s", settings.app_env, web_port)
 

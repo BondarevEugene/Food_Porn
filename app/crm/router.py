@@ -31,7 +31,13 @@ from app.crm import (
 )
 from app.crm.login_tickets import consume_crm_login_ticket
 from app.crm.models import Audit, CustomerNote, Expense, Integration
-from app.crm.security import crm_identity, decrypt_credentials, encrypt_credentials, require_owner
+from app.crm.security import (
+    _crm_session_identity,
+    crm_identity,
+    decrypt_credentials,
+    encrypt_credentials,
+    require_owner,
+)
 from app.database.models import AppSetting, Customer, WallpaperOrder
 from app.database.session import async_session_maker
 from app.little_legend.retention_alert_state import alert_delivery_status
@@ -93,6 +99,8 @@ async def crm_telegram_entry(ticket: str, request: Request):
     """
     telegram_id = await consume_crm_login_ticket(async_session_maker, ticket)
     if telegram_id is None:
+        if _crm_session_identity(request, get_settings()) is not None:
+            return RedirectResponse("/crm", status_code=303, headers={"Cache-Control": "no-store"})
         raise HTTPException(401, "Ссылка устарела. Откройте Mini CRM заново через /admin.")
     request.session.pop("admin_authenticated", None)
     request.session.pop("admin_login_at", None)
