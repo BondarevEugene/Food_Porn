@@ -219,6 +219,9 @@ class MenuPipeline:
                                 cover=role == "cover",
                             ),
                             destination,
+                            customer_id=customer_telegram_id,
+                            order_id=menu.id,
+                            role=role,
                         )
                         await lease.assert_owned()
                 # Шаг 1: Генерация изображений блюд с защитой от дублирования
