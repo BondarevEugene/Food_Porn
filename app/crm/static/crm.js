@@ -224,7 +224,7 @@
       cloud.book_index_status==='error'?'⚠ Neon недоступен: список заказов не загружен.':
       !complete?'⚠ Инвентаризация неполная. Список файлов может быть неполным.':
       !books.length?'Файлов, связанных с книгами, пока нет.':'';
-    const bookSection = '<section class="panel storage-panel"><div class="storage-section-head"><h2>▤ Заказы и файлы</h2>'+
+    const bookSection = selected==='food_porn'?'':'<section class="panel storage-panel"><div class="storage-section-head"><h2>▤ Заказы и файлы</h2>'+
       '<span class="sub">🔒 Удаление заблокировано</span></div>'+
       (selected==='little_legend'?filterBar:'')+
       (booksMessage?'<p role="status">'+esc(booksMessage)+'</p>':'')+
@@ -314,7 +314,7 @@
       '<div class="storage-dashboard">'+tabs+metrics+
       (data.cloud_error?'<p role="alert">⚠ Не удалось получить инвентаризацию облака.</p>':'')+
       (selected==='all'||selected==='food_porn'?localFileSection(data,selected==='food_porn')+disk:'')+
-      table+chart+genericCloudSection+reconcilePanel+(selected==='food_porn'?'':bookSection)+
+      table+chart+genericCloudSection+reconcilePanel+bookSection+
       historySection+bucketSection+connectionEditor+'</div>';
   }
   function getLocalFiles(){
