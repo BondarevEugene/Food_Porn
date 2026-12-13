@@ -115,6 +115,12 @@ class BookletRenderer:
         "color": ((255, 247, 239), (255, 252, 246), (174, 49, 83), (47, 43, 39), (114, 133, 75)),
     }
 
+    EDITORIAL_PALETTES = {
+        "light": ((250, 245, 238), (253, 247, 240), (108, 86, 68), (57, 44, 36), (127, 100, 85)),
+        "dark": ((21, 14, 11), (27, 17, 12), (224, 175, 111), (252, 231, 207), (177, 146, 122)),
+        "color": ((252, 241, 223), (252, 242, 225), (20, 54, 103), (29, 44, 66), (157, 75, 33)),
+    }
+
     def _apply_style(self, menu: Menu) -> None:
         style = str(getattr(menu, "visual_style", "dark") or "dark").lower()
         self.style = style if style in self.PALETTES else "dark"
@@ -126,6 +132,9 @@ class BookletRenderer:
         self.direction = direction
         self.layout_variant = (int(direction.code[-2:]) - 1) % 5
         self.BG, self.PANEL, self.GOLD, self.CREAM, self.MUTED = self.PALETTES[self.style]
+        if getattr(menu, "editorial_plan", None):
+            self.BG, self.PANEL, self.GOLD, self.CREAM, self.MUTED = self.EDITORIAL_PALETTES[self.style]
+            return
         # Preserve the established dark fallback for old orders and fixtures.
         if style not in self.PALETTES:
             return
@@ -292,6 +301,25 @@ class BookletRenderer:
         draw = ImageDraw.Draw(page)
         x1, y1, x2, y2 = box
         cx = (x1 + x2) // 2
+        if getattr(menu, "editorial_plan", None):
+            lang = str(getattr(menu.customer.language, "value", menu.customer.language))
+            title, note = {
+                "ru": ("Для тебя", "С любовью, каждое утро"),
+                "uk": ("Для тебе", "З любов’ю, щоранку"),
+                "en": ("For you", "With love, every morning"),
+            }.get(lang, ("For you", "With love, every morning"))
+            if menu.meal_period != "breakfast":
+                note = {"ru": "С любовью", "uk": "З любов’ю", "en": "With love"}.get(lang, "With love")
+            self._fit_text(draw, title, (x1+self._px(22), y1+self._px(102),
+                           x2-self._px(22), y1+self._px(158)),
+                           self._font(58, serif=True, italic=True), self.GOLD, max_lines=1)
+            cy = y1 + self._px(164)
+            draw.line((cx-self._px(35), cy, cx+self._px(35), cy), fill=self.MUTED, width=max(2, self._px(.3)))
+            self._fit_text(draw, note, (x1+self._px(22), y1+self._px(177),
+                           x2-self._px(22), y1+self._px(213)),
+                           self._font(20, serif=True, italic=True), self.CREAM, max_lines=2)
+            return
+
         gold = self.GOLD
         draw.ellipse(
             (cx - self._px(32), y1 + self._px(28), cx + self._px(32), y1 + self._px(92)),
@@ -322,8 +350,12 @@ class BookletRenderer:
         width = box[2] - box[0]
         height = box[3] - box[1]
         editorial = getattr(menu, "editorial_plan", None)
-        photo = self._portrait_contain_image(Path(menu.cover_photo_path), width, height)
         title_right = bool(editorial and editorial.title_side == "right")
+        path = Path(menu.cover_photo_path)
+        photo = (
+            self._cover_image(path, width, height, centering=(0.22 if title_right else 0.78, 0.5))
+            if editorial else self._portrait_contain_image(path, width, height)
+        )
 
         # Keep the supplied photo's pixels intact. Only a narrow text-side
         # overlay provides contrast; theme never color-grades customer photos.
@@ -341,7 +373,15 @@ class BookletRenderer:
                 alpha = int((160 if self.style == "dark" else 90) * strength * strength)
                 color = (10, 10, 12)
             xx = width - 1 - x if title_right else x
-            shade_draw.line((xx, 0, xx, height), fill=(*color, alpha))
+            if editorial:
+                fade_y = self._px(145)
+                shade_draw.line((xx, 0, xx, fade_y), fill=(*color, alpha))
+                # Softly clear the bottom half so the hands, serveware and food remain visible.
+                for yy in range(fade_y + 1, min(height, fade_y + self._px(35))):
+                    strength_y = 1 - (yy - fade_y) / self._px(35)
+                    shade_draw.point((xx, yy), fill=(*color, round(alpha * strength_y)))
+            else:
+                shade_draw.line((xx, 0, xx, height), fill=(*color, alpha))
         photo = Image.alpha_composite(photo.convert("RGBA"), shade).convert("RGB")
         page.paste(photo, (box[0], box[1]))
 
@@ -371,14 +411,10 @@ class BookletRenderer:
             width=max(2, self._px(0.35)),
         )
         draw.text((text_x, box[1] + self._px(112)), t("cover_subtitle", menu.customer.language), font=script_font, fill=self.GOLD)
-        self._fit_text(draw, t("cover_whisper", menu.customer.language),
-                       (text_x, box[1]+self._px(160), text_right, box[1]+self._px(211)),
-                       self._font(12, serif=True, italic=True), self.CREAM, max_lines=3)
-        if editorial:
-            self._fit_text(draw, menu.customer.name,
-                           (text_x, box[3] - self._px(30), text_right, box[3] - self._px(10)),
-                           sub_font, self.CREAM, max_lines=2)
-        else:
+        if not editorial:
+            self._fit_text(draw, t("cover_whisper", menu.customer.language),
+                           (text_x, box[1]+self._px(160), text_right, box[1]+self._px(211)),
+                           self._font(12, serif=True, italic=True), self.CREAM, max_lines=3)
             draw.text((text_x, box[3] - self._px(28)), menu.customer.name, font=sub_font, fill=self.CREAM)
 
     def _draw_inside(self, page: Image.Image, menu: Menu) -> None:
@@ -389,7 +425,8 @@ class BookletRenderer:
         draw.rectangle(left, fill=self.BG)
         draw.rectangle(right, fill=self.PANEL)
         self._decorate_panel(page, left)
-        self._decorate_panel(page, right)
+        if not getattr(menu, "editorial_plan", None):
+            self._decorate_panel(page, right)
 
         left_items = [
             item
