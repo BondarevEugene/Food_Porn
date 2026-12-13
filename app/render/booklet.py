@@ -283,6 +283,8 @@ class BookletRenderer:
                 "ru": "МЕНЮ ЗАВТРАКОВ",
                 "en": "BREAKFAST MENU",
             }.get(str(language), "МЕНЮ ЗАВТРАКОВ")
+        if getattr(menu, "meal_period", None) == "lunch":
+            return {"uk": "МЕНЮ ОБІДІВ", "ru": "МЕНЮ ОБЕДОВ", "en": "LUNCH MENU"}.get(str(language), "МЕНЮ ОБЕДОВ")
         return t("cover_title", menu.customer.language)
 
     def _draw_outside(self, page: Image.Image, menu: Menu) -> None:
@@ -293,7 +295,8 @@ class BookletRenderer:
         draw = ImageDraw.Draw(page)
         draw.rectangle(left, fill=self.PANEL)
         self._decorate_panel(page, left)
-        self._decorate_panel(page, right)
+        if not getattr(menu, "editorial_plan", None):
+            self._decorate_panel(page, right)
         self._draw_back_cover(page, left, menu)
         self._draw_cover(page, right, menu)
 
@@ -347,15 +350,13 @@ class BookletRenderer:
                           self._font(9.5, serif=True), self.MUTED)
 
     def _draw_cover(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:
+        editorial = getattr(menu, "editorial_plan", None)
+        if editorial:
+            self._draw_editorial_cover(page, box, menu)
+            return
         width = box[2] - box[0]
         height = box[3] - box[1]
-        editorial = getattr(menu, "editorial_plan", None)
-        title_right = bool(editorial and editorial.title_side == "right")
-        path = Path(menu.cover_photo_path)
-        photo = (
-            self._cover_image(path, width, height, centering=(0.22 if title_right else 0.78, 0.5))
-            if editorial else self._portrait_contain_image(path, width, height)
-        )
+        photo = self._portrait_contain_image(Path(menu.cover_photo_path), width, height)
 
         # Keep the supplied photo's pixels intact. Only a narrow text-side
         # overlay provides contrast; theme never color-grades customer photos.
@@ -364,35 +365,16 @@ class BookletRenderer:
         shade_width = max(1, self._px(128))
         for x in range(min(width, shade_width)):
             strength = 1.0 - x / shade_width
-            if editorial:
-                fade_start = self._px(95)
-                fade_end = self._px(120)
-                alpha = round(242 * max(0, min(1, (fade_end - x) / (fade_end - fade_start))))
-                color = self.PANEL
-            else:
-                alpha = int((160 if self.style == "dark" else 90) * strength * strength)
-                color = (10, 10, 12)
-            xx = width - 1 - x if title_right else x
-            if editorial:
-                fade_y = self._px(145)
-                shade_draw.line((xx, 0, xx, fade_y), fill=(*color, alpha))
-                # Softly clear the bottom half so the hands, serveware and food remain visible.
-                for yy in range(fade_y + 1, min(height, fade_y + self._px(35))):
-                    strength_y = 1 - (yy - fade_y) / self._px(35)
-                    shade_draw.point((xx, yy), fill=(*color, round(alpha * strength_y)))
-            else:
-                shade_draw.line((xx, 0, xx, height), fill=(*color, alpha))
+            alpha = int((160 if self.style == "dark" else 90) * strength * strength)
+            shade_draw.line((x, 0, x, height), fill=(10, 10, 12, alpha))
         photo = Image.alpha_composite(photo.convert("RGBA"), shade).convert("RGB")
         page.paste(photo, (box[0], box[1]))
 
         draw = ImageDraw.Draw(page)
         text_x = box[0] + self._px(14)
         text_right = box[0] + self._px(125)
-        if editorial:
-            text_x = box[2] - self._px(98) if title_right else box[0] + self._px(12)
-            text_right = text_x + self._px(85)
-        title_font = self._font(31 if editorial else 38, serif=True, bold=True)
-        script_font = self._font(24 if editorial else 30, serif=True, italic=True)
+        title_font = self._font(38, serif=True, bold=True)
+        script_font = self._font(30, serif=True, italic=True)
         sub_font = self._font(18, serif=True)
         self._fit_text(
             draw,
@@ -411,11 +393,33 @@ class BookletRenderer:
             width=max(2, self._px(0.35)),
         )
         draw.text((text_x, box[1] + self._px(112)), t("cover_subtitle", menu.customer.language), font=script_font, fill=self.GOLD)
-        if not editorial:
-            self._fit_text(draw, t("cover_whisper", menu.customer.language),
-                           (text_x, box[1]+self._px(160), text_right, box[1]+self._px(211)),
-                           self._font(12, serif=True, italic=True), self.CREAM, max_lines=3)
-            draw.text((text_x, box[3] - self._px(28)), menu.customer.name, font=sub_font, fill=self.CREAM)
+        self._fit_text(draw, t("cover_whisper", menu.customer.language),
+                       (text_x, box[1]+self._px(160), text_right, box[1]+self._px(211)),
+                       self._font(12, serif=True, italic=True), self.CREAM, max_lines=3)
+        draw.text((text_x, box[3] - self._px(28)), menu.customer.name, font=sub_font, fill=self.CREAM)
+
+    @staticmethod
+    def _paste_whole_photo(page: Image.Image, path: Path, box: tuple[int, int, int, int]) -> None:
+        """Resize proportionally. No source area is cropped and no mask or overlay is applied."""
+        x1, y1, x2, y2 = box
+        with Image.open(path) as original:
+            source = ImageOps.exif_transpose(original).convert("RGB")
+            photo = ImageOps.contain(source, (x2 - x1, y2 - y1), Image.Resampling.LANCZOS)
+        page.paste(photo, (x1 + (x2 - x1 - photo.width) // 2, y1 + (y2 - y1 - photo.height) // 2))
+
+    def _draw_editorial_cover(self, page, box, menu):
+        x1, y1, x2, y2 = box
+        pad = self._px(8)
+        image_top = y1 + self._px(68)
+        draw = ImageDraw.Draw(page)
+        draw.rectangle(box, fill=self.PANEL)
+        title = self._menu_title(menu)
+        self._fit_text(draw, title, (x1 + pad, y1 + self._px(13), x2 - pad, y1 + self._px(43)),
+                       self._font(36, serif=True, bold=True), self.GOLD, max_lines=2, align="center")
+        self._fit_text(draw, t("cover_subtitle", menu.customer.language),
+                       (x1 + pad, y1 + self._px(46), x2 - pad, y1 + self._px(61)),
+                       self._font(23, serif=True, italic=True), self.MUTED, max_lines=1, align="center")
+        self._paste_whole_photo(page, Path(menu.cover_photo_path), (x1, image_top, x2, y2 - pad))
 
     def _draw_inside(self, page: Image.Image, menu: Menu) -> None:
         x0, y0 = self.bleed, self.bleed
@@ -439,9 +443,10 @@ class BookletRenderer:
         if len(left_items) > 18 or len(drinks) > 18:
             raise ValueError("Too many menu items for the two-panel print layout")
         editorial = getattr(menu, "editorial_plan", None)
-        if editorial and len(drinks) <= 4:
-            self._draw_food_grid(page, left, left_items, menu)
-            self._draw_editorial_spread(page, right, menu, drinks, editorial.drinks_top)
+        if editorial:
+            use_right_drinks = len(drinks) <= 4
+            self._draw_food_grid(page, left, left_items, menu, drinks=[] if use_right_drinks else drinks)
+            self._draw_editorial_spread(page, right, menu, drinks if use_right_drinks else [], editorial.drinks_top)
         else:
             self._draw_food_grid(page, left, left_items, menu, drinks=drinks)
             self._draw_right_panel(page, right, menu, drinks=[])
@@ -628,16 +633,9 @@ class BookletRenderer:
         strip = self._px(70) if drinks else 0
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
-        # Inset from the fold and trim without placing a contrasting photo frame.
-        width, height = x2 - x1 - 2 * pad, photo_bottom - photo_top - 2 * pad
-        portrait = self._portrait_contain_image(Path(menu.spread_photo_path), width, height)
-        alpha = Image.new("L", portrait.size, 255)
-        mask = ImageDraw.Draw(alpha)
-        fade = self._px(8)
-        for offset in range(fade):
-            mask.rectangle((offset, offset, width - 1 - offset, height - 1 - offset),
-                           outline=round(255 * offset / fade))
-        page.paste(portrait, (x1 + pad, photo_top + pad), alpha)
+        width = x2 - x1 - 2 * pad
+        self._paste_whole_photo(page, Path(menu.spread_photo_path),
+                               (x1 + pad, photo_top + pad, x2 - pad, photo_bottom - pad))
         if not drinks:
             return
         top = (y1 if drinks_top else photo_bottom) + pad
@@ -817,7 +815,7 @@ class BookletRenderer:
                 return ImageFont.truetype(str(candidate), size=size)
         return ImageFont.load_default(size=size)
 
-    def _fit_text(self, draw: ImageDraw.ImageDraw, text: str, box: tuple[int, int, int, int], font: ImageFont.ImageFont, fill: tuple[int, int, int], max_lines: int = 2) -> None:
+    def _fit_text(self, draw: ImageDraw.ImageDraw, text: str, box: tuple[int, int, int, int], font: ImageFont.ImageFont, fill: tuple[int, int, int], max_lines: int = 2, *, align: str = "left") -> None:
         x1, y1, x2, y2 = box
         words = text.split()
         lines: list[str] = []
@@ -841,7 +839,10 @@ class BookletRenderer:
         for line in lines:
             if y1 + line_height > y2:
                 break
-            draw.text((x1, y1), line, font=font, fill=fill)
+            if align == "center":
+                self._center_text(draw, line, (x1 + x2) // 2, y1, font, fill)
+            else:
+                draw.text((x1, y1), line, font=font, fill=fill)
             y1 += line_height
 
     def _center_text(self, draw: ImageDraw.ImageDraw, text: str, center_x: int, y: int, font: ImageFont.ImageFont, fill: tuple[int, int, int]) -> None:

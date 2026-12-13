@@ -328,8 +328,7 @@ class MenuPipeline:
                 render_input = menu_render_snapshot(menu)
                 for role, portrait_path in portrait_paths.items():
                     setattr(render_input, f"{role}_photo_path", str(portrait_path))
-                if len(portrait_paths) == 2:
-                    render_input.editorial_plan = editorial
+                render_input.editorial_plan = editorial
                 if scene is not None:
                     render_input.visual_style = scene.visual_theme
                     render_input.design_preset = scene.art_direction

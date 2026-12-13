@@ -52,7 +52,7 @@ class EditorialPlan:
         action = ACTIONS[self.recipe][0 if cover else 1]
         side = "right" if self.title_side == "left" else "left"
         framing = (
-            f"The subject, face and active hands stay in the {side} half, with generous room around the edges. The opposite half is empty background for a title."
+            f"Compose as a self-contained editorial photo. Favor the {side} side of the frame without crowding the edges; show faces, active hands and food fully. No space needed for text over the photo."
             if cover else
             "Landscape crop; keep every face, both active hands, and the dish safely in the central area, away from trim and fold."
         )
