@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 from typing import Any
 
 import httpx
@@ -27,6 +28,57 @@ from app.database.session import async_session_maker
 from app.services.cost_tracker import log_openai_response
 
 logger = logging.getLogger(__name__)
+
+
+class MenuRecipesUnavailable(RuntimeError):
+    """Preserve valid recipes when the full package is still incomplete."""
+
+    def __init__(self, missing: list[str], partial: dict[str, Any]) -> None:
+        super().__init__(f"Recipe unavailable for dish: {missing[0]}")
+        self.partial = partial
+
+
+def _title_key(title: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", title).casefold().split())
+
+
+def _valid_details(raw: Any, titles: list[str]) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    keys: dict[str, list[str]] = {}
+    for title in raw:
+        keys.setdefault(_title_key(title), []).append(title)
+    requested_keys = [_title_key(title) for title in titles]
+    result = {}
+    for title, normalized in zip(titles, requested_keys, strict=True):
+        matches = keys.get(normalized, [])
+        data = raw.get(title)
+        if data is None and len(matches) == 1 and requested_keys.count(normalized) == 1:
+            data = raw[matches[0]]
+        if not isinstance(data, dict):
+            continue
+        ingredients = data.get("ingredients")
+        recipe = data.get("recipe")
+        if (
+            not isinstance(ingredients, list)
+            or not ingredients
+            or not all(isinstance(value, str) and value.strip() for value in ingredients)
+            or not isinstance(recipe, str)
+            or not recipe.strip()
+        ):
+            continue
+        item = dict(data)
+        for field in ("equipment", "allergens", "substitutions", "shopping_items"):
+            if not isinstance(item.get(field), list):
+                item[field] = []
+        for field in ("prep_minutes", "cook_minutes", "servings"):
+            try:
+                item[field] = max(0, int(item.get(field) or (2 if field == "servings" else 0)))
+            except (ValueError, TypeError, OverflowError):
+                item[field] = 2 if field == "servings" else 0
+        item.setdefault("difficulty", "medium")
+        result[title] = item
+    return result
 
 
 class RecipeGeneratorService:
@@ -43,14 +95,44 @@ class RecipeGeneratorService:
         user_id: int = 0,
         order_id: str | int | None = None,
     ) -> dict[str, Any]:
-        """
-        Принимает список названий блюд и возвращает для каждого из них
-        ингредиенты с граммовками и пошаговый рецепт за 1 запрос к API.
-        Включает каскадный запасной поиск (OpenAI -> Spoonacular -> Smart Local Mock).
-        """
-        if not dishes:
+        """Keep usable results and repair only missing recipes once."""
+        titles = list(dict.fromkeys(dishes))
+        if not titles:
             return {}
+        result: dict[str, Any] = {}
+        try:
+            raw = await self._request_batch(titles, language, user_id, order_id)
+        except (json.JSONDecodeError, TypeError):
+            raw = {}
+        except Exception:
+            logger.warning("Recipe provider batch failed; checking configured fallback")
+            raw = None
+        result.update(_valid_details(raw, titles))
+        missing = [title for title in titles if title not in result]
+        if missing and raw is not None:
+            try:
+                retry = await self._request_batch(missing, language, user_id, order_id, repair=True)
+                result.update(_valid_details(retry, missing))
+            except Exception:
+                logger.warning("Bounded recipe repair failed; checking configured fallback")
 
+        remaining = []
+        for title in titles:
+            if title in result:
+                continue
+            recovered = await self._fallback_recipe(title)
+            if recovered is not None:
+                result[title] = recovered
+            else:
+                remaining.append(title)
+        if remaining:
+            raise MenuRecipesUnavailable(remaining, result)
+        return {title: result[title] for title in titles}
+
+    async def _request_batch(
+        self, dishes: list[str], language: str, user_id: int, order_id: str | int | None,
+        *, repair: bool = False,
+    ) -> Any:
         prompt = (
             f"You are a professional chef and recipe developer.\n"
             f"Language code: {language}.\n"
@@ -72,102 +154,67 @@ class RecipeGeneratorService:
             f'        "allergens": [], "substitutions": []\n    }}\n}}'
         )
 
-        try:
-            response = await self.client.chat.completions.create(
-                model=self.model,
-                messages=[{"role": "user", "content": prompt}],
-                response_format={"type": "json_object"},
-                temperature=0.3,
+        if repair:
+            prompt += (
+                "\nRepair batch: these are the only missing dishes. Include every listed dish "
+                "and copy each provided key verbatim; do not rename or translate keys."
             )
-            try:
-                async with async_session_maker() as session:
-                    await log_openai_response(
-                        session,
-                        settings=self.settings,
-                        response=response,
-                        user_id=user_id,
-                        model_name=self.model,
-                        operation="menu_recipes_batch",
-                        product_type="menu",
-                        order_id=order_id,
-                        details={"dish_count": len(dishes), "language": str(language)},
-                    )
-            except Exception:
-                logger.exception("Failed to persist recipe generation cost")
-            content = response.choices[0].message.content
-            details = json.loads(content)
-            if not isinstance(details, dict) or any(
-                title not in details
-                or not isinstance(details[title], dict)
-                or not details[title].get("ingredients")
-                or not details[title].get("recipe")
-                for title in dishes
-            ):
-                raise ValueError("Recipe response is incomplete")
-            for title in dishes:
-                item = details[title]
-                item.setdefault("servings", 2)
-                item.setdefault("difficulty", "medium")
-                item.setdefault("equipment", [])
-                item.setdefault("allergens", [])
-                item.setdefault("substitutions", [])
-                item.setdefault("shopping_items", [])
-            return details
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+            temperature=0.3,
+        )
+        try:
+            async with async_session_maker() as session:
+                await log_openai_response(
+                    session,
+                    settings=self.settings,
+                    response=response,
+                    user_id=user_id,
+                    model_name=self.model,
+                    operation="menu_recipes_repair" if repair else "menu_recipes_batch",
+                    product_type="menu",
+                    order_id=order_id,
+                    details={"dish_count": len(dishes), "language": str(language)},
+                )
+        except Exception:
+            logger.exception("Failed to persist recipe generation cost")
+        return json.loads(response.choices[0].message.content)
 
-        except Exception as exc:
-            logger.error(f"Failed to generate recipes via LLM ({exc}). Switching to fallback chain...")
-
-            fallback_result = {}
-            for title in dishes:
-                success = False
-
-                # Попытка №2: проверяем реальный источник рецепта, если настроен.
-                try:
-                    spoonacular_key = self.settings.spoonacular_api_key.get_secret_value()
-                    if not spoonacular_key or spoonacular_key == "replace_me":
-                        raise RuntimeError("Spoonacular key is not configured")
-                    async with httpx.AsyncClient() as client:
-                        url = "https://api.spoonacular.com/recipes/complexSearch"
-                        params = {
-                            "query": title,
-                            "number": 1,
-                            "addRecipeInformation": "true",
-                            "fillIngredients": "true",
-                            "apiKey": spoonacular_key
-                        }
-                        resp = await client.get(url, params=params, timeout=10.0)
-                        resp.raise_for_status()
-                        data = resp.json()
-
-                        if data.get("results"):
-                            recipe_data = data["results"][0]
-                            instructions = recipe_data.get("instructions") or recipe_data.get("summary") or "Step 1. Prepare ingredients."
-                            instructions = re.sub(r'<[^>]+>', '', instructions)
-
-                            ingredients = [
-                                f"{ing.get('name', 'Ingredient').capitalize()} - {round(ing.get('amount', 1), 1)} {ing.get('unit', '')}".strip()
-                                for ing in recipe_data.get("extendedIngredients", [])
-                            ]
-                            if ingredients:
-                                fallback_result[title] = {
-                                    "ingredients": ingredients,
-                                    "recipe": instructions[:1500],
-                                    "prep_minutes": 20,
-                                    "cook_minutes": max(0, min(int(recipe_data.get("readyInMinutes") or 50) - 20, 180)),
-                                    "servings": 2,
-                                    "difficulty": "medium",
-                                    "equipment": [],
-                                    "allergens": [],
-                                    "substitutions": [],
-                                    "shopping_items": [],
-                                }
-                                logger.info(f"Recipe '{title}' successfully recovered via Spoonacular.")
-                                success = True
-                except Exception as sp_exc:
-                    logger.warning(f"Spoonacular fallback failed for '{title}' ({sp_exc}).")
-
-                # Не продаём сгенерированную заглушку как проверенный рецепт.
-                if not success:
-                    raise RuntimeError(f"Recipe unavailable for dish: {title}") from exc
-
-            return fallback_result
+    async def _fallback_recipe(self, title: str) -> dict[str, Any] | None:
+        spoonacular_key = self.settings.spoonacular_api_key.get_secret_value()
+        if not spoonacular_key or spoonacular_key == "replace_me":
+            return None
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    "https://api.spoonacular.com/recipes/complexSearch",
+                    params={
+                        "query": title, "number": 1, "addRecipeInformation": "true",
+                        "fillIngredients": "true", "apiKey": spoonacular_key,
+                    },
+                    timeout=10.0,
+                )
+                response.raise_for_status()
+                results = response.json().get("results") or []
+            if not results:
+                return None
+            fallback = results[0]
+            instructions = re.sub(r"<[^>]+>", "", fallback.get("instructions") or "").strip()
+            ingredients = [
+                f"{ing['name'].capitalize()} - {round(ing.get('amount', 1), 1)} {ing.get('unit', '')}".strip()
+                for ing in (fallback.get("extendedIngredients") or []) if ing.get("name")
+            ]
+            if not ingredients or not instructions:
+                return None
+            return {
+                "ingredients": ingredients, "recipe": instructions,
+                "prep_minutes": 20,
+                "cook_minutes": max(0, min(int(fallback.get("readyInMinutes") or 50) - 20, 180)),
+                "servings": fallback.get("servings") or 2, "difficulty": "medium",
+                "equipment": [], "allergens": [], "substitutions": [], "shopping_items": [],
+            }
+        except (httpx.HTTPError, AttributeError, ValueError, TypeError, KeyError):
+            logger.warning("Recipe fallback could not return usable data")
+            return None
