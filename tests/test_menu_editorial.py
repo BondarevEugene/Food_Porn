@@ -68,7 +68,8 @@ def test_editorial_photos_preserve_every_corner_without_overlay(tmp_path, w, h):
         if role == "cover":
             renderer._draw_cover(page, box, menu)
             zone = (0, renderer._px(68), box[2], box[3] - pad)
-            assert any(color == renderer.GOLD for _, color in page.crop((0, 0, box[2], zone[1])).getcolors(4096))
+            header = page.crop((0, 0, box[2], zone[1]))
+            assert any(color == renderer.GOLD for _, color in header.getcolors(header.width * header.height))
         else:
             renderer._draw_editorial_spread(page, box, menu, [], True)
             zone = (pad, pad, box[2] - pad, box[3] - pad)
@@ -76,3 +77,30 @@ def test_editorial_photos_preserve_every_corner_without_overlay(tmp_path, w, h):
         x = zone[0] + (zone[2] - zone[0] - expected.width) // 2
         y = zone[1] + (zone[3] - zone[1] - expected.height) // 2
         assert page.crop((x, y, x + expected.width, y + expected.height)).tobytes() == expected.tobytes()
+
+
+def test_ambient_continuation_meets_scene_without_a_hard_edge(tmp_path):
+    from PIL import Image
+
+    from app.render.booklet import BookletRenderer
+
+    image = Image.new("RGB", (38, 34), (202, 104, 53))
+    for x in range(38):
+        image.putpixel((x, 0), (80 + 3*x, 90, 60))
+    src = tmp_path / "scene.png"
+    image.save(src)
+
+    renderer = BookletRenderer(tmp_path)
+    renderer.PANEL = (20, 18, 14)
+    panel = (10, 5, 85, 90)
+    viewport = (24, 30, 62, 64)
+    page = Image.new("RGB", (100, 100), (255, 255, 255))
+    renderer._paste_scene_background(page, src, panel, viewport)
+
+    assert page.crop(viewport).tobytes() == image.tobytes()
+    # Adjacent ambient pixels must meet the source without a colored frame.
+    assert page.crop((24, 29, 62, 30)).tobytes() == image.crop((0, 0, 38, 1)).tobytes()
+    assert page.crop((23, 30, 24, 64)).tobytes() == image.crop((0, 0, 1, 34)).tobytes()
+    assert page.getpixel((43, 5)) == renderer.PANEL
+    assert page.getpixel((43, 89)) == renderer.PANEL
+    assert page.getpixel((9, 40)) == (255, 255, 255)

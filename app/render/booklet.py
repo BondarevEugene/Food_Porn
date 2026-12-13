@@ -408,19 +408,81 @@ class BookletRenderer:
             photo = ImageOps.contain(source, (x2 - x1, y2 - y1), Image.Resampling.LANCZOS)
         page.paste(photo, (x1 + (x2 - x1 - photo.width) // 2, y1 + (y2 - y1 - photo.height) // 2))
 
+    @staticmethod
+    def _edge_ambient(edge: Image.Image, size: tuple[int, int], color: tuple[int, int, int],
+                      *, axis: int, reverse: bool, easing: float) -> Image.Image:
+        """Carry only the edge pixels out onto the paper, never mirroring the subject."""
+        depth = size[axis]
+        def ramp(power: float) -> Image.Image:
+            alpha = [round(255 * (i / (depth - 1)) ** power) if depth > 1 else 255
+                     for i in range(depth)]
+            if reverse:
+                alpha.reverse()
+            strip = Image.frombytes("L", (depth, 1) if axis == 0 else (1, depth), bytes(alpha))
+            return strip.resize(size, Image.Resampling.NEAREST)
+
+        detail = edge.resize(size, Image.Resampling.NEAREST)
+        diffuse = edge.filter(ImageFilter.GaussianBlur(max(2, max(edge.size) // 22)))
+        ambient = Image.composite(detail, diffuse.resize(size, Image.Resampling.NEAREST), ramp(18))
+        return Image.composite(ambient, Image.new("RGB", size, color), ramp(easing))
+
+    def _paste_scene_background(
+        self, page: Image.Image, path: Path,
+        panel: tuple[int, int, int, int], protected: tuple[int, int, int, int],
+    ) -> None:
+        """Blend the atmosphere into the page outside the complete, unmasked scene.
+
+        All headings and cards remain outside the protected photo viewport.
+        Outer margins begin with the matching boundary pixels and gradually
+        become the paper color; the original complete scene is never masked.
+        """
+        x1, y1, x2, y2 = panel
+        px1, py1, px2, py2 = protected
+        with Image.open(path) as original:
+            source = ImageOps.exif_transpose(original).convert("RGB")
+            photo = ImageOps.contain(source, (px2 - px1, py2 - py1), Image.Resampling.LANCZOS)
+        width, height = photo.size
+        full_width, full_height = x2 - x1, y2 - y1
+        left = px1 - x1 + (px2 - px1 - width) // 2
+        top = py1 - y1 + (py2 - py1 - height) // 2
+        right, bottom = full_width - left - width, full_height - top - height
+
+        horizontal = Image.new("RGB", (full_width, height), self.PANEL)
+        if left:
+            left_edge = photo.crop((0, 0, 1, height))
+            horizontal.paste(self._edge_ambient(left_edge, (left, height), self.PANEL,
+                                                axis=0, reverse=False, easing=2.2), (0, 0))
+        horizontal.paste(photo, (left, 0))
+        if right:
+            right_edge = photo.crop((width - 1, 0, width, height))
+            horizontal.paste(self._edge_ambient(right_edge, (right, height), self.PANEL,
+                                                axis=0, reverse=True, easing=2.2), (left + width, 0))
+
+        backdrop = Image.new("RGB", (full_width, full_height), self.PANEL)
+        if top:
+            top_edge = horizontal.crop((0, 0, full_width, 1))
+            backdrop.paste(self._edge_ambient(top_edge, (full_width, top), self.PANEL,
+                                              axis=1, reverse=False, easing=4), (0, 0))
+        backdrop.paste(horizontal, (0, top))
+        if bottom:
+            bottom_edge = horizontal.crop((0, height - 1, full_width, height))
+            backdrop.paste(self._edge_ambient(bottom_edge, (full_width, bottom), self.PANEL,
+                                              axis=1, reverse=True, easing=4), (0, top + height))
+        page.paste(backdrop, (x1, y1))
+
     def _draw_editorial_cover(self, page, box, menu):
         x1, y1, x2, y2 = box
         pad = self._px(8)
         image_top = y1 + self._px(68)
+        self._paste_scene_background(page, Path(menu.cover_photo_path), box,
+                                     (x1, image_top, x2, y2 - pad))
         draw = ImageDraw.Draw(page)
-        draw.rectangle(box, fill=self.PANEL)
         title = self._menu_title(menu)
         self._fit_text(draw, title, (x1 + pad, y1 + self._px(13), x2 - pad, y1 + self._px(43)),
                        self._font(36, serif=True, bold=True), self.GOLD, max_lines=2, align="center")
         self._fit_text(draw, t("cover_subtitle", menu.customer.language),
                        (x1 + pad, y1 + self._px(46), x2 - pad, y1 + self._px(61)),
                        self._font(23, serif=True, italic=True), self.MUTED, max_lines=1, align="center")
-        self._paste_whole_photo(page, Path(menu.cover_photo_path), (x1, image_top, x2, y2 - pad))
 
     def _draw_inside(self, page: Image.Image, menu: Menu) -> None:
         x0, y0 = self.bleed, self.bleed
@@ -666,8 +728,8 @@ class BookletRenderer:
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
         width = x2 - x1 - 2 * pad
-        self._paste_whole_photo(page, Path(menu.spread_photo_path),
-                               (x1 + pad, photo_top + pad, x2 - pad, photo_bottom - pad))
+        self._paste_scene_background(page, Path(menu.spread_photo_path), box,
+                                     (x1 + pad, photo_top + pad, x2 - pad, photo_bottom - pad))
         if not drinks:
             return
         top = (y1 if drinks_top else photo_bottom) + pad
