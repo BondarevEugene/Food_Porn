@@ -40,3 +40,32 @@ def test_food_brief_leaves_room_for_the_entire_plate():
     p = PromptBuilder().build(SimpleNamespace(title="Шакшука", category=ItemCategory.MAIN), scene=scene)
     assert "the entire dish" in p and "all four sides" in p
     assert "rich natural colors" in p and "avoid muddy shadows" in p
+
+
+@pytest.mark.parametrize("theme", ["light", "dark", "color"])
+def test_grade_protects_neutral_highlights_and_enriches_muted_ingredients(theme):
+    from app.render.food_grade import grade_food_photo
+
+    sample = Image.new("RGB", (140, 40), (250, 250, 250))
+    sample.paste((15, 15, 15), (0, 0, 45, 40))
+    sample.paste((112, 77, 46), (45, 0, 90, 40))
+    result = grade_food_photo(sample, theme)
+    assert result.size == sample.size
+    assert result.getpixel((120, 20)) == (250, 250, 250)
+    assert max(result.getpixel((20, 20))) <= 17
+    red, green, blue = result.getpixel((70, 20))
+    assert red > 112 and red > green > blue and red - blue > 82
+    assert sample.getpixel((70, 20)) == (112, 77, 46)
+
+
+def test_legacy_food_card_uses_same_grade_without_affecting_portraits(tmp_path):
+    source = Image.new("RGB", (130, 100), (121, 73, 45))
+    path = tmp_path / "food.png"
+    source.save(path)
+    renderer = BookletRenderer(tmp_path)
+    renderer._apply_style(SimpleNamespace(id=7, visual_style="dark"))
+
+    assert renderer._portrait_contain_image(path, 65, 50).getpixel((20, 20)) == (121, 73, 45)
+    dish = renderer._safe_item_image(str(path), 65, 50)
+    assert dish.size == (65, 50)
+    assert dish.getpixel((20, 20))[0] > 128

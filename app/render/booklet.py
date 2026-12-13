@@ -20,12 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
 from app.database.models import FileKind, ItemCategory, Language, Menu
 from app.locales.messages import t
+from app.render.food_grade import grade_food_photo
 from app.services.menu_art_directions import BY_CODE, choose_direction
 from app.services.menu_editorial import TREATMENTS
 from app.services.menu_living_scene import plan_living_scene
@@ -904,17 +905,13 @@ class BookletRenderer:
         with Image.open(path) as original:
             source = ImageOps.exif_transpose(original).convert("RGB")
             food = ImageOps.contain(source, (width, height), Image.Resampling.LANCZOS)
-        strength = {"light": (1.14, 1.10, 1.02), "dark": (1.18, 1.12, 1.04),
-                    "color": (1.12, 1.09, 1.02)}[self.style]
-        food = ImageEnhance.Color(food).enhance(strength[0])
-        food = ImageEnhance.Contrast(food).enhance(strength[1])
-        return ImageEnhance.Brightness(food).enhance(strength[2])
+        return grade_food_photo(food, self.style)
 
     def _safe_item_image(self, path: str | None, width: int, height: int) -> Image.Image:
         if not path or not Path(path).is_file():
             raise ValueError(f"Dish photograph missing: {path}")
         try:
-            return self._cover_image(Path(path), width, height)
+            return grade_food_photo(self._cover_image(Path(path), width, height), self.style)
         except OSError as exc:
             raise ValueError(f"Dish photograph is unreadable: {path}") from exc
 
