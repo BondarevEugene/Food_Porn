@@ -44,6 +44,7 @@ from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
 from app.services.gift_cleanup import cleanup_scratch
 from app.services.payment import PaymentService
+from app.services.settings_service import PRODUCT_KEYS, PRODUCT_MODES, product_modes
 
 router = APIRouter(prefix="/crm", tags=["Mini CRM"])
 STATIC = Path(__file__).with_name("static")
@@ -465,6 +466,8 @@ async def customer_note(telegram_id: int, payload: NoteUpdate, identity: Identit
 async def settings(identity: Identity):
     async with async_session_maker() as session:
         result = await service.crm_settings(session)
+    async with async_session_maker() as session:
+        result["availability"] = await product_modes(session)
     config = get_settings()
     result["services"] = {
         "portmone": PaymentService(config).portmone_ready,
@@ -484,6 +487,21 @@ async def save_settings(payload: SettingsUpdate, identity: Identity):
             await service.save_settings(session, payload.values, identity["actor"])
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(422, str(exc)) from exc
+    return {"ok": True}
+
+
+@router.patch("/api/product-availability")
+async def save_product_availability(payload: SettingsUpdate, identity: Identity):
+    require_owner(identity)
+    if set(payload.values) - set(PRODUCT_KEYS) or any(
+        value not in PRODUCT_MODES for value in payload.values.values()
+    ):
+        raise HTTPException(422, "Invalid product availability")
+    async with async_session_maker() as session:
+        for key, value in payload.values.items():
+            await session.merge(AppSetting(key=f"product_availability_{key}", value=value))
+        service.audit(session, identity["actor"], "products.availability", payload.values)
+        await session.commit()
     return {"ok": True}
 
 
