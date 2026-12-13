@@ -728,8 +728,10 @@ class BookletRenderer:
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
         width = x2 - x1 - 2 * pad
+        # Let the setting reach the panel edges instead of drawing an inset photo frame.
+        scene_pad = self._px(2)
         self._paste_scene_background(page, Path(menu.spread_photo_path), box,
-                                     (x1 + pad, photo_top + pad, x2 - pad, photo_bottom - pad))
+                                     (x1, photo_top + scene_pad, x2, photo_bottom - scene_pad))
         if not drinks:
             return
         top = (y1 if drinks_top else photo_bottom) + pad

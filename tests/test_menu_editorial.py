@@ -72,7 +72,8 @@ def test_editorial_photos_preserve_every_corner_without_overlay(tmp_path, w, h):
             assert any(color == renderer.GOLD for _, color in header.getcolors(header.width * header.height))
         else:
             renderer._draw_editorial_spread(page, box, menu, [], True)
-            zone = (pad, pad, box[2] - pad, box[3] - pad)
+            scene_pad = renderer._px(2)
+            zone = (0, scene_pad, box[2], box[3] - scene_pad)
         expected = ImageOps.contain(source, (zone[2] - zone[0], zone[3] - zone[1]), Image.Resampling.LANCZOS)
         x = zone[0] + (zone[2] - zone[0] - expected.width) // 2
         y = zone[1] + (zone[3] - zone[1] - expected.height) // 2
