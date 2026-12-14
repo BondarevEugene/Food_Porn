@@ -31,12 +31,37 @@ from app.services.menu_art_directions import BY_CODE, choose_direction
 from app.services.menu_editorial import TREATMENTS
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_playful_payment import RULES, playful_prices
-from app.services.menu_romance_copy import romantic_copy
 from app.services.menu_wizard import (
     MEAL_FULL_DAY,
     display_dish_title,
     is_cocoa_drink,
 )
+
+
+def _cover_dedication(meal: str | None, language: str) -> tuple[str, str, str, str]:
+    meal = meal or "dinner"
+    meals = {
+        "ru": {"breakfast": "каждый завтрак", "lunch": "каждый обед", MEAL_FULL_DAY: "каждое блюдо"},
+        "uk": {"breakfast": "кожен сніданок", "lunch": "кожен обід", MEAL_FULL_DAY: "кожну страву"},
+        "en": {"breakfast": "every breakfast", "lunch": "every lunch", MEAL_FULL_DAY: "every dish"},
+    }
+    if language == "uk":
+        subject = meals["uk"].get(meal, "кожну вечерю")
+        return (
+            "Душе моя,", f"{subject} я готую з любов’ю та ніжністю до тебе.",
+            "І це лише найпростіший прояв моєї любові.", "Смачного!",
+        )
+    if language == "en":
+        subject = meals["en"].get(meal, "every dinner")
+        return (
+            "My love,", f"I make {subject} for you with love and tenderness.",
+            "And that is just the simplest way I show my love.", "Enjoy your meal.",
+        )
+    subject = meals["ru"].get(meal, "каждый ужин")
+    return (
+        "Душа моя,", f"{subject} я готовлю с любовью и трепетом к тебе.",
+        "И это лишь самое простое моё проявление любви.", "Приятного аппетита.",
+    )
 
 
 @dataclass(frozen=True)
@@ -313,50 +338,59 @@ class BookletRenderer:
         draw = ImageDraw.Draw(page)
         x1, y1, x2, y2 = box
         cx = (x1 + x2) // 2
-        if getattr(menu, "editorial_plan", None):
-            lang = str(getattr(menu.customer.language, "value", menu.customer.language))
-            title, note = {
-                "ru": ("Для тебя", "С любовью, каждое утро"),
-                "uk": ("Для тебе", "З любов’ю, щоранку"),
-                "en": ("For you", "With love, every morning"),
-            }.get(lang, ("For you", "With love, every morning"))
-            if menu.meal_period != "breakfast":
-                note = {"ru": "С любовью", "uk": "З любов’ю", "en": "With love"}.get(lang, "With love")
-            self._fit_text(draw, title, (x1+self._px(22), y1+self._px(102),
-                           x2-self._px(22), y1+self._px(158)),
-                           self._font(58, serif=True, italic=True), self.GOLD, max_lines=1)
-            cy = y1 + self._px(164)
-            draw.line((cx-self._px(35), cy, cx+self._px(35), cy), fill=self.MUTED, width=max(2, self._px(.3)))
-            self._fit_text(draw, note, (x1+self._px(22), y1+self._px(177),
-                           x2-self._px(22), y1+self._px(213)),
-                           self._font(20, serif=True, italic=True), self.CREAM, max_lines=2)
-            return
+        width = x2 - x1 - 2 * self._px(23)
+        language = menu.customer.language
+        lang = str(getattr(language, "value", language))
+        greeting, first, second, farewell = _cover_dedication(getattr(menu, "meal_period", None), lang)
+        spacing = self._px(2)
 
-        gold = self.GOLD
-        draw.ellipse(
-            (cx - self._px(32), y1 + self._px(28), cx + self._px(32), y1 + self._px(92)),
-            outline=self.MUTED,
-            width=self._px(0.7),
-        )
-        self._center_text(draw, "FOOD PORN", cx, y1 + self._px(58), self._font(10, serif=True, bold=True), gold)
-        draw.line((cx-self._px(19), y1+self._px(109), cx+self._px(19), y1+self._px(109)),
-                  fill=self.GOLD, width=max(2, self._px(.25)))
-        self._fit_text(draw, t("love_letter", menu.customer.language),
-                       (x1+self._px(25), y1+self._px(125),
-                        x2-self._px(25), y1+self._px(212)),
-                       self._font(15.5, serif=True, italic=True), self.CREAM, max_lines=12)
-        quote_y = y1 + self._px(220)
-        draw.line((cx-self._px(31), quote_y, cx+self._px(31), quote_y),
-                  fill=(101, 82, 56), width=max(2, self._px(.25)))
-        self._fit_text(draw, "“" + romantic_copy(menu.customer.language, getattr(menu, "design_seed", None) or getattr(menu, "id", 0))[0] + "”",
-                       (x1+self._px(25), quote_y+self._px(7), x2-self._px(25), quote_y+self._px(37)),
-                       self._font(11, serif=True, italic=True), self.GOLD, max_lines=3)
-        self._fit_text(draw, "FOOD PORN",
-                       (x1+self._px(25), quote_y+self._px(42), x2-self._px(25), quote_y+self._px(55)),
-                       self._font(9, serif=True), self.MUTED)
-        customer_name = getattr(menu.customer, "name", "Любимый")
-        self._center_text(draw, f"Сделано с любовью для тебя - {customer_name}", cx, y2-self._px(15),
-                          self._font(9.5, serif=True), self.MUTED)
+        def wrap(text: str, font: ImageFont.FreeTypeFont) -> str:
+            lines: list[str] = []
+            current = ""
+            for word in text.split():
+                trial = f"{current} {word}" if current else word
+                left, _, right, _ = draw.textbbox((0, 0), trial, font=font)
+                if current and right - left > width:
+                    lines.append(current)
+                    current = word
+                else:
+                    current = trial
+            return "\n".join([*lines, current])
+
+        body_font = self._font(25, serif=True)
+        sections = [
+            (greeting, self._font(48, serif=True, italic=True), self.GOLD, self._px(9)),
+            (wrap(first, body_font), body_font, self.CREAM, self._px(7)),
+            (wrap(second, body_font), body_font, self.CREAM, self._px(10)),
+            ("", None, self.MUTED, self._px(9)),
+            (farewell, self._font(29, serif=True, italic=True), self.GOLD, 0),
+        ]
+        bounds = [
+            draw.multiline_textbbox((0, 0), text, font=font, spacing=spacing, align="center")
+            if font else (0, 0, 0, self._px(4))
+            for text, font, _, _ in sections
+        ]
+        height = sum(rect[3] - rect[1] + gap for rect, (_, _, _, gap) in zip(bounds, sections, strict=True))
+        y = (y1 + y2 - height) // 2
+        for (text, font, color, gap), (left, top, right, bottom) in zip(sections, bounds, strict=True):
+            if font:
+                draw.multiline_text(
+                    (cx - (right - left) // 2 - left, y - top), text,
+                    font=font, fill=color, spacing=spacing, align="center",
+                )
+            else:
+                self._draw_dedication_flourish(draw, cx, y + (bottom - top) // 2)
+            y += bottom - top + gap
+
+    def _draw_dedication_flourish(self, draw: ImageDraw.ImageDraw, cx: int, cy: int) -> None:
+        end, gap = self._px(27), self._px(5)
+        weight = self._px(.22)
+        draw.line((cx - end, cy, cx - gap, cy), fill=self.MUTED, width=weight)
+        draw.line((cx + gap, cy, cx + end, cy), fill=self.MUTED, width=weight)
+        r = self._px(1)
+        draw.ellipse((cx - 2 * r, cy - 2 * r, cx, cy), fill=self.GOLD)
+        draw.ellipse((cx, cy - 2 * r, cx + 2 * r, cy), fill=self.GOLD)
+        draw.polygon([(cx - 2 * r, cy - r), (cx + 2 * r, cy - r), (cx, cy + 2 * r)], fill=self.GOLD)
 
     def _draw_cover(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:
         editorial = getattr(menu, "editorial_plan", None)
