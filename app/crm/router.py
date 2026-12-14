@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.crm import (
+    ad_drafts,
     integrations,
     local_storage,
     menu_operations,
@@ -36,7 +37,7 @@ from app.crm import (
     system_status,
 )
 from app.crm.login_tickets import consume_crm_login_ticket
-from app.crm.models import Audit, CustomerNote, Expense, Integration
+from app.crm.models import AdDraft, Audit, CustomerNote, Expense, Integration
 from app.crm.security import (
     _crm_session_identity,
     crm_identity,
@@ -833,8 +834,80 @@ def integration_public(row):
     }
 
 
+class AdDraftDetails(Payload):
+    title: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    audience: str = Field(default="", max_length=160)
+    budget_uah: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
+    note: str = Field(default="", max_length=800)
+
+
+class AdDraftInput(AdDraftDetails):
+    product: ad_drafts.Product
+    channel: ad_drafts.Channel
+
+
+@router.get("/api/ads/drafts")
+async def advertising_drafts(request: Request, response: Response, identity: Identity):
+    require_owner(identity)
+    response.headers["Cache-Control"] = "private, no-store"
+    username = await ad_drafts.live_bot_name(request.app.state)
+    async with async_session_maker() as session:
+        return {"items": await ad_drafts.list_drafts(session, username), "bot_ready": bool(username)}
+
+
+@router.post("/api/ads/drafts", status_code=201)
+async def create_advertising_draft(payload: AdDraftInput, request: Request, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        row = AdDraft(
+            code=secrets.token_urlsafe(12), title=payload.title.strip(), product=payload.product,
+            channel=payload.channel, audience=payload.audience.strip(),
+            budget_uah=payload.budget_uah, note=payload.note.strip(),
+        )
+        session.add(row)
+        service.audit(session, identity["actor"], "ads.draft_created", {"code": row.code, "channel": row.channel})
+        await session.commit()
+        await session.refresh(row)
+        return ad_drafts.public_draft(row, await ad_drafts.live_bot_name(request.app.state))
+
+
+@router.patch("/api/ads/drafts/{code}")
+async def update_advertising_draft(code: str, payload: AdDraftDetails, identity: Identity):
+    require_owner(identity)
+    if not ad_drafts.CODE.fullmatch(code):
+        raise HTTPException(404, "Черновик не найден")
+    async with async_session_maker() as session:
+        row = await session.get(AdDraft, code, with_for_update=True)
+        if row is None:
+            raise HTTPException(404, "Черновик не найден")
+        if row.archived:
+            raise HTTPException(409, "Черновик в архиве")
+        row.title, row.audience = payload.title.strip(), payload.audience.strip()
+        row.budget_uah, row.note = payload.budget_uah, payload.note.strip()
+        service.audit(session, identity["actor"], "ads.draft_updated", {"code": code})
+        await session.commit()
+    return {"saved": True}
+
+
+@router.post("/api/ads/drafts/{code}/archive")
+async def archive_advertising_draft(code: str, identity: Identity):
+    require_owner(identity)
+    if not ad_drafts.CODE.fullmatch(code):
+        raise HTTPException(404, "Черновик не найден")
+    async with async_session_maker() as session:
+        row = await session.get(AdDraft, code, with_for_update=True)
+        if row is None:
+            raise HTTPException(404, "Черновик не найден")
+        if not row.archived:
+            row.archived = True
+            service.audit(session, identity["actor"], "ads.draft_archived", {"code": code})
+            await session.commit()
+    return {"archived": True}
+
+
 @router.get("/api/integrations")
 async def advertising(identity: Identity):
+    require_owner(identity)
     async with async_session_maker() as session:
         rows = (await session.execute(select(Integration))).scalars().all()
         return {"items": [integration_public(row) for row in rows]}

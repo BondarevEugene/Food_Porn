@@ -1071,3 +1071,68 @@ async def test_system_tab_is_owner_only_and_never_returns_secrets(crm, monkeypat
     for private in ("db-pass-unique", "hidden-db.example", "api-key-unique-value", "merchant-secret-unique",
                     "environment-secret-unique", "123:test", "98123123", "do-not-show"):
         assert private not in response.text
+
+
+@pytest.mark.asyncio
+async def test_ad_drafts_are_owner_only_and_setup_never_contacts_ad_provider(crm, monkeypatch):
+    from app.crm import ad_drafts
+    from app.crm.models import AdDraft, AdStart
+
+    report = AsyncMock(side_effect=AssertionError("Never contact an ad provider for a draft"))
+    monkeypatch.setattr(integrations, "fetch_report", report)
+    monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value="MenuDishesForLove_bot"))
+    endpoint = "/crm/api/ads/drafts"
+    data = {"title": " Детское меню · тест ", "product": "kids_menu", "channel": "instagram",
+            "audience": "Родители школьников", "budget_uah": "150.50", "note": "Показать Школу магии"}
+    assert (await crm.client.get(endpoint)).status_code == 401
+    assert (await crm.client.get(endpoint, headers=signed(12, "VipPerson"))).status_code == 403
+    assert (await crm.client.post(endpoint, headers=signed(12, "VipPerson"), json=data)).status_code == 403
+    assert (await crm.client.post(endpoint, headers=signed(), json={**data, "budget_uah": "-1"})).status_code == 422
+    r = await crm.client.post(endpoint, headers=signed(), json=data)
+    assert r.status_code == 201, r.text
+    draft = r.json()
+    assert draft["title"] == "Детское меню · тест" and draft["budget_uah"] == "150.50"
+    assert draft["link"] == f"https://t.me/MenuDishesForLove_bot?start=adv_{draft['code']}"
+    code = draft["code"]
+    async with crm.factory() as s:
+        assert await ad_drafts.record_start(s, code, 901234, crm.settings)
+        assert not await ad_drafts.record_start(s, code, 901234, crm.settings)
+        assert await ad_drafts.record_start(s, code, 901235, crm.settings)
+        assert not await ad_drafts.record_start(s, "unknown_link_abcd", 901236, crm.settings)
+        recorded = list(await s.scalars(select(AdStart)))
+        assert len(recorded) == 2 and all(len(row.visitor_hash) == 64 for row in recorded)
+        assert await s.get(AdDraft, code)
+    view = await crm.client.get(endpoint, headers=signed())
+    assert view.headers["Cache-Control"] == "private, no-store"
+    assert view.json()["items"][0]["unique_starts"] == 2
+    assert "901234" not in view.text and "visitor_hash" not in view.text
+    # Editing notes/plan does not change the link or who the draft attributes.
+    patch = {"title": "Новый текст", "budget_uah": "20.00", "note": "Другой ролик"}
+    assert (await crm.client.patch(endpoint + "/" + code, headers=signed(), json=patch)).status_code == 200
+    assert (await crm.client.patch(endpoint + "/" + code, headers=signed(), json={**patch, "channel": "google"})).status_code == 422
+    view = (await crm.client.get(endpoint, headers=signed())).json()["items"][0]
+    assert view["link"] == draft["link"] and view["unique_starts"] == 2
+    assert view["title"] == "Новый текст" and view["channel"] == draft["channel"]
+    assert (await crm.client.post(endpoint + "/" + code + "/archive", headers=signed())).status_code == 200
+    async with crm.factory() as s:
+        assert not await ad_drafts.record_start(s, code, 901236, crm.settings)
+    view = (await crm.client.get(endpoint, headers=signed())).json()["items"][0]
+    assert view["archived"] and view["link"] is None and view["unique_starts"] == 2
+    assert (await crm.client.patch(endpoint + "/" + code, headers=signed(), json=patch)).status_code == 409
+    report.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ad_start_keeps_regular_onboarding_even_when_tracking_fails(crm, monkeypatch):
+    message = SimpleNamespace(
+        text="/start@MenuDishesForLove_bot adv_abcdefghijklmnop",
+        from_user=SimpleNamespace(id=63),
+        answer=AsyncMock(),
+    )
+    state = SimpleNamespace(clear=AsyncMock())
+    bad_database = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(start, "record_start", bad_database)
+    await start.open_ad_link(message, state)
+    assert bad_database.await_args.args[1:3] == ("abcdefghijklmnop", 63)
+    state.clear.assert_awaited_once()
+    assert "Language" in message.answer.await_args.args[0]

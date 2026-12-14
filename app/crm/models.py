@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, Numeric, String, Text
+from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Numeric, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -52,6 +52,34 @@ class Integration(CRMBase):
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(500))
     report: Mapped[dict | None] = mapped_column(JSON)
+
+
+class AdDraft(CRMBase):
+    __tablename__ = "crm_ad_drafts"
+
+    code: Mapped[str] = mapped_column(String(24), primary_key=True)
+    title: Mapped[str] = mapped_column(String(100))
+    product: Mapped[str] = mapped_column(String(24))
+    channel: Mapped[str] = mapped_column(String(24))
+    audience: Mapped[str] = mapped_column(String(160), default="")
+    budget_uah: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    note: Mapped[str] = mapped_column(String(800), default="")
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True,
+    )
+
+
+class AdStart(CRMBase):
+    __tablename__ = "crm_ad_starts"
+
+    code: Mapped[str] = mapped_column(
+        String(24), ForeignKey("crm_ad_drafts.code", ondelete="CASCADE"), primary_key=True,
+    )
+    visitor_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC),
+    )
 
 
 class CustomerNote(CRMBase):

@@ -5,6 +5,8 @@ Module: Start & Onboarding Handlers (Dual Product Ecosystem with Back Navigation
 ==========================================================
 """
 
+import asyncio
+import logging
 from html import escape
 from pathlib import Path
 
@@ -27,6 +29,7 @@ from app.bot.handlers.menu import begin_menu_setup
 from app.bot.handlers.wallpaper import language_for, start_wallpaper_from_start, text_for
 from app.bot.states.wallpaper import WallpaperStates
 from app.config import get_settings
+from app.crm.ad_drafts import record_start
 from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
@@ -142,9 +145,21 @@ async def open_shared_gift(message: Message) -> None:
                 await message.answer_document(FSInputFile(str(attachment)))
             except Exception:
                 # Keep the share link valid; Telegram may reject an unusually large file.
-                import logging
-
                 logging.getLogger(__name__).exception("Could not send shared file %s", attachment)
+
+
+@router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? adv_[A-Za-z0-9_-]{16}$"))
+async def open_ad_link(message: Message, state: FSMContext) -> None:
+    # Campaign tracking is optional. The user still reaches standard
+    # onboarding even when a campaign was archived or the database is unavailable.
+    if message.from_user:
+        code = (message.text or "").split(" adv_", 1)[1]
+        try:
+            async with asyncio.timeout(2), async_session_maker() as session:
+                await record_start(session, code, message.from_user.id, get_settings())
+        except Exception:
+            logging.getLogger(__name__).warning("Could not record an advertising start")
+    await _start_language_choice(message, state)
 
 
 @router.message(F.text.startswith("/start ref_"))
@@ -253,6 +268,14 @@ async def preferred_language(user: object, state: FSMContext) -> str:
     return customer.language.value if customer else language_for(user)
 
 
+async def _start_language_choice(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(
+        "Вітаємо 💛 / Добро пожаловать 💛 / Welcome 💛\n\nМова / Язык / Language:",
+        reply_markup=language_menu(),
+    )
+
+
 @router.message(
     F.text.in_(
         {"🏠 Головне меню", "🏠 Главное меню", "🏠 Main menu", "/start", "⬅️ Назад до продуктів"}
@@ -260,11 +283,7 @@ async def preferred_language(user: object, state: FSMContext) -> str:
 )
 async def cmd_start(message: Message, state: FSMContext) -> None:
     if (getattr(message, "text", "") or "").strip() == "/start":
-        await state.clear()
-        await message.answer(
-            "Вітаємо 💛 / Добро пожаловать 💛 / Welcome 💛\n\nМова / Язык / Language:",
-            reply_markup=language_menu(),
-        )
+        await _start_language_choice(message, state)
         return
     selected = (await state.get_data()).get("lang_selected", False)
     lang = await preferred_language(message.from_user, state)
