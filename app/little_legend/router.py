@@ -246,10 +246,13 @@ async def list_stories(owner: Annotated[int, Depends(_owner)]):
 
 
 @router.post("/api/stories", status_code=201)
-async def create_story(draft: StoryDraft, owner: Annotated[int, Depends(_owner)]):
+async def create_story(
+    draft: StoryDraft, owner: Annotated[int, Depends(_owner)],
+    user: Annotated[dict | None, Depends(current_user)] = None,
+):
     from app.services.settings_service import product_available
 
-    if not await product_available("little_legend", owner):
+    if not await product_available("little_legend", owner, user.get("username") if user else None):
         raise HTTPException(403, "Product unavailable")
     from app.little_legend.story_budget_provision import (
         configured_book_budget_micro_usd,

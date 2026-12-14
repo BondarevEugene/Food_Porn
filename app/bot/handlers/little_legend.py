@@ -160,7 +160,7 @@ def _legend_home(lang: str, studio_url: str | None, *, expanded: bool):
 async def open_little_legend(callback: CallbackQuery) -> None:
     from app.services.settings_service import product_available
 
-    if not await product_available("little_legend", callback.from_user.id):
+    if not await product_available("little_legend", callback.from_user.id, getattr(callback.from_user, "username", None)):
         await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
     lang = await little_legend_language(callback.from_user)

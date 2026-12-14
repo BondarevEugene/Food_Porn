@@ -306,7 +306,9 @@ async def save_intake(callback: CallbackQuery, state: FSMContext) -> None:
             setup=f"Адаптация: {source.title}; оригинальный герой: {source.original_hero}",
         )
     try:
-        result = await create_story(draft, owner=callback.from_user.id)
+        result = await create_story(
+            draft, owner=callback.from_user.id, user={"username": getattr(callback.from_user, "username", None)},
+        )
     except Exception:
         await state.update_data(saving=False)
         await callback.message.answer(

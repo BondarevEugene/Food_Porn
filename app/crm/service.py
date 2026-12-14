@@ -20,7 +20,8 @@ from app.database.models import (
     ProviderCost,
     WallpaperOrder,
 )
-from app.services.settings_service import get_setting, get_vip_users
+from app.services.product_catalog import BY_KEY, CURRENCIES
+from app.services.settings_service import PRODUCT_MODES, get_setting, get_vip_users
 
 CASH_PROVIDERS = ("mono", "portmone", "redsys", "liqpay", "wayforpay", "paypal")
 FREE_PROVIDERS = ("vip_bypass", "vip", "free")
@@ -40,6 +41,14 @@ SETTING_RULES = {
     "little_legend_digital_price_uah": (Decimal("0"), Decimal("100000"), True, "little_legend_digital_price_uah"),
     "little_legend_print_price_uah": (Decimal("0"), Decimal("100000"), True, "little_legend_print_price_uah"),
 }
+
+CATALOG_EXTRA_KEYS = {
+    product.price_key("usd") for product in BY_KEY.values()
+} | {BY_KEY["little_legend"].price_key("stars")}
+SETTING_RULES.update({
+    key: (Decimal("0"), Decimal("100000"), key.endswith("_stars"), None)
+    for key in CATALOG_EXTRA_KEYS
+})
 
 
 def audit(session, actor: str, action: str, details: dict) -> None:
@@ -504,7 +513,7 @@ async def crm_settings(session) -> dict:
     values = {}
     for key, (_, _, _, attribute) in SETTING_RULES.items():
         default = getattr(settings, attribute) if attribute else settings.menu_price
-        fallback = "" if default is None or key == "wayforpay_wallpaper_price_uah" else str(default)
+        fallback = "" if default is None or key in CATALOG_EXTRA_KEYS | {"wayforpay_wallpaper_price_uah"} else str(default)
         values[key] = await get_setting(session, key, fallback)
     return {
         "values": values,
@@ -544,6 +553,44 @@ async def save_settings(session, values: dict, actor: str) -> None:
     audit(session, actor, "settings.update", {"before": before, "after": normalized})
     await session.commit()
     apply_runtime_values(normalized)
+
+
+async def save_product_catalog(session, rows: dict, actor: str) -> None:
+    if not rows or set(rows) - BY_KEY.keys():
+        raise ValueError("Неизвестные продукты")
+    raw_prices = {}
+    changes = {}
+    for key, row in rows.items():
+        visibility = row.get("visibility")
+        if visibility is not None:
+            if visibility not in PRODUCT_MODES:
+                raise ValueError("Неизвестный режим видимости")
+            changes[f"product_availability_{key}"] = visibility
+        prices = row.get("prices", {})
+        if set(prices) - set(CURRENCIES):
+            raise ValueError("Неизвестная валюта")
+        for currency, amount in prices.items():
+            if currency != "stars":
+                parsed = Decimal(str(amount))
+                if not parsed.is_finite() or parsed.as_tuple().exponent < -2:
+                    raise ValueError("Денежная сумма: до двух знаков после запятой")
+            raw_prices[BY_KEY[key].price_key(currency)] = amount
+
+    commercial = validate_settings(raw_prices) if raw_prices else {}
+    changes.update(commercial)
+    if not changes:
+        return
+    previous = {}
+    for key, value in changes.items():
+        row = await session.get(AppSetting, key)
+        previous[key] = row.value if row else None
+        if row is not None:
+            row.value = value
+        else:
+            session.add(AppSetting(key=key, value=value, description="Mini CRM product catalog"))
+    audit(session, actor, "product_catalog.update", {"before": previous, "after": changes})
+    await session.commit()
+    apply_runtime_values(commercial)
 
 
 def apply_runtime_values(values: dict) -> None:

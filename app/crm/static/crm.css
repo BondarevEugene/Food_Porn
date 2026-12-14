@@ -103,3 +103,14 @@ button[data-nav][hidden]{display:none}
 .ads-bind summary{cursor:pointer;color:var(--ink)}
 .ads-bind form{margin:.65rem 0;max-width:30rem}
 .ads-bind input{margin:.3rem 0}
+
+.product-catalog{display:grid;gap:.65rem}
+.catalog-row{display:grid;grid-template-columns:minmax(130px,1.5fr) repeat(3,minmax(82px,1fr)) minmax(120px,1.1fr);gap:.75rem;align-items:start;border:1px solid var(--border);border-radius:12px;padding:.8rem}
+.catalog-row h2{font-size:1rem;margin:.2rem 0}
+.catalog-field{display:grid;gap:.35rem;min-width:0}
+.catalog-field input,.catalog-field select{width:100%;min-width:0;box-sizing:border-box}
+.catalog-computed{background:rgba(128,128,128,.08)}
+@media(max-width:740px){
+  .catalog-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+  .catalog-row>div:first-child,.catalog-row>.catalog-field:last-child{grid-column:1/-1}
+}

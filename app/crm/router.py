@@ -52,6 +52,7 @@ from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
 from app.services.gift_cleanup import cleanup_scratch
 from app.services.payment import PaymentService
+from app.services.product_catalog import catalog_rows
 from app.services.settings_service import PRODUCT_KEYS, PRODUCT_MODES, product_modes
 
 logger = logging.getLogger(__name__)
@@ -611,6 +612,36 @@ async def customer_note(telegram_id: int, payload: NoteUpdate, identity: Identit
             )
         service.audit(session, identity["actor"], "customer.note", {"telegram_id": telegram_id})
         await session.commit()
+    return {"ok": True}
+
+
+class CatalogRowUpdate(Payload):
+    visibility: Literal["public", "test", "off"] | None = None
+    prices: dict[Literal["stars", "uah", "usd"], str] = Field(default_factory=dict, max_length=3)
+
+
+class ProductCatalogUpdate(Payload):
+    rows: dict[Literal["menu", "gift", "video", "little_legend"], CatalogRowUpdate] = Field(max_length=4)
+
+
+@router.get("/api/product-catalog")
+async def read_product_catalog(response: Response, identity: Identity):
+    require_owner(identity)
+    response.headers["Cache-Control"] = "private, no-store"
+    async with async_session_maker() as session:
+        return {"rows": await catalog_rows(session)}
+
+
+@router.patch("/api/product-catalog")
+async def update_product_catalog(payload: ProductCatalogUpdate, identity: Identity):
+    require_owner(identity)
+    try:
+        async with async_session_maker() as session:
+            await service.save_product_catalog(
+                session, {key: row.model_dump() for key, row in payload.rows.items()}, identity["actor"],
+            )
+    except (ValueError, ArithmeticError) as exc:
+        raise HTTPException(422, str(exc) or "Проверьте цены") from exc
     return {"ok": True}
 
 

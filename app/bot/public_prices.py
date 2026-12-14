@@ -1,67 +1,41 @@
-"""Customer-facing price list backed by the same persisted tariffs as checkout."""
+"""Render prices from the catalog edited by the owner in Mini CRM."""
 
 from app.config import Settings
-from app.little_legend.commercial_catalog import crm_book_catalog_for_session
-from app.services.gift_purchases import COLLAGE_PRICE_KEY, VIDEO_PRICE_KEY, db_price
 from app.services.payment import PaymentService
-from app.services.settings_service import product_mode_allows, product_modes
-from app.services.wayforpay import WayForPayService
+from app.services.product_catalog import BUNDLE_KEY, catalog_rows
+from app.services.settings_service import product_access
 
 
-async def render_prices(session, lang: str, *, settings: Settings, telegram_id: int) -> str:
-    copy = {
-        "uk": ("💳 Ціни", "Меню", "Колаж", "Відеоісторія", "Колаж + відео", "Ціна у рахунку бота", "Зараз немає доступних продуктів."),
-        "ru": ("💳 Цены", "Меню", "Коллаж", "Видеоистория", "Коллаж + видео", "Цена в счёте бота", "Сейчас нет доступных продуктов."),
-        "en": ("💳 Prices", "Menu", "Collage", "Video story", "Collage + video", "See your price in the bot checkout", "No products are currently available."),
+async def render_prices(
+    session, lang: str, *, settings: Settings, telegram_id: int, username: str | None = None,
+) -> str:
+    titles = {
+        "uk": ("💳 Ціни", "Ціна у рахунку бота", "Зараз немає доступних продуктів.",
+               "Бот покаже доступні способи оплати. USD — для довідки."),
+        "ru": ("💳 Цены", "Цена в счёте бота", "Сейчас нет доступных продуктов.",
+               "Бот покажет доступные способы оплаты. USD указан для справки."),
+        "en": ("💳 Prices", "See your price in the bot checkout", "No products are currently available.",
+               "The bot shows available payment methods. USD is for reference."),
     }
-    title, menu_label, collage_label, video_label, both_label, unknown, empty = copy.get(lang, copy["uk"])
-    currency = "UAH" if lang == "en" else "грн"
-
-    def amount(value):
-        return f"{value:.2f} {currency}" if value is not None else unknown
-
-    rows = []
-    modes = await product_modes(session)
-    owner = telegram_id in settings.admin_telegram_ids
-    menu_enabled, gift_enabled, video_enabled = (
-        product_mode_allows(modes[key], owner) for key in ("menu", "gift", "video")
+    title, unknown, empty, note = titles.get(lang, titles["uk"])
+    rows = await catalog_rows(session, lang)
+    allowed = await product_access(
+        session, telegram_id=telegram_id, username=username, settings=settings,
+        modes={row["id"]: row["visibility"] for row in rows if not row["computed"]},
     )
-    wfp = WayForPayService(settings).ready and not settings.wayforpay_test_mode
     payment = PaymentService(settings)
-    if menu_enabled:
-        menu_uah = await db_price(session, "menu_price_uah")
-        if not (wfp or payment.mono_ready or (payment.portmone_ready and not settings.portmone_test_mode)):
-            menu_uah = None
-        menu_stars = await db_price(session, "menu_price_stars")
-        stars = (
-            f"{int(menu_stars)} ⭐"
-            if menu_stars is not None and menu_stars == menu_stars.to_integral_value() else None
-        )
-        prices = [amount(menu_uah)] if menu_uah is not None else []
-        if stars:
-            prices.append(stars)
-        rows.append(f"• {menu_label}: {' / '.join(prices) or unknown}")
-    if gift_enabled:
-        collage = await db_price(session, COLLAGE_PRICE_KEY) if wfp and settings.gift_unified_checkout_enabled else None
-        gift_stars = await db_price(session, "gift_price_stars")
-        legacy = (
-            not settings.gift_unified_checkout_enabled and gift_stars is not None
-            and gift_stars == settings.gift_price_stars
-        )
-        rows.append(f"• {collage_label}: {f'{int(gift_stars)} ⭐' if legacy else amount(collage)}")
-        if video_enabled:
-            video = await db_price(session, VIDEO_PRICE_KEY) if wfp and settings.gift_unified_checkout_enabled else None
-            rows.append(f"• {video_label}: {amount(video)}")
-            rows.append(f"• {both_label}: {amount(collage + video if collage is not None and video is not None else None)}")
-    if modes["little_legend"] == "public":
-        try:
-            catalog = await crm_book_catalog_for_session(session)
-            digital = catalog.offers[0]
-        except ValueError:
-            digital = None
-        if digital is not None and digital.available and digital.price_minor is not None:
-            book_label = {
-                "uk": "Дитяча книга (PDF)", "ru": "Детская книга (PDF)", "en": "Children’s book (PDF)",
-            }.get(lang, "Дитяча книга (PDF)")
-            rows.append(f"• {book_label}: {amount(digital.price_minor / 100)}")
-    return f"<b>{title}</b>\n\n" + ("\n".join(rows) or empty)
+    menu_has_live_cards = payment.mono_ready or (payment.portmone_ready and not settings.portmone_test_mode)
+    amounts = []
+    for row in rows:
+        is_bundle = row["id"] == BUNDLE_KEY
+        if not (allowed["gift"] and allowed["video"] if is_bundle else allowed.get(row["id"], False)):
+            continue
+        prices = row["prices"]
+        live_uah = not settings.wayforpay_test_mode or (row["id"] == "menu" and menu_has_live_cards)
+        parts = [
+            f'{prices["stars"]} ⭐' if prices["stars"] else "",
+            f'{prices["uah"]} {"UAH" if lang == "en" else "грн"}' if prices["uah"] and live_uah else "",
+            f'{prices["usd"]} USD' if prices["usd"] else "",
+        ]
+        amounts.append(f'• <b>{row["name"]}</b>: {" / ".join(filter(None, parts)) or unknown}')
+    return f"<b>{title}</b>\n\n" + ("\n".join(amounts) + f"\n\n{note}" if amounts else empty)

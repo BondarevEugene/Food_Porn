@@ -109,14 +109,33 @@
   function calendarSummary(data){
     return `<div class="cards">${card('Поступления UAH',num(data.revenue_uah)+'<span class="unit">UAH</span>','Подтверждённые платежи',true)}${card('Расходы UAH',num(data.expenses_total_uah)+'<span class="unit">UAH</span>','Ручные расходы + OpenAI')}${card('Результат UAH',num(data.balance_uah)+'<span class="unit">UAH</span>','Доходы минус учтённые расходы')}${card('Stars',num(data.revenue_stars)+'<span class="unit">Stars</span>','Без пересчёта в гривны')}</div><div class="note">Период: ${esc(data.start)} — ${esc(data.end_exclusive)} (конечная дата не включается). Меню: ${num(data.revenue_by_product.menu||0)} UAH; карта желаний: ${num(data.revenue_by_product.gift||0)} UAH. OpenAI: ${num(data.ai_cost_uah)} UAH (${data.ai_cost_source==='openai_actual'?'фактическая сверка':'локальная оценка'}). Другие валюты: ${esc(JSON.stringify(Object.fromEntries(Object.entries(data.expenses).filter(([k])=>k!=='UAH'))))}. Прочие неучтённые затраты в результат не входят.</div>`;
   }
-  function availability(data){
-    const names={menu:'🍽 Ресторанное меню',gift:'🎁 Карта желаний',video:'🎬 Видеоистория',little_legend:'📚 Little Legend'};
-    const modes={public:'Доступен всем',test:'Только администраторы',off:'Отключён'};
-    return `<section class="panel"><div class="panel-head"><h2>Доступность продуктов</h2></div><div class="panel-body"><form data-form="availability"><div class="form-grid">${Object.entries(names).map(([key,name])=>`<div><label>${name}</label><select name="${key}">${Object.entries(modes).map(([value,label])=>`<option value="${value}" ${data.availability?.[key]===value?'selected':''}>${label}</option>`).join('')}</select></div>`).join('')}</div><div class="note">Настройки не изменяют цены и оплаченные заказы.</div><button class="primary" type="submit">Сохранить доступность</button></form></div></section>`;
-  }
   function products(data){
-    const labels={menu_price_uah:'Меню · UAH',menu_price_stars:'Меню · Stars',gift_price_stars:'Карта желаний · Stars',wayforpay_wallpaper_price_uah:'Коллаж · WayForPay · UAH',wayforpay_video_story_price_uah:'Видеоистория · WayForPay · UAH',video_economy_price_uah:'Видео Эконом · UAH',video_cinematic_price_uah:'Видео Кино · UAH',video_premium_price_uah:'Видео Премиум · UAH',price_electronic_uah:'Подарок электронный · UAH',price_print_uah:'Подарок печатный · UAH',little_legend_digital_price_uah:'Little Legend · цифровая книга · UAH',little_legend_print_price_uah:'Little Legend · печатная книга · UAH'};
-    return heading('Управление коммерческими параметрами всех продуктов.')+availability(data)+`<section class="panel"><div class="panel-body"><form data-form="settings"><div class="form-grid">${Object.entries(labels).map(([key,label])=>`<div><label>${label}</label><input type="number" name="${key}" min="${key.includes('stars')?0:.01}" max="100000" step="${key.includes('stars')||(key.startsWith('price_')||key.startsWith('little_legend_'))?1:.01}" value="${esc(data.values[key]??'')}" ${key.startsWith('wayforpay_')?'':'required'}></div>`).join('')}</div><div class="note">Цены WayForPay применяются к новым расчётам коллажа и видеоистории. Тарифы Эконом, Кино и Премиум пока не подключены. Уже выставленные счета не меняются.</div><button class="primary" type="submit">Сохранить цены</button></form></div></section>`;
+    const currencyLabels={stars:'Stars',uah:'Гривны (₴)',usd:'Доллары ($)'};
+    const modes={public:'Всем',test:'VIP и владельцу',off:'Только VIP'};
+    const fields=(row)=>Object.entries(currencyLabels).map(([currency,label])=>{
+      const value=row.prices[currency]??'';
+      if(row.computed)return `<div class="catalog-field"><span>${label}</span><b>${esc(value||'—')}</b></div>`;
+      const integer=currency==='stars'||(currency==='uah'&&row.id==='little_legend');
+      const key=`price:${row.id}:${currency}`;
+      return `<label class="catalog-field"><span>${label}</span><input name="${key}" data-original="${esc(value)}" type="number"
+        inputmode="${integer?'numeric':'decimal'}" min="${currency==='uah'?row.id==='menu'?1:row.id==='little_legend'?0:.01:0}"
+        max="100000" step="${integer?1:.01}" value="${esc(value)}" placeholder="—"></label>`;
+    }).join('');
+    return heading('Цены для бота и видимость продуктов в одном месте.')+
+      `<section class="panel"><div class="panel-body"><form data-form="product-catalog">
+      <div class="product-catalog">${data.rows.map(row=>`<section class="catalog-row${row.computed?' catalog-computed':''}">
+        <div><h2>${esc(row.name)}</h2>${row.computed?'<p class="sub">Сумма цен коллажа и видео</p>':row.id==='menu'?'<p class="sub">Завтраки, ужины и детское меню</p>':''}</div>
+        ${fields(row)}
+        ${row.computed
+          ?`<div class="catalog-field"><span>Видимость</span><b>${esc(modes[row.visibility]||'—')}</b></div>`
+          :`<label class="catalog-field"><span>Видимость</span><select name="mode:${esc(row.id)}" data-original="${esc(row.visibility)}">
+          ${Object.entries(modes).map(([mode,label])=>`<option value="${mode}" ${row.visibility===mode?'selected':''}>${label}</option>`).join('')}
+          </select></label>`}
+      </section>`).join('')}</div>
+      <p class="field-help">VIP видят все продукты независимо от режима. Долларовый тариф задаётся вручную и отображается справочно: оплата в USD не подключается.</p>
+      <p class="field-help">Пустое поле не меняет сохранённую цену. 0 скрывает тариф Stars или USD. Ранее выставленные счета не меняются.</p>
+      <div class="form-footer"><button class="primary" type="submit">Сохранить продукты и цены</button></div>
+      </form></div></section>`;
   }
   function finance(data){const [stats,expenses,ledger,calendar]=data;const ai=stats.ai_costs||{};const actions=`${state.owner?'<button class="secondary" data-action="openai-sync">⇄ Сверить OpenAI</button>':''}<button class="primary" data-action="expense">+ Добавить расход</button>`;return heading('Коммерческие оплаты, расходы и журнал ledger.',actions)+calendarSelector()+calendarSummary(calendar)+`<div class="cards">${card('Выручка UAH',num(stats.revenue_uah)+'<span class="unit">UAH</span>','По дате подтверждённой оплаты',true)}${card('Все расходы',num(stats.expenses_total_uah||0)+'<span class="unit">UAH</span>',`${num(ai.operations||0)} AI-операций`)}${card('Учётный результат UAH',num(stats.balance_uah)+'<span class="unit">UAH</span>','Выручка минус ручные и AI-расходы')}${card('OpenAI',num(ai.effective_uah||0)+'<span class="unit">UAH</span>',ai.source==='openai_actual'?'Фактический счёт OpenAI':'Локальная оценка')}</div><div class="note">OpenAI: локальная детализация ${num(ai.estimated_usd||0)} USD / ${num(ai.estimated_uah||0)} UAH; фактически импортировано ${num(ai.actual_usd||0)} USD / ${num(ai.actual_uah||0)} UAH. В итог включается фактическая сумма, а до синхронизации — локальная оценка. ${Object.entries(stats.expenses).filter(([currency])=>currency!=='UAH').map(([currency,value])=>`Ручные расходы ${currency}: ${num(value)}.`).join(' ')}</div><section class="panel"><div class="panel-head"><div><h2>Ручные расходы</h2><p>Аннулирование сохраняет исходную запись и причину</p></div></div>${table(['Дата','Категория / описание','Сумма','Состояние'],expenses.items.map(row=>`<tr><td>${date(row.date)}</td><td class="wrap">${esc(row.description)}<small>${esc(row.category)} · ${esc(row.created_by)}</small></td><td>${num(row.amount)} ${esc(row.currency)}</td><td>${row.voided?'<span class="badge red">Аннулирован</span><small>'+esc(row.void_reason)+'</small>':`<button class="button small danger" data-action="void" data-id="${esc(row.id)}">Аннулировать</button>`}</td></tr>`))}${pager(expenses)}</section><section class="panel"><div class="panel-head"><div><h2>Ledger · последние транзакции</h2><p>Пополнение, удержание, списание и возврат удержания</p></div></div>${ledger.available?`<div class="panel-body stats-inline">Баланс: <b>${num(ledger.balance_minor)} мин. ед.</b> Удержано: <b>${num(ledger.held_minor)} мин. ед.</b><span>В модели ledger валюта не зафиксирована.</span></div>`+table(['Дата','Клиент / ссылка','Тип','Минимальные единицы'],ledger.items.map(row=>`<tr><td>${date(row.date)}</td><td>${esc(row.owner)}<small>${esc(row.reference)}</small></td><td>${esc(row.type)}</td><td>${num(row.amount_minor)}</td></tr>`)):`<div class="empty">Ledger-таблицы пока не созданы. Заказы и учёт расходов работают независимо.</div>`}</section>`;}
   const configFields={meta:[['ad_account_id','Ad Account ID','123456789'],['pixel_id','Pixel ID · необязательно',''],['api_version','Версия Graph API','v24.0']],google_ads:[['customer_id','Customer ID','1234567890'],['login_customer_id','Manager ID · необязательно',''],['client_id','OAuth Client ID',''],['api_version','Версия Google Ads API','v25']]};
@@ -214,7 +233,16 @@
       (data.integrationsError?'':'<details class="panel ads-advanced" '+(state.adsAdvanced?'open':'')+'><summary>Дополнительно · Google Ads</summary>'+
         '<div class="panel-body">'+advertisingReports(data.integrations,['google_ads'])+'</div></details>');
   }
-  function settings(data){const labels={menu_price_uah:'Меню · UAH',menu_price_stars:'Меню · Telegram Stars',gift_price_stars:'Подарок · Telegram Stars',wayforpay_wallpaper_price_uah:'Коллаж · WayForPay · UAH',wayforpay_video_story_price_uah:'Видеоистория · WayForPay · UAH',video_economy_price_uah:'Видео Эконом · UAH',video_cinematic_price_uah:'Видео Кино · UAH',video_premium_price_uah:'Видео Премиум · UAH',usd_exchange_rate:'Курс USD → UAH',price_electronic_uah:'Электронный подарок · базовая цена UAH',price_print_uah:'Печать · базовая цена UAH'};const names={portmone:'Portmone',smtp:'Email / SMTP',openai:'OpenAI',openai_costs:'OpenAI Costs',encryption:'Шифрование'};return heading('Рабочие цены, доступ и состояние сервисов.')+`<div class="cards">${Object.entries(data.services).map(([key,ready])=>card(names[key]||key,ready?'✓':'—',ready?'Настройки присутствуют':'Не настроено')).join('')}</div><div class="panels"><section class="panel"><div class="panel-head"><div><h2>Цены и расчёт</h2><p>Изменения применяются к новым счетам</p></div></div><div class="panel-body"><form data-form="settings"><div class="form-grid">${Object.entries(labels).map(([key,label])=>`<div><label>${label}</label><input name="${key}" type="number" min="${key.includes('stars')?0:key==='usd_exchange_rate'||key.startsWith('video_')||key.startsWith('wayforpay_')?.01:1}" max="${key==='usd_exchange_rate'?10000:100000}" step="${key.includes('stars')||key.startsWith('price_')?1:.01}" value="${esc(data.values[key])}" ${key.startsWith('wayforpay_')?'':'required'}></div>`).join('')}</div><div class="note" style="margin-top:18px">В Mini App цена карты желаний в UAH рассчитывается по измеренной стоимости API + 5%. Базовые цены относятся к традиционному сценарию подарка. Stars = 0 отключает коммерческую выдачу новых счетов данного продукта.</div><button class="primary" type="submit">Сохранить цены</button></form></div></section><section class="panel"><div class="panel-head"><div><h2>VIP и доступ к CRM</h2><p>Telegram usernames · регистр не важен</p></div></div><div class="panel-body"><div class="note warning">Пользователи этого списка получают бесплатную генерацию и доступ к CRM. Управление списком и рекламными ключами доступно владельцам по числовому ID.</div><form data-form="vip"><label>Логины через запятую</label><textarea name="names" ${!state.owner?'disabled':''}>${esc(data.vip.join(', '))}</textarea>${state.owner?'<div class="form-footer"><button class="primary">Сохранить VIP</button></div>':''}</form><p class="field-help" style="margin-top:18px">Владельцы ADMIN_TELEGRAM_IDS: ${esc(data.owner_ids.join(', ')||'не заданы')}. Изменяются в .env.</p></div></section></div>`;}
+  function settings(data){
+    const names={portmone:'Portmone',mono:'Monobank',smtp:'Email / SMTP',openai:'OpenAI',openai_costs:'OpenAI Costs',encryption:'Шифрование'};
+    return heading('Доступ и состояние сервисов.')+
+      `<div class="cards">${Object.entries(data.services).map(([key,ready])=>card(names[key]||key,ready?'✓':'—',ready?'Настроено':'Не настроено')).join('')}</div>
+      <section class="panel"><div class="panel-head"><div><h2>VIP и доступ к CRM</h2><p>Имена в Telegram · регистр не важен</p></div></div>
+      <div class="panel-body"><form data-form="vip"><label>Логины через запятую</label>
+      <textarea name="names" ${!state.owner?'disabled':''}>${esc(data.vip.join(', '))}</textarea>
+      ${state.owner?'<div class="form-footer"><button class="primary">Сохранить VIP</button></div>':''}
+      </form></div></section>`;
+  }
   function audit(data){return heading('Кто и когда изменил настройки, расходы и доступ.')+`<section class="panel">${table(['Время','Пользователь','Действие','Детали'],data.items.map(row=>`<tr><td>${esc(new Date(row.date).toLocaleString('ru-RU'))}</td><td>${esc(row.actor)}</td><td>${esc(row.action)}</td><td class="details">${esc(JSON.stringify(row.details))}</td></tr>`))}${pager(data)}</section>`;}
   const storageBytes = value => value == null ? 'Нет данных' :
       value < 1024 ? num(value)+' Б' :
@@ -618,7 +646,7 @@
       else if(state.tab==='storage'){const [local,cloud,connections,checks,reconciliation,localFiles]=await Promise.allSettled([get('/storage'),get('/storage/r2'),get('/storage/connections'),get('/storage/r2/preflight/history'),get('/storage/r2/reconcile'),getLocalFiles()]);if(local.status!=='fulfilled')throw local.reason;data={...local.value,localFiles:localFiles.status==='fulfilled'?localFiles.value:null,localFilesError:localFiles.status==='rejected',cloud:cloud.status==='fulfilled'?cloud.value:{providers:[],total_used_bytes:0},cloud_error:cloud.status==='rejected'?cloud.reason.message:'',connectionList:connections.status==='fulfilled'?connections.value.connections:[],connectionError:connections.status==='rejected',preflightHistory:checks.status==='fulfilled'?checks.value.items:[],historyError:checks.status==='rejected',reconciliation:reconciliation.status==='fulfilled'?reconciliation.value:null,reconciliationError:reconciliation.status==='rejected'};}
       else if(state.tab==='legend'){const [delivery,production,retention]=await Promise.all([get('/little-legend/delivery-queue'),get('/little-legend/paid-production?limit=100'),get('/little-legend/retention-operations?limit=20')]);data={...delivery,production,retention};}
       else if(state.tab==='system')data=await get('/system');
-      else if(state.tab==='products')data=await get('/settings');
+      else if(state.tab==='products')data=await get('/product-catalog');
       else if(state.tab==='dashboard'){const [overview,calendar,productScope,productMetrics,legendProduction]=await Promise.allSettled([get('/dashboard?days='+state.days),get('/finance/calendar?period=month&year='+now.getFullYear()+'&index='+(now.getMonth()+1)),get('/product-scope'),get('/product-metrics?days='+state.days),get('/little-legend/paid-production?limit=100')]);if(overview.status!=='fulfilled')throw overview.reason;if(calendar.status!=='fulfilled')throw calendar.reason;data={...overview.value,calendar:calendar.value,productScope:productScope.status==='fulfilled'?productScope.value:null,productMetrics:productMetrics.status==='fulfilled'?productMetrics.value:null,legendProduction:legendProduction.status==='fulfilled'?legendProduction.value:null};}
       else data=await get('/'+(state.tab==='audit'?'audit':state.tab)+'?'+query);
       if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,finance,products,ads:advertising,storage,system:systemStatus,settings,audit,legend}[state.tab])(data);
@@ -834,9 +862,20 @@
         return;
       }
       if(type==='integration')state.adsAdvanced=true;
-      if(type==='settings'){for(const key of ['wayforpay_wallpaper_price_uah','wayforpay_video_story_price_uah'])if(!data[key])delete data[key];await write('/settings','PATCH',{values:data});}
-      else if(type==='availability')await write('/product-availability','PATCH',{values:data});
-      else if(type==='vip')await write('/vip','PUT',{names:data.names.split(',').map(s=>s.trim()).filter(Boolean)});
+      if(type==='product-catalog'){
+        const rows={};
+        for(const input of form.querySelectorAll('[data-original]')){
+          const [kind,product,currency]=input.name.split(':');
+          const value=input.value.trim();
+          if(!value||value===input.dataset.original||(kind==='price'&&Number(value)===Number(input.dataset.original)&&input.dataset.original!==''))continue;
+          const row=rows[product]??={};
+          if(kind==='mode')row.visibility=value;
+          else (row.prices??={})[currency]=value;
+        }
+        if(!Object.keys(rows).length){toast('Изменений нет');return;}
+        await write('/product-catalog','PATCH',{rows});toast('Продукты и цены сохранены');await render();return;
+      }
+      if(type==='vip')await write('/vip','PUT',{names:data.names.split(',').map(s=>s.trim()).filter(Boolean)});
       else if(type==='note')await write('/customers/'+form.dataset.id+'/note','PUT',{note:data.note});
       else if(type==='expense'){form.dataset.requestId ||= crypto.randomUUID();await write('/expenses','POST',{...data,request_id:form.dataset.requestId});}
       else if(type==='void')await write('/expenses/'+form.dataset.id+'/void','POST',{reason:data.reason});

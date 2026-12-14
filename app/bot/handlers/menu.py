@@ -205,6 +205,11 @@ async def begin_kids_menu(
     if not settings.menu_kids_enabled:
         await callback.answer("Детское меню пока недоступно.", show_alert=True)
         return
+    from app.services.settings_service import product_available
+
+    if not await product_available("menu", callback.from_user.id, getattr(callback.from_user, "username", None)):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
     theme = callback.data.split(":", 1)[1]
     async with session_factory() as session:
         customer = await current_customer(session, callback.from_user.id)
@@ -318,6 +323,11 @@ async def create_meal_menu(
         session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Create one owned draft only after the customer chooses the meal."""
+    from app.services.settings_service import product_available
+
+    if not await product_available("menu", callback.from_user.id, getattr(callback.from_user, "username", None)):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
     meal = callback.data.split(":", 1)[1]
     async with session_factory() as session:
         customer = await current_customer(session, callback.from_user.id)
