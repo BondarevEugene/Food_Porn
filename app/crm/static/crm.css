@@ -80,3 +80,21 @@
 .system-capacity.pressure-high,.system-capacity.pressure-critical{accent-color:#ea796f}
 @media(max-width:880px){.system-grid{grid-template-columns:minmax(0,1fr)}}
 button[data-nav][hidden]{display:none}
+
+/* Beginner campaign workspace, including Telegram's narrow mobile screen. */
+.ads-guide{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.8rem;margin:0 0 1.15rem}
+.ads-guide>article,.ad-draft-card{border:1px solid var(--border);border-radius:10px;padding:14px;min-width:0}
+.ads-guide b{display:block;color:var(--ink);margin-bottom:4px}
+.ads-form{margin-top:1rem}
+.ads-form select{width:100%}
+.ad-draft-list{display:grid;gap:.75rem;margin:.75rem 0}
+.ad-draft-head{display:flex;justify-content:space-between;align-items:start;gap:.65rem}
+.ad-draft-head h3{margin:0;overflow-wrap:anywhere}
+.ad-draft-head .badge{white-space:nowrap}
+.ad-draft-card p{overflow-wrap:anywhere}
+.ad-note{white-space:pre-wrap}
+.ad-link-label,.ad-draft-card .actions{margin-top:.65rem}
+.ad-link-label input{margin-top:.3rem}
+.ads-advanced summary{padding:1rem;cursor:pointer}
+.ads-advanced .integration-grid{margin-top:.75rem}
+@media(max-width:760px){.ads-guide,.ads-advanced .integration-grid{grid-template-columns:minmax(0,1fr)}}
