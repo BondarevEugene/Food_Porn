@@ -19,6 +19,26 @@ python -m app.little_legend.deployment_preflight
 This command checks all four config-as-code files and restart policies,
 without needing any secrets. It is safe to run in GitHub Actions.
 
+## Check what's actually deployed
+
+Static configuration and a green CI do not show which commands Railway is
+running. Export a redacted snapshot of the active services (no variable
+values). For each service include only these fields:
+
+    {"services": [{"start_command": "<exact Railway start command>",
+                   "status": "SUCCESS", "commit": "<deployed SHA>",
+                   "variable_names": ["DATABASE_URL"]}]}
+
+Then run:
+
+    python -m app.little_legend.deployment_preflight --inventory railway.json --expected-commit "$RELEASE_SHA"
+
+This check rejects missing roles, duplicate deployments for the same role,
+missing variable names and mismatched commits. It cannot check secret
+values or confirm payment, generation, upload or delivery. The existing
+auto-delivery service does not substitute for the writer, illustration
+worker, conductor or paid-book worker.
+
 ## Railway setup (phone browser)
 
 Create **four separate services** from the same GitHub repository, leaving
@@ -54,11 +74,19 @@ These opt-in flags are deliberately absent by default:
   `LL_ILLUSTRATION_ENABLED=true`, `LL_IMAGE_AI_CONSENT_ENABLED=true`
 
 The PDF worker additionally needs the Telegram bot token and both
-private S3 credential sets. All services use the same Neon PostgreSQL
+private S3 credential sets. The private PDF endpoint is
+`LITTLE_LEGEND_S3_ENDPOINT_URL`; `LITTLE_LEGEND_ART_S3_ENDPOINT` is for
+illustrations. All services in the same environment use the same Neon PostgreSQL
 database. Do not enable billable workers until the legal disclosure,
 consent, verified payment and per-book budget are configured.
 
 ## Controlled end-to-end acceptance
+
+Run the first pilot in an isolated environment: separate Neon database,
+test bot token, private test storage and test payment configuration. Do
+not connect pilot workers to production queues; they can pick up old
+orders. Use only fictional profile data and synthetic images. Set a
+cap and agree any provider spend before turning on paid workers.
 
 1. Use one dedicated test account and test quote; verify signed payment.
 2. Approve outline and explicit text-AI disclosure, then run conductor.
@@ -70,7 +98,12 @@ consent, verified payment and per-book budget are configured.
 7. Let the PDF worker assemble a private PDF and deliver it to Telegram.
 8. Verify the stored Telegram message ID and `journey` stage `delivered`.
 9. Restart each worker **while idle**; verify no duplicate work is created.
-10. In a dedicated non-billable test, simulate missing payment, revoked
+10. Check personalization: use a fictional child with a red toy train
+    nicknamed «Искра» and a two-tap signal. Hide the name and portrait.
+    A reader should still identify both clues and explain how the child's
+    use of one clue changed what happened. A generic story with a swapped
+    name does not pass.
+11. In a dedicated non-billable test, simulate missing payment, revoked
     final approval, stale art revision and ambiguous delivery. Each must
     block automatic release or resend.
 
