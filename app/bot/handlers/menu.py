@@ -692,6 +692,13 @@ def _owned_by(menu: Menu | None, telegram_user_id: int) -> bool:
     )
 
 
+def _private_history_hint(language: str | None) -> str:
+    return {
+        "uk": "Відкрийте історію замовлень в особистому чаті з ботом.",
+        "en": "Open your order history in a private chat with the bot.",
+    }.get((language or "").lower().split("-", 1)[0], "Откройте историю заказов в личном чате с ботом.")
+
+
 @router.callback_query(MenuAction.filter(F.action == "view"))
 async def view_dashboard(
         callback: CallbackQuery,
@@ -699,6 +706,9 @@ async def view_dashboard(
         state: FSMContext,
         session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    if not isinstance(callback.message, Message) or callback.message.chat.type != "private":
+        await callback.answer(_private_history_hint(callback.from_user.language_code), show_alert=True)
+        return
     await state.set_state(None)
     async with session_factory() as session:
         menu = await MenuRepository(session).get(callback_data.menu_id, full=True)
@@ -1214,7 +1224,15 @@ async def send_history(
         *,
         telegram_user_id: int | None = None,
 ) -> None:
-    telegram_user_id = telegram_user_id or message.from_user.id
+    # Keep the guard here as well so future callers cannot publish an archive.
+    if message.chat.type != "private":
+        language = message.from_user.language_code if message.from_user else None
+        await message.answer(_private_history_hint(language))
+        return
+    if telegram_user_id is None:
+        if message.from_user is None:
+            return
+        telegram_user_id = message.from_user.id
     async with session_factory() as session:
         customer = await current_customer(session, telegram_user_id)
         if not customer:
@@ -1262,6 +1280,9 @@ async def history_callback(
         callback: CallbackQuery,
         session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    if not isinstance(callback.message, Message) or callback.message.chat.type != "private":
+        await callback.answer(_private_history_hint(callback.from_user.language_code), show_alert=True)
+        return
     await send_history(
         callback.message,
         session_factory,
