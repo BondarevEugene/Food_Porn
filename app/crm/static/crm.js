@@ -44,7 +44,7 @@
       check_telegram:'Последняя отправка не подтверждена: сначала проверьте Telegram клиента',
       unverified:'Подтверждения отправки нет',not_ready:'Комплект пока не готов'};
     const formats={a3:'A3 · типография',a4:'A4 · домашняя печать',mobile:'Вертикальный · телефон'};
-    return '<h2>Сет №'+esc(data.id)+'</h2><p class="sub">Формат: '+esc(formats[data.format]||data.format)+'</p>'+
+    return '<h2>Сет №'+esc(data.id)+'</h2><p class="sub">Формат: '+esc(formats[data.format]||data.format)+(data.kids_world?' · Детское меню: '+esc(data.kids_world):'')+'</p>'+
       '<dl class="menu-order-steps"><dt>Оплата</dt><dd>'+badge(p.kind)+
       (p.provider?' · '+esc(p.provider):'')+
       (p.kind==='stars'?' · '+num(p.stars)+' Stars':p.kind==='cash'?' · '+num(p.amount_uah)+' UAH':'')+

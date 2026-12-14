@@ -38,6 +38,7 @@ from app.database.models import (
     WallpaperSceneVersion,
     WayForPayPayment,
 )
+from app.services.kids_menu import THEMES, clean_display_name, kids_theme
 from app.services.menu_format import MENU_FORMATS
 from app.services.menu_photo_consent import menu_photo_fingerprint
 
@@ -229,7 +230,7 @@ class MenuRepository:
         """Save an editable menu configuration; never mutate paid orders."""
         allowed = {
             "selection_mode", "selected_cuisine", "visual_style", "servings", "output_format",
-            "menu_mood", "include_drinks", "include_dessert",
+            "menu_mood", "include_drinks", "include_dessert", "kids_display_name",
         }
         if not changes or set(changes) - allowed:
             raise ValueError("Invalid menu preference keys")
@@ -245,10 +246,20 @@ class MenuRepository:
             raise ValueError("Servings must be 1–12")
         if "selection_mode" in changes and changes["selection_mode"] not in ("manual", "cuisine"):
             raise ValueError("Invalid selection mode")
-        if "visual_style" in changes and changes["visual_style"] not in (
-            "premium_dark", "premium_light", "premium_colorful", "dark", "light", "color",
-        ):
-            raise ValueError("Invalid visual style")
+        if "visual_style" in changes:
+            allowed_styles = THEMES if kids_theme(menu) else (
+                "premium_dark", "premium_light", "premium_colorful", "dark", "light", "color",
+            )
+            if changes["visual_style"] not in allowed_styles:
+                raise ValueError("Invalid visual style")
+        if "kids_display_name" in changes:
+            if not kids_theme(menu):
+                raise ValueError("A kids name is only used in kids menus")
+            name = changes["kids_display_name"]
+            if name is not None:
+                if not isinstance(name, str):
+                    raise ValueError("Invalid name")
+                changes["kids_display_name"] = clean_display_name(name)
         if "menu_mood" in changes and changes["menu_mood"] not in (
             "romantic", "cozy", "festive", "light", "refined",
             "family", "sensual", "playful",
@@ -291,6 +302,8 @@ class MenuRepository:
         menu = await self.get(menu_id, for_update=True)
         if menu is None:
             raise LookupError(f"Menu {menu_id} not found")
+        if kids_theme(menu):
+            raise ValueError("Kids menus do not accept personal photos")
         if not recovery and (menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid):
             raise ValueError("Photos cannot change once an order is queued or paid")
         fingerprint_before = menu_photo_fingerprint(menu)
