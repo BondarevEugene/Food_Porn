@@ -779,9 +779,20 @@ class BookletRenderer:
         # Render directly to the actual photograph viewport. Cropping an image
         # sized for the entire card used to remove the lower half of dishes.
         editorial = bool(getattr(menu, "editorial_plan", None))
+        item_title = display_dish_title(item.title)
+        draw = ImageDraw.Draw(page)
+        title_pad = self._px(2)
         if editorial:
             payment_h = self._px(7) if playful_price else 0
-            caption_h = self._editorial_food_title_height(height) + payment_h
+            title_h = self._editorial_food_title_height(height)
+            # Only long names can borrow a little height from their photo.
+            # All normal cards and the payment line keep the established layout.
+            if len(item_title) > 35 and not self._card_title_layout(
+                draw, item_title, width - 2 * self._px(4), title_h - 2 * title_pad, compact=compact,
+            ):
+                room = max(0, height - payment_h - self._px(18) - title_h)
+                title_h += min(self._px(6), room)
+            caption_h = title_h + payment_h
         else:
             payment_h = self._px(6) if playful_price else 0
             caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
@@ -798,9 +809,7 @@ class BookletRenderer:
             ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, fill=255)
             page.paste(card, (x1, y1), mask)
 
-        draw = ImageDraw.Draw(page)
         # Open editorial layout: captions and photography need no enclosing border.
-        item_title = display_dish_title(item.title)
         self._fit_card_title(
             draw, item_title,
             (x1 + self._px(4), y2 - caption_h + self._px(2), x2 - self._px(4), y2 - self._px(2) - payment_h),
@@ -812,44 +821,67 @@ class BookletRenderer:
                                  (x1 + self._px(4), y2 - payment_h - self._px(1), x2 - self._px(4), y2 - self._px(1)),
                                  centered=editorial)
 
+    def _card_title_layout(self, draw, text, width, height, *, compact):
+        """Return a measured caption at a readable size, or no fit."""
+        spacing = self._px(.7)
+        for size in (13, 12, 11, 10, 9, 8, 7):
+            font = self._font(size if compact else size + 1, serif=True, bold=True)
+            lines = []
+            current = ""
+            for word in text.split():
+                trial = f"{current} {word}" if current else word
+                left, _, right, _ = draw.textbbox((0, 0), trial, font=font)
+                if current and right - left > width:
+                    lines.append(current)
+                    current = word
+                else:
+                    current = trial
+            if current:
+                lines.append(current)
+            block = "\n".join(lines)
+            left, top, right, bottom = draw.multiline_textbbox((0, 0), block, font=font, spacing=spacing)
+            if right - left <= width and bottom - top <= height:
+                return font, block, spacing
+        return None
+
     def _fit_card_title(
         self, draw: ImageDraw.ImageDraw, text: str,
         box: tuple[int, int, int, int], *, compact: bool,
         text_color: tuple[int, int, int] | None = None,
         centered: bool = False,
     ) -> None:
-        """Fit the complete dish name; never silently truncate a paid menu."""
+        """Keep the complete name whenever possible; never fail the PDF over a caption."""
         x1, y1, x2, y2 = box
-        available_width, available_height = x2 - x1, y2 - y1
-        if not text.strip():
+        width, height = x2 - x1, y2 - y1
+        text = " ".join(text.split())
+        if not text or width <= 0 or height <= 0:
             return
-        for size in (13, 12, 11, 10, 9, 8, 7):
-            font = self._font(size if compact else size + 1, serif=True, bold=True)
-            lines = []
-            current = ""
-            for word in text.split():
-                trial = f"{current} {word}".strip()
-                if draw.textbbox((0, 0), trial, font=font)[2] <= available_width:
-                    current = trial
-                else:
-                    if current:
-                        lines.append(current)
-                    current = word
-            if current:
-                lines.append(current)
-            if any(draw.textbbox((0, 0), line, font=font)[2] > available_width for line in lines):
-                continue
-            line_height = draw.textbbox((0, 0), "Ag", font=font)[3] + self._px(.7)
-            if len(lines) * line_height <= available_height:
-                yy = y1 + max(0, (available_height - len(lines) * line_height) // 2)
-                for line in lines:
-                    left, _, right, _ = draw.textbbox((0, 0), line, font=font)
-                    xx = x1 + (available_width - right + left) // 2 - left if centered else x1
-                    draw.text((xx, yy), line, font=font, fill=text_color or self.CREAM)
-                    yy += line_height
+        layout = self._card_title_layout(draw, text, width, height, compact=compact)
+        if not layout:
+            # The order and recipe keep the full name; the print card shows
+            # a visibly abbreviated label only when that name cannot fit.
+            font = self._font(7 if compact else 8, serif=True, bold=True)
+            best = ""
+            for index in range(len(text)):
+                candidate = text[:index+1].rstrip() + "…"
+                left, top, right, bottom = draw.textbbox((0, 0), candidate, font=font)
+                if right - left > width or bottom - top > height:
+                    break
+                best = candidate
+            if not best:
                 return
-        # No ellipsis: fail visibly rather than ship a misleading shortened title.
-        raise ValueError(f"Dish title does not fit the card: {text!r}")
+            # Prefer a word boundary rather than splitting a word, unless the
+            # first word itself is longer than the card.
+            prefix = best[:-1]
+            if len(prefix) < len(text) and not text[len(prefix)].isspace() and " " in prefix:
+                best = prefix.rsplit(" ", 1)[0] + "…"
+            layout = font, best, self._px(.7)
+        font, block, spacing = layout
+        align = "center" if centered else "left"
+        left, top, right, bottom = draw.multiline_textbbox((0, 0), block, font=font, spacing=spacing, align=align)
+        xx = x1 - left + ((width - right + left) // 2 if centered else 0)
+        yy = y1 - top + (height - bottom + top) // 2
+        draw.multiline_text((xx, yy), block, font=font, fill=text_color or self.CREAM, spacing=spacing, align=align)
 
     def _draw_editorial_spread(self, page, box, menu, drinks, drinks_top):
         """Put beverage cards and the staged portrait in disjoint print-safe zones."""
