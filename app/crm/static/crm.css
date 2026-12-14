@@ -60,3 +60,23 @@
 .menu-order-steps dt{font-weight:700;margin-top:.6rem}
 .menu-order-steps dd{margin:0;overflow-wrap:anywhere}
 .menu-order-steps small{display:block;opacity:.8;margin-top:.25rem}
+
+/* System diagnostics: keep values legible in Telegram's narrow WebView. */
+.system-checked{margin:.4rem 0 1rem;opacity:.72;font-size:.87rem}
+.system-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start}
+.system-panel{min-width:0;padding:1rem;overflow:hidden}
+.system-panel h2{margin:0 0 .45rem;font-size:1.03rem}
+.system-panel>p.sub{margin:0 0 .9rem}
+.system-kv{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:.5rem .75rem;margin:0}
+.system-kv dt{opacity:.75}
+.system-kv dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.system-disk{border-top:1px solid var(--border,rgba(128,128,128,.3));padding:.75rem 0}
+.system-disk-head{display:flex;justify-content:space-between;gap:.6rem;align-items:center}
+.system-disk-head>span{font-variant-numeric:tabular-nums;white-space:nowrap}
+.system-disk p{margin:.35rem 0}
+.system-disk small{opacity:.75}
+.system-capacity{display:block;inline-size:100%;margin:.5rem 0;accent-color:#6ec99a}
+.system-capacity.pressure-warning{accent-color:#e3af5f}
+.system-capacity.pressure-high,.system-capacity.pressure-critical{accent-color:#ea796f}
+@media(max-width:880px){.system-grid{grid-template-columns:minmax(0,1fr)}}
+button[data-nav][hidden]{display:none}

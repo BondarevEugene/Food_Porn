@@ -33,6 +33,7 @@ from app.crm import (
     storage_connections,
     storage_preflight,
     storage_reconciliation,
+    system_status,
 )
 from app.crm.login_tickets import consume_crm_login_ticket
 from app.crm.models import Audit, CustomerNote, Expense, Integration
@@ -146,6 +147,13 @@ async def session_info(request: Request, identity: Identity):
         "owner": identity["owner"],
         "csrf": csrf,
     }
+
+
+@router.get("/api/system")
+async def system_overview(request: Request, response: Response, identity: Identity):
+    require_owner(identity)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await system_status.snapshot(get_settings(), request.app.state, async_session_maker)
 
 
 @router.get("/api/storage")
