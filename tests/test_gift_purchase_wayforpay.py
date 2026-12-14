@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
 from app.crm.models import CRMBase, GiftPaymentReceipt, GiftPurchase
-from app.database.models import WayForPayPayment
+from app.database.models import AppSetting, WayForPayPayment
 from app.services.gift_purchases import create_gift_quote
 from app.services.wayforpay import (
     TEST_MERCHANT_ACCOUNT,
@@ -27,6 +27,7 @@ async def purchase_db(tmp_path):
     engine = create_async_engine("sqlite+aiosqlite:///" + str(tmp_path / "gift_wfp.db"))
     async with engine.begin() as connection:
         await connection.run_sync(CRMBase.metadata.create_all)
+        await connection.run_sync(AppSetting.__table__.create)
         await connection.run_sync(WayForPayPayment.__table__.create)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     settings = Settings(

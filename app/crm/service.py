@@ -28,6 +28,7 @@ SETTING_RULES = {
     "menu_price_uah": (Decimal("1"), Decimal("100000"), False, None),
     "menu_price_stars": (Decimal("0"), Decimal("100000"), True, "menu_price_stars"),
     "gift_price_stars": (Decimal("0"), Decimal("100000"), True, "gift_price_stars"),
+    "wayforpay_wallpaper_price_uah": (Decimal("0.01"), Decimal("100000"), False, "wayforpay_wallpaper_price_uah"),
     "wayforpay_video_story_price_uah": (Decimal("0.01"), Decimal("100000"), False, "wayforpay_video_story_price_uah"),
     "video_story_price_stars": (Decimal("0"), Decimal("100000"), True, "video_story_price_stars"),
     "video_economy_price_uah": (Decimal("0.01"), Decimal("100000"), False, "video_economy_price_uah"),
@@ -503,7 +504,8 @@ async def crm_settings(session) -> dict:
     values = {}
     for key, (_, _, _, attribute) in SETTING_RULES.items():
         default = getattr(settings, attribute) if attribute else settings.menu_price
-        values[key] = await get_setting(session, key, str(default))
+        fallback = "" if default is None or key == "wayforpay_wallpaper_price_uah" else str(default)
+        values[key] = await get_setting(session, key, fallback)
     return {
         "values": values,
         "vip": await get_vip_users(session, settings.default_vip_users),

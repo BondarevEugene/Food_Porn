@@ -73,21 +73,26 @@ def quote_edition(edition: BookEdition) -> EditionOffer:
 
 async def crm_book_catalog() -> BookCatalog:
     """Read persisted Mini CRM prices, not stale per-worker environment values."""
+    from app.database.session import async_session_maker
+
+    async with async_session_maker() as session:
+        return await crm_book_catalog_for_session(session)
+
+
+async def crm_book_catalog_for_session(session) -> BookCatalog:
     from sqlalchemy import select
 
     from app.database.models import AppSetting
-    from app.database.session import async_session_maker
 
     keys = {
         BookEdition.DIGITAL: "little_legend_digital_price_uah",
         BookEdition.PRINT: "little_legend_print_price_uah",
     }
-    async with async_session_maker() as session:
-        rows = (await session.execute(
-            select(AppSetting.key, AppSetting.value).where(
-                AppSetting.key.in_(tuple(keys.values())),
-            )
-        )).all()
+    rows = (await session.execute(
+        select(AppSetting.key, AppSetting.value).where(
+            AppSetting.key.in_(tuple(keys.values())),
+        )
+    )).all()
     stored = dict(rows)
     catalog = BookCatalog(offers=[
         EditionOffer(edition=BookEdition.DIGITAL, available=False,

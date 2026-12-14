@@ -41,6 +41,7 @@ from app.render.booklet import BookletRenderer, menu_render_snapshot
 from app.render.recipes import render_recipe_sheet
 from app.services.evening_plan import build_evening_plan, save_evening_plan
 from app.services.free_access import has_free_generation_access
+from app.services.gift_purchases import db_price
 from app.services.image_generation import ImageGenerationService, PortraitInputRejected
 from app.services.kids_menu import kids_photo_fields_empty, kids_theme, theme_art
 from app.services.menu_editorial import TREATMENTS, editorial_plan
@@ -517,8 +518,9 @@ class MenuPipeline:
                     return
 
                 # Стандартный коммерческий режим для остальных пользователей
-                configured_price = await get_setting(session, "menu_price_uah", str(self.settings.menu_price))
-                price = Decimal(configured_price).quantize(Decimal("0.01"))
+                configured_price = await get_setting(session, "menu_price_uah", "")
+                previous_price = getattr(menu, "price_amount", None) if getattr(menu, "payment_system", None) else None
+                price = Decimal(previous_price or configured_price or self.settings.menu_price).quantize(Decimal("0.01"))
                 if price <= 0:
                     raise ValueError("Menu price must be positive")
                 pay_keyboard = None
@@ -546,9 +548,17 @@ class MenuPipeline:
                         )
                     except Exception as exc:
                         logger.error("Monobank checkout unavailable for menu %s: %s", menu.id, exc)
-                if is_telegram and pay_keyboard is None and self.settings.menu_price_stars > 0:
+                prior_stars = (
+                    getattr(menu, "stars_amount", None)
+                    if getattr(menu, "payment_system", None) == "telegram_stars" else None
+                )
+                stars_price = Decimal(prior_stars) if prior_stars else await db_price(
+                    session, "menu_price_stars", Decimal(self.settings.menu_price_stars),
+                )
+                if (is_telegram and pay_keyboard is None and stars_price is not None
+                        and stars_price == stars_price.to_integral_value()):
                     try:
-                        stars = self.settings.menu_price_stars
+                        stars = int(stars_price)
                         await repo.set_waiting_for_payment(
                             menu.id,
                             price,
@@ -591,6 +601,9 @@ class MenuPipeline:
                             product="menu",
                             reference_id=menu.id,
                             description=description,
+                            amount_override=(
+                                price if configured_price and not self.settings.wayforpay_test_mode else None
+                            ),
                         )
                         if pay_keyboard is None:
                             price = attempt.amount

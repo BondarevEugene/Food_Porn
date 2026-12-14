@@ -99,3 +99,41 @@ VIDEO = (
     "\n• Видеоистория: готовое видео.\n• Коллаж + видео: оба формата.",
     "\n• Video story: a finished video.\n• Collage + video: both formats.",
 )
+
+
+MENU_GALLERY = (
+    ("menu-light-cover.jpg", ("Світла обкладинка", "Светлая обложка", "Light cover")),
+    ("menu-light-spread.jpg", ("Світлий розворот", "Светлый разворот", "Light spread")),
+    ("menu-dark-cover.jpg", ("Темна обкладинка", "Тёмная обложка", "Dark cover")),
+    ("menu.jpg", ("Темний розворот", "Тёмный разворот", "Dark spread")),
+    ("menu-color-cover.jpg", ("Кольорова обкладинка", "Цветная обложка", "Colorful cover")),
+    ("menu-color-spread.jpg", ("Кольоровий розворот", "Цветной разворот", "Colorful spread")),
+    ("menu-recipe.jpg", ("Приклад рецептів", "Пример рецептов", "Example recipes")),
+    ("menu-shopping.jpg", ("Приклад списку покупок", "Пример списка покупок", "Example shopping list")),
+)
+
+KIDS_GALLERY = (
+    (
+        "menu-kids-worlds.jpg",
+        (
+            "Дитяче меню: Космічна станція та Лабораторія див",
+            "Детское меню: Космическая станция и Лаборатория чудес",
+            "Kids’ menu: Space Station and Wonder Lab",
+        ),
+    ),
+    ("menu-kids-magic.jpg", ("Дитяче меню: Школа магії", "Детское меню: Школа магии", "Kids’ menu: School of Magic")),
+)
+
+GIFT_GALLERY = (
+    ("gift.jpg", ("Світлий колаж: для телефона й комп’ютера", "Светлый коллаж: для телефона и компьютера", "Light collage: phone and desktop")),
+    ("gift-dark.jpg", ("Темний колаж: для телефона й комп’ютера", "Тёмный коллаж: для телефона и компьютера", "Dark collage: phone and desktop")),
+    (
+        "gift-color.jpg",
+        ("Кольоровий колаж: для телефона й комп’ютера", "Цветной коллаж: для телефона и компьютера", "Colorful collage: phone and desktop"),
+    ),
+)
+
+
+def gallery(product: str, *, kids_enabled: bool = False) -> tuple[tuple[Path, tuple[str, str, str]], ...]:
+    items = GIFT_GALLERY if product == "gift" else MENU_GALLERY + (KIDS_GALLERY if kids_enabled else ())
+    return tuple((ASSETS / filename, title) for filename, title in items if (ASSETS / filename).is_file())

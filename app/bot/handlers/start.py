@@ -18,17 +18,20 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputMediaPhoto,
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
     WebAppInfo,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import product_help
 from app.bot.handlers.menu import begin_menu_setup
 from app.bot.handlers.wallpaper import language_for, start_wallpaper_from_start, text_for
+from app.bot.public_prices import render_prices
 from app.bot.states.wallpaper import WallpaperStates
 from app.config import get_settings
 from app.crm.ad_drafts import record_start
@@ -215,6 +218,10 @@ def get_products_menu_keyboard(
             callback_data="home_orders",
         )],
         [InlineKeyboardButton(
+            text=text_for(lang, "💳 Ціни", "💳 Цены", "💳 Prices"),
+            callback_data="home_prices",
+        )],
+        [InlineKeyboardButton(
             text=text_for(lang, "⚙️ Допомога та налаштування", "⚙️ Помощь и настройки", "⚙️ Help & settings"),
             callback_data="home_services",
         )],
@@ -366,6 +373,31 @@ async def set_ui_language(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
+@router.callback_query(F.data == "home_prices")
+async def show_prices(callback: CallbackQuery, state: FSMContext) -> None:
+    lang = await preferred_language(callback.from_user, state)
+    await callback.answer()
+    try:
+        async with async_session_maker() as session:
+            copy = await render_prices(session, lang, settings=get_settings(), telegram_id=callback.from_user.id)
+    except SQLAlchemyError:
+        logging.getLogger(__name__).warning("Could not load the public price list")
+        copy = text_for(
+            lang, "Не вдалося завантажити ціни. Спробуйте ще раз.",
+            "Не удалось загрузить цены. Попробуйте ещё раз.", "Could not load prices. Please try again.",
+        )
+    await callback.message.answer(
+        copy,
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text=text_for(lang, "⬅️ На головну", "⬅️ На главную", "⬅️ Home"),
+                callback_data="back_to_products",
+            )],
+        ]),
+    )
+
+
 @router.callback_query(F.data == "home_services")
 async def home_services(callback: CallbackQuery, state: FSMContext) -> None:
     lang = await preferred_language(callback.from_user, state)
@@ -452,6 +484,16 @@ async def show_product_guide(callback: CallbackQuery, state: FSMContext) -> None
             callback_data="prod_manifestation",
         )
     rows = [[product_button]] if allowed else []
+    product = "menu" if menu else "gift"
+    pictures = product_help.gallery(product, kids_enabled=menu and get_settings().menu_kids_enabled)
+    if len(pictures) >= 2:
+        rows.append([InlineKeyboardButton(
+            text=text_for(
+                lang, f"🖼 Усі приклади · {len(pictures)}",
+                f"🖼 Все примеры · {len(pictures)}", f"🖼 All examples · {len(pictures)}",
+            ),
+            callback_data=f"help_gallery:{product}",
+        )])
     rows.append([InlineKeyboardButton(
         text=text_for(lang, "⬅️ До прикладів", "⬅️ К примерам", "⬅️ Back to examples"),
         callback_data="home_instruction",
@@ -467,6 +509,43 @@ async def show_product_guide(callback: CallbackQuery, state: FSMContext) -> None
         except TelegramBadRequest:
             logging.getLogger(__name__).warning("Telegram rejected a bundled help example")
     await callback.message.answer(copy, parse_mode="HTML", reply_markup=keyboard)
+
+
+@router.callback_query(F.data.in_({"help_gallery:menu", "help_gallery:gift"}))
+async def show_product_gallery(callback: CallbackQuery, state: FSMContext) -> None:
+    lang = await preferred_language(callback.from_user, state)
+    await callback.answer()
+    product = "menu" if callback.data == "help_gallery:menu" else "gift"
+    pictures = product_help.gallery(
+        product, kids_enabled=product == "menu" and get_settings().menu_kids_enabled,
+    )
+    sent = False
+    try:
+        if len(pictures) >= 2:
+            await callback.message.answer_media_group(media=[
+                InputMediaPhoto(media=FSInputFile(path), caption=text_for(lang, *title))
+                for path, title in pictures[:10]
+            ])
+            sent = True
+        elif pictures:
+            path, title = pictures[0]
+            await callback.message.answer_photo(FSInputFile(path), caption=text_for(lang, *title))
+            sent = True
+    except TelegramBadRequest:
+        logging.getLogger(__name__).warning("Telegram rejected a bundled help gallery")
+    await callback.message.answer(
+        text_for(
+            lang, "Натисніть фото, щоб збільшити.", "Нажмите на фото, чтобы увеличить.", "Tap a photo to enlarge it.",
+        ) if sent else text_for(
+            lang, "Приклади зараз недоступні.", "Примеры сейчас недоступны.", "Examples are unavailable right now.",
+        ),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text=text_for(lang, "⬅️ До кроків", "⬅️ К шагам", "⬅️ Back to steps"),
+                callback_data=f"help_demo:{product}",
+            )],
+        ]),
+    )
 
 
 @router.callback_query(F.data == "home_support")

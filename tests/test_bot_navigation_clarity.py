@@ -22,9 +22,9 @@ def _actions(markup):
 
 def test_main_menu_contains_three_products_and_orders_before_services():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="uk"))
-    assert actions[:5] == [
+    assert actions[:6] == [
         "prod_food_porn", "prod_manifestation", "prod_little_legend",
-        "home_orders", "home_services",
+        "home_orders", "home_prices", "home_services",
     ]
     assert not any(action in actions for action in (
         "home_instruction", "home_faq", "home_support",
@@ -34,9 +34,9 @@ def test_main_menu_contains_three_products_and_orders_before_services():
 
 def test_main_menu_admin_entry_is_separate():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="en", is_admin=True))
-    assert actions[:5] == [
+    assert actions[:6] == [
         "prod_food_porn", "prod_manifestation", "prod_little_legend",
-        "home_orders", "home_services",
+        "home_orders", "home_prices", "home_services",
     ]
     assert actions[-1] == "admin_home"
 
@@ -129,7 +129,8 @@ async def test_change_product_rejects_stale_review():
 def guide_callback(action):
     return SimpleNamespace(
         data=action, from_user=SimpleNamespace(id=42, language_code="uk"),
-        message=SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock()), answer=AsyncMock(),
+        message=SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock(), answer_media_group=AsyncMock()),
+        answer=AsyncMock(),
     )
 
 
@@ -181,7 +182,7 @@ async def test_product_guide_sends_bundled_preview_and_links_to_real_entrypoint(
     await start.show_product_guide(callback, state)
     args = callback.message.answer_photo.await_args
     assert len(args.kwargs["caption"].encode("utf-16-le")) // 2 <= 1024
-    assert _actions(args.kwargs["reply_markup"]) == [cta, "home_instruction"]
+    assert _actions(args.kwargs["reply_markup"]) == [cta, f"help_gallery:{product}", "home_instruction"]
     with Image.open(args.args[0].path) as im:
         assert im.format == "JPEG" and min(im.size) >= 500
         im.verify()
@@ -203,4 +204,55 @@ async def test_guide_falls_back_to_text_and_hides_unavailable_product(tmp_path, 
     assert "1–7 фото" in args.args[0]
     assert "Видеоистория" not in args.args[0]
     assert _actions(args.kwargs["reply_markup"]) == ["home_instruction"]
+    callback.message.answer_photo.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("product", "kids_enabled", "count"), [
+    ("menu", False, 8), ("menu", True, 10), ("gift", True, 3),
+])
+async def test_help_gallery_bundles_examples_in_one_album(monkeypatch, product, kids_enabled, count):
+    from PIL import Image
+
+    from app.bot.handlers import start
+
+    callback = guide_callback("help_gallery:" + product)
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "uk"}))
+    monkeypatch.setattr(start, "get_settings", lambda: SimpleNamespace(menu_kids_enabled=kids_enabled))
+    await start.show_product_gallery(callback, state)
+    media = callback.message.answer_media_group.await_args.kwargs["media"]
+    assert len(media) == count
+    assert all(item.caption for item in media)
+    for item in media:
+        with Image.open(item.media.path) as im:
+            assert im.format == "JPEG" and min(im.size) >= 500
+            im.verify()
+    keyboard = callback.message.answer.await_args.kwargs["reply_markup"]
+    assert _actions(keyboard) == [f"help_demo:{product}"]
+    callback.message.answer_photo.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_home_prices_reads_catalog_and_does_not_open_an_order(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.bot.handlers import start
+
+    callback = guide_callback("home_prices")
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "ru"}))
+    session = object()
+
+    @asynccontextmanager
+    async def session_factory():
+        yield session
+
+    prices = AsyncMock(return_value="<b>Цены</b>\nМеню: 200 грн")
+    monkeypatch.setattr(start, "async_session_maker", session_factory)
+    monkeypatch.setattr(start, "render_prices", prices)
+    await start.show_prices(callback, state)
+    assert prices.await_args.args == (session, "ru")
+    assert prices.await_args.kwargs["telegram_id"] == 42
+    message = callback.message.answer.await_args
+    assert "200 грн" in message.args[0]
+    assert _actions(message.kwargs["reply_markup"]) == ["back_to_products"]
     callback.message.answer_photo.assert_not_called()
