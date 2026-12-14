@@ -156,3 +156,64 @@ def test_dedication_fits_left_panel_in_every_treatment(tmp_path, monkeypatch, th
     renderer._draw_back_cover(page, (0, 0, w, h), menu)
     assert tuple(drawn) == _cover_dedication("breakfast", "ru")
     assert page.crop((w, 0, 2 * w, h)).tobytes() == untouched
+
+
+@pytest.mark.parametrize("theme", TREATMENTS)
+def test_long_dish_title_does_not_stop_print_pdf(tmp_path, monkeypatch, theme):
+    from PIL import Image, ImageDraw
+
+    from app.database.models import ItemCategory
+    from app.render.booklet import BookletRenderer
+
+    title = "Филе палтуса под сливочно-лимонным соусом — Chardonnay."
+    dishes = [title, "Салат", "Стейк", "Ризотто", "Картофель", "Десерт"]
+    source = tmp_path / "asset.png"
+    Image.new("RGB", (94, 83), (221, 133, 60)).save(source)
+    items = [
+        SimpleNamespace(id=i, title=name, category=ItemCategory.MAIN, position=i, image_path=str(source))
+        for i, name in enumerate(dishes, 1)
+    ]
+    menu = SimpleNamespace(
+        id=145, meal_period="dinner", customer=SimpleNamespace(language="ru", name="Тест"),
+        visual_style=theme, editorial_plan=editorial_plan(145, theme, dishes),
+        cover_photo_path=str(source), spread_photo_path=str(source), items=items,
+    )
+    monkeypatch.setattr(BookletRenderer, "DPI", 110)
+    recorded = []
+    draw_text = ImageDraw.ImageDraw.multiline_text
+
+    def record(draw, xy, text, **kwargs):
+        if "палтуса" in text:
+            recorded.append(" ".join(text.split()))
+        return draw_text(draw, xy, text, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "multiline_text", record)
+    pdf = BookletRenderer(tmp_path / "generated").render(menu).print_pdf
+    assert pdf.read_bytes().startswith(b"%PDF-")
+    assert title in recorded
+
+
+def test_extreme_card_title_stays_inside_caption_without_failure(tmp_path, monkeypatch):
+    from PIL import Image, ImageDraw
+
+    from app.render.booklet import BookletRenderer
+
+    r = BookletRenderer(tmp_path)
+    r.DPI = 110
+    page = Image.new("RGB", (300, 200))
+    draw = ImageDraw.Draw(page)
+    calls = []
+    orig = draw.multiline_text
+
+    def capture(xy, text, **kwargs):
+        calls.append(text)
+        x1, y1, x2, y2 = draw.multiline_textbbox(
+            xy, text, font=kwargs["font"], spacing=kwargs["spacing"], align=kwargs["align"],
+        )
+        assert 5 <= x1 < x2 <= 110
+        assert 10 <= y1 < y2 <= 35
+        orig(xy, text, **kwargs)
+
+    monkeypatch.setattr(draw, "multiline_text", capture)
+    r._fit_card_title(draw, "Название " + "невероятнодлинное" * 40, (5, 10, 110, 35), compact=True)
+    assert calls and calls[0].endswith("…")
