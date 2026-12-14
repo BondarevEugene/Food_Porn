@@ -1025,3 +1025,49 @@ async def test_crm_menu_timeout_requires_telegram_check_and_no_automatic_resend(
     assert details["actions"]["resend"] is False
     assert (await crm.client.post(route+"/action", headers=signed(), json=payload)).status_code == 409
     bot.send_media_group.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_system_tab_is_owner_only_and_never_returns_secrets(crm, monkeypatch):
+    from sqlalchemy import text
+
+    crm.settings.bot_token = "123:test"
+    crm.settings.database_url = "postgresql://login:db-pass-unique@hidden-db.example/db"
+    crm.settings.openai_api_key = SecretStr("api-key-unique-value")
+    crm.settings.wayforpay_merchant_secret_key = SecretStr("merchant-secret-unique")
+    crm.settings.openai_image_model = "gpt-image-1.5"
+    crm.settings.recipe_model = "gpt-4o-mini"
+    monkeypatch.setenv("RAILWAY_PROJECT_NAME", "Food_Porn")
+    monkeypatch.setenv("RAILWAY_SERVICE_NAME", "Food_Porn")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+    monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", "1" * 40)
+    monkeypatch.setenv("DO_NOT_EXPOSE", "environment-secret-unique")
+    async with crm.engine.begin() as conn:
+        await conn.execute(text("CREATE TABLE alembic_version (version_num TEXT NOT NULL)"))
+        await conn.execute(text("INSERT INTO alembic_version VALUES ('20261214_0038')"))
+        await conn.execute(text(
+            "INSERT INTO ai_generation_logs "
+            "(user_id, model_name, prompt_tokens, completion_tokens, cost_usd, exchange_rate, cost_uah, provider, "
+            "operation, cached_input_tokens, status, pricing_source, details, created_at, updated_at) VALUES "
+            "(:user, :model, 1, 1, 0, 41, 0, 'openai', 'test', 0, :status, 'estimate', :details, "
+            "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ), [
+            {"user": 98123123, "model": "gpt-4o-mini", "status": "success", "details": '{"private":"do-not-show"}'},
+            {"user": 98123124, "model": "gpt-image-1.5", "status": "failed", "details": "{}"},
+        ])
+    assert (await crm.client.get("/crm/api/system")).status_code in {401, 403}
+    assert (await crm.client.get("/crm/api/system", headers=signed(99, "VipPerson"))).status_code == 403
+    response = await crm.client.get("/crm/api/system", headers=signed())
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "private, no-store"
+    snapshot = response.json()
+    assert snapshot["ai"]["models"]["menu_images"] == "gpt-image-1.5"
+    assert snapshot["railway"]["commit"] == "1" * 12
+    assert snapshot["database"]["status"] == "connected"
+    assert snapshot["database"]["applied_revisions"] == ["20261214_0038"]
+    assert [(x["model"], x["calls"]) for x in snapshot["ai_activity"]] == [("gpt-4o-mini", 1)]
+    assert snapshot["service_config"]["openai"] is True
+    assert snapshot["storage"]["filesystems"]
+    for private in ("db-pass-unique", "hidden-db.example", "api-key-unique-value", "merchant-secret-unique",
+                    "environment-secret-unique", "123:test", "98123123", "do-not-show"):
+        assert private not in response.text

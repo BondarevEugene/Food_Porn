@@ -5,7 +5,7 @@
   const launch = tg?.initData || '';
   const now = new Date();
   const state = {financePeriod:'month',financeYear:now.getFullYear(),financeIndex:now.getMonth()+1,tab:'dashboard',days:30,page:1,search:'',product:'all',payment:'all',csrf:'',owner:false,data:null,version:0};
-  const titles = {legend:'Little Legend · доставка',products:'Продукты',dashboard:'Обзор',customers:'Клиенты',orders:'Заказы',finance:'Финансы',ads:'Реклама',storage:'Хранилище',settings:'Настройки и VIP',audit:'Журнал действий'};
+  const titles = {legend:'Little Legend · доставка',products:'Продукты',dashboard:'Обзор',customers:'Клиенты',orders:'Заказы',finance:'Финансы',ads:'Реклама',storage:'Хранилище',system:'Система',settings:'Настройки и VIP',audit:'Журнал действий'};
   const content = document.querySelector('#content');
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const num = value => new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(value||0));
@@ -415,6 +415,102 @@
       syncLocalSelection();
     }finally{if(request===localRefresh)panel.removeAttribute('aria-busy');}
   }
+  function systemStatus(data){
+    const notSet='—', yes=value=>value?'Да':'Нет';
+    const val=value=>value===null||value===undefined||value===''?notSet:value;
+    const time=value=>value?new Date(value).toLocaleString('ru-RU',{
+      timeZone:'Europe/Kyiv',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'
+    })+' · Киев':notSet;
+    const on=value=>value?'Включено':'Выключено';
+    const configured=value=>value?'Настроено':'Не настроено';
+    const model=value=>value==='custom_model'?'Другая модель':val(value);
+    const kv=(rows)=>'<dl class="system-kv">'+rows.map(([key,value])=>'<dt>'+esc(key)+
+      '</dt><dd>'+esc(val(value))+'</dd>').join('')+'</dl>';
+    const panel=(title,description,body)=>'<section class="panel system-panel"><h2>'+esc(title)+'</h2>'+
+      '<p class="sub">'+esc(description)+'</p>'+body+'</section>';
+    const size=value=>value===null||value===undefined?notSet:storageBytes(value);
+    const disks=data.storage.filesystems||[];
+    const roles={railway_volume:'Том Railway',project_storage:'Хранилище приложения',uploads:'Загрузки',
+      generated:'Готовые файлы',cache:'Кэш',temporary:'Временные файлы'};
+    const pressure={warning:'Внимание',high:'Мало места',critical:'Критически мало места'};
+    const disksHtml=disks.map(fs=>{
+      const p=fs.percent===null?null:Math.max(0,Math.min(100,Number(fs.percent)||0));
+      return '<article class="system-disk"><div class="system-disk-head"><strong>'+
+        esc(fs.roles.map(role=>roles[role]||role).join(' · '))+'</strong><span>'+
+        esc(p===null?notSet:p+'%')+'</span></div>'+
+        (p===null?'':'<progress class="system-capacity '+(fs.pressure?'pressure-'+esc(fs.pressure):'')+
+          '" max="100" value="'+p+'" aria-label="Занято места"></progress>')+
+        '<p>'+esc(size(fs.used_bytes))+' занято · '+esc(size(fs.free_bytes))+' свободно · '+esc(size(fs.total_bytes))+' всего</p>'+
+        '<small>'+esc(fs.verified_railway_mount?'Проверенный том Railway':'Файловая система текущего контейнера')+
+        (fs.pressure?' · '+esc(pressure[fs.pressure]):'')+'</small></article>';
+    }).join('');
+    const r=data.railway, db=data.database, res=data.resources, a=data.ai, cfg=data.configuration;
+    const q=data.runtime.menu_pipeline, sv=data.service_config, w=data.runtime.registered_workers;
+    const workerLabels={factory_storage_monitor:'Монитор диска',scheduled_delivery:'Отложенная доставка',
+      openai_cost_sync:'Сверка затрат OpenAI',wayforpay_delivery:'Доставка WayForPay',video_retention:'Хранение видео'};
+    const volume={verified:'Подключение подтверждено',unverified:'Объявлен, но точка монтирования не подтверждена',
+      not_declared:'Не заявлен в окружении Railway'};
+    const revisionText=db.applied_revisions===null?notSet:db.applied_revisions.join(', ')||'Нет';
+    const expected=db.expected_revisions||[];
+    const migrationState=db.applied_revisions===null||!expected.length?'Не удалось сверить':
+      expected.length===db.applied_revisions.length&&expected.every(v=>db.applied_revisions.includes(v))?
+        'Схема соответствует версии кода':'Версии схемы и кода различаются';
+    const liveModels=(data.ai_activity||[]).map(row=>'<tr><td>'+esc(model(row.model))+
+      '</td><td>'+esc(num(row.calls))+'</td><td>'+esc(time(row.last_seen_at))+'</td></tr>');
+    return heading('Диагностика только для владельца. Обновление не запускает генерацию и не меняет настройки.')+
+      '<p class="system-checked">Снимок: '+esc(time(data.checked_at))+'</p>'+
+      '<div class="system-grid">'+
+      panel('Диски и место','Одна строка на файловую систему. Пути на одном диске не суммируются.',
+        disksHtml+(!disks.length?'<p role="status">Нет данных о файловых системах.</p>':'')+
+        (data.storage.unavailable.length?'<p class="sub">Недоступны: '+
+          esc(data.storage.unavailable.map(key=>roles[key]||key).join(', '))+'</p>':'')+
+        '<button class="secondary" data-nav="storage">Файлы и облачные бакеты</button>')+
+      panel('Railway и версия','Параметры этого сервиса, не всех сервисов проекта.',
+        kv([['Платформа',r.available?'Railway':'Не определена'],['Проект',r.project],['Сервис',r.service],
+          ['Окружение',r.environment],['Регион',r.region],['Коммит',r.commit],['Том',r.volume_name],
+          ['Точка монтирования',r.mount_path],['Состояние тома',volume[data.storage.volume_state]]]))+
+      panel('ИИ: настройки и модели','Модели из настроек работающего приложения. Провайдер не опрашивается.',
+        kv([['Изображения блюд и портретные сцены',model(a.models.menu_images)],
+          ['Рецепты',model(a.models.recipes)],['Карта желаний',model(a.models.wish_collage)],
+          ['Концепция подарка',model(a.models.gift_concept)],['Озвучка',model(a.models.voice)],
+          ['Голос',a.settings.voice_name],['Размер фото меню',a.settings.menu_image_size],
+          ['Качество фото меню',a.settings.menu_image_quality],['Качество коллажа',a.settings.collage_image_quality],
+          ['Длительность видео',a.settings.video_seconds+' сек.']]))+
+      panel('ИИ: фактические вызовы','За 24 часа в выборке до '+data.ai_sample_limit+' последних записей. Считаются успешные, это не полный биллинг.',
+        data.ai_activity===null?'<p role="status">Журнал ИИ недоступен.</p>':
+        !liveModels.length?'<p>Нет успешных записей в выборке за 24 часа.</p>':
+        table(['Модель','Вызовы','Последний вызов'],liveModels))+
+      panel('База и миграции','Проверка чтения, ничего не изменяет. Без реквизитов подключения.',
+        kv([['Доступность',db.status==='connected'?'Ответила':'Нет ответа'],['Драйвер БД',db.dialect],
+          ['Версия сервера',db.server_version],['Ответ БД',db.latency_ms===null?notSet:db.latency_ms+' мс'],
+          ['Миграции базы',revisionText],['Миграции кода',expected.join(', ')||notSet],['Сверка',migrationState]]))+
+      panel('Ресурсы процесса','Память и квоты контейнера; неизвестные значения показаны прочерком.',
+        kv([['Python',res.python],['ОС / архитектура',[res.os,res.architecture].filter(Boolean).join(' / ')],
+          ['Процесс в работе',Math.floor(res.process_uptime_s/60)+' мин.'],['Видимых CPU',res.visible_cpu_count],
+          ['Квота CPU',res.cpu_quota_cores],['Память используется',size(res.memory_current_bytes)],
+          ['Лимит памяти',size(res.memory_limit_bytes)],['FFmpeg найден',yes(res.ffmpeg_available)],
+          ...Object.entries(res.packages||{})]))+
+      panel('Очередь и процессы','Счётчики только текущего процесса, не общая очередь всех реплик.',
+        kv([['Telegram инициализирован',yes(data.runtime.bot_initialized)],
+          ['Меню в очереди',q?.waiting],['Меню в работе',q?.active],
+          ['Воркеры меню',q?q.workers_running+' из '+q.workers_configured:notSet],
+          ...Object.entries(workerLabels).map(([key,label])=>[label,w[key]?'Зарегистрирован':'Не запущен'])]))+
+      panel('Интеграции','Проверяется наличие конфигурации, а не доступность внешнего API.',
+        kv([['OpenAI',configured(sv.openai)],['Импорт затрат OpenAI',configured(sv.openai_cost_import)],
+          ['Telegram',configured(sv.telegram_bot)],['WayForPay',configured(sv.wayforpay)],
+          ['WayForPay: тестовый режим',on(sv.wayforpay_test_mode)],['Portmone',configured(sv.portmone)],
+          ['Portmone: тестовый режим',on(sv.portmone_test_mode)],['Monobank',configured(sv.monobank)],
+          ['Оплата меню в Stars',configured(sv.telegram_stars_menu)],['Spoonacular',configured(sv.spoonacular)],
+          ['SMTP',configured(sv.smtp)]]))+
+      panel('Параметры генерации','Активные параметры процесса. Ключи, токены и пароли не передаются.',
+        kv([['Окружение приложения',cfg.app_environment],['Уровень журналов',cfg.log_level],
+          ['Лимит загрузки',cfg.max_upload_mb+' МБ'],['Параллельность',cfg.image_concurrency],
+          ['Число повторов генерации',cfg.image_retries],['Пауза по лимиту OpenAI',cfg.quota_cooldown_s+' сек.'],
+          ['Кэш изображений',on(cfg.image_cache)],['Тестовые изображения',on(cfg.mock_images)],
+          ['Детское меню',on(cfg.kids_menu)],['Портретная студия',on(cfg.portrait_studio)],
+          ['Интервал импорта затрат',cfg.openai_cost_sync_minutes===null?notSet:cfg.openai_cost_sync_minutes+' мин.']]))+
+      '</div>';
+  }
   async function render(){
     const version=++state.version;content.innerHTML='<div class="loading">Загружаем данные…</div>';
     document.querySelector('#crumb').textContent=titles[state.tab];document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===state.tab));
@@ -425,10 +521,11 @@
       else if(state.tab==='ads')data=await get('/integrations');
       else if(state.tab==='storage'){const [local,cloud,connections,checks,reconciliation,localFiles]=await Promise.allSettled([get('/storage'),get('/storage/r2'),get('/storage/connections'),get('/storage/r2/preflight/history'),get('/storage/r2/reconcile'),getLocalFiles()]);if(local.status!=='fulfilled')throw local.reason;data={...local.value,localFiles:localFiles.status==='fulfilled'?localFiles.value:null,localFilesError:localFiles.status==='rejected',cloud:cloud.status==='fulfilled'?cloud.value:{providers:[],total_used_bytes:0},cloud_error:cloud.status==='rejected'?cloud.reason.message:'',connectionList:connections.status==='fulfilled'?connections.value.connections:[],connectionError:connections.status==='rejected',preflightHistory:checks.status==='fulfilled'?checks.value.items:[],historyError:checks.status==='rejected',reconciliation:reconciliation.status==='fulfilled'?reconciliation.value:null,reconciliationError:reconciliation.status==='rejected'};}
       else if(state.tab==='legend'){const [delivery,production,retention]=await Promise.all([get('/little-legend/delivery-queue'),get('/little-legend/paid-production?limit=100'),get('/little-legend/retention-operations?limit=20')]);data={...delivery,production,retention};}
+      else if(state.tab==='system')data=await get('/system');
       else if(state.tab==='products')data=await get('/settings');
       else if(state.tab==='dashboard'){const [overview,calendar,productScope,productMetrics,legendProduction]=await Promise.allSettled([get('/dashboard?days='+state.days),get('/finance/calendar?period=month&year='+now.getFullYear()+'&index='+(now.getMonth()+1)),get('/product-scope'),get('/product-metrics?days='+state.days),get('/little-legend/paid-production?limit=100')]);if(overview.status!=='fulfilled')throw overview.reason;if(calendar.status!=='fulfilled')throw calendar.reason;data={...overview.value,calendar:calendar.value,productScope:productScope.status==='fulfilled'?productScope.value:null,productMetrics:productMetrics.status==='fulfilled'?productMetrics.value:null,legendProduction:legendProduction.status==='fulfilled'?legendProduction.value:null};}
       else data=await get('/'+(state.tab==='audit'?'audit':state.tab)+'?'+query);
-      if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,finance,products,ads:advertising,storage,settings,audit,legend}[state.tab])(data);
+      if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,finance,products,ads:advertising,storage,system:systemStatus,settings,audit,legend}[state.tab])(data);
       if(state.tab==='storage')syncLocalSelection();
     }catch(error){if(version!==state.version)return;content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Рабочее пространство недоступно</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><button class="secondary" data-action="refresh" style="margin-left:10px">Повторить</button></div>`;}
   }

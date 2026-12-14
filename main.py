@@ -282,6 +282,8 @@ def clear_runtime_state() -> None:
     app.state.openai_cost_sync = None
     app.state.scheduled_delivery = None
     app.state.factory_storage_monitor = None
+    app.state.wayforpay_delivery = None
+    app.state.video_retention = None
 
 
 async def main() -> None:
@@ -347,6 +349,8 @@ async def main() -> None:
         app.state.openai_cost_sync = cost_sync
         app.state.scheduled_delivery = scheduled_delivery
         app.state.factory_storage_monitor = storage_monitor
+        app.state.wayforpay_delivery = wayforpay_delivery
+        app.state.video_retention = video_retention
         resources.callback(clear_runtime_state)
 
         await configure_telegram(bot, settings)

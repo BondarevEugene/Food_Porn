@@ -96,6 +96,15 @@ class MenuPipeline:
         self.prompt_builder = PromptBuilder()
         self.recipe_service = RecipeGeneratorService(settings)
 
+    def diagnostics(self) -> dict[str, int]:
+        """External diagnostics get counts only, never queued order IDs."""
+        return {
+            "waiting": self.queue.qsize(),
+            "active": len(self._active_menu_ids),
+            "workers_running": sum(not task.done() for task in self._tasks),
+            "workers_configured": self.settings.image_concurrency,
+        }
+
     async def start(self) -> None:
         """Запускает фоновые воркеры обработки меню."""
         logger.info("Menu pipeline worker pool starting...")

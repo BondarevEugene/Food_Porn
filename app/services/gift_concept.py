@@ -19,6 +19,8 @@ class GiftConcept:
     ai_cost_usd: Decimal
 
 
+GIFT_CONCEPT_MODEL = "gpt-4o-mini"
+
 class GiftConceptGenerator:
     def __init__(self, settings: Settings, client: AsyncOpenAI | None = None) -> None:
         self.settings = settings
@@ -34,7 +36,7 @@ class GiftConceptGenerator:
         client = self.client or AsyncOpenAI(api_key=key, timeout=60, max_retries=1)
         try:
             response = await client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=GIFT_CONCEPT_MODEL,
                 response_format={"type": "json_object"},
                 temperature=0.7,
                 max_completion_tokens=380,
