@@ -42,13 +42,13 @@ def test_dashboard_explains_actual_order_state(status, expected):
         for button in row
     ]
     if status != MenuStatus.FAILED:
-        assert not any("generate" in value for value in callbacks)
+        assert not any("generate" in value or "review_order" in value for value in callbacks)
 
 
-def test_draft_remains_generatable():
+def test_draft_offers_review_before_generation():
     menu = _menu(MenuStatus.DRAFT)
     assert any(
-        "generate" in (button.callback_data or "")
+        "review_order" in (button.callback_data or "")
         for row in build_dashboard_kb(menu).inline_keyboard
         for button in row
     )

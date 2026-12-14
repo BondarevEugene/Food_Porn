@@ -17,6 +17,8 @@ Responsibilities:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 from html import escape as escape_title
 from pathlib import Path
@@ -50,6 +52,7 @@ from app.database.repositories import MenuRepository
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
 from app.services.menu_editorial import TREATMENTS
+from app.services.menu_format import FORMAT_LABELS, MENU_FORMATS
 from app.services.menu_photo_consent import (
     accept_menu_photo_consent,
     menu_consent_copy,
@@ -65,6 +68,8 @@ from app.services.menu_portrait_guard import (
 )
 from app.services.menu_reprint import reprint_paid_menu
 from app.services.menu_wizard import (
+    display_dish_title,
+    is_cocoa_drink,
     meal_label,
     parse_menu_plan,
 )
@@ -361,8 +366,11 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
         builder.button(text="📖 Шаг 2 · Добавить разворот",
                        callback_data=MenuAction(action="req_spread", menu_id=menu.id))
     elif can_generate and menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED):
-        builder.button(text="✨ Шаг 3 · Создать гастрономический сет",
-                       callback_data=MenuAction(action="generate", menu_id=menu.id))
+        language = str(getattr(getattr(menu, "customer", None), "language", "ru"))
+        builder.button(
+            text=text_for(language, "🔎 Перевірити замовлення", "🔎 Проверить заказ", "🔎 Review order"),
+            callback_data=MenuAction(action="review_order", menu_id=menu.id),
+        )
     if getattr(menu, "is_paid", False) and menu.status in (
         MenuStatus.PAID, MenuStatus.PARTIAL_SUCCESS, MenuStatus.COMPLETED, MenuStatus.FAILED,
     ):
@@ -375,6 +383,145 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     builder.button(text="⬅️ Назад", callback_data="prod_food_porn")
     builder.adjust(1)
     return builder.as_markup()
+
+
+def _review_signature(menu: Menu) -> str:
+    """Bind a confirmation to exactly the content the customer reviewed."""
+    values = [
+        menu.id, menu.meal_period, menu.visual_style, menu.menu_mood,
+        getattr(menu, "output_format", None), menu_photo_fingerprint(menu),
+        [(item.id, item.title, str(item.category), item.position, item.meal_slot)
+         for item in sorted(menu.items, key=lambda x: x.id)],
+    ]
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()[:18]
+
+
+def _format_name(language: str, value: str | None) -> str:
+    return text_for(language, *FORMAT_LABELS.get(value or "a3", FORMAT_LABELS["a3"]))
+
+
+async def _show_order_format(message: Message, menu: Menu) -> None:
+    language = str(menu.customer.language)
+    options = [
+        [InlineKeyboardButton(text=_format_name(language, code), callback_data=MenuAction(
+            action="set_format", menu_id=menu.id, category=code,
+        ).pack())] for code in MENU_FORMATS
+    ]
+    options.append([InlineKeyboardButton(
+        text=text_for(language, "До замовлення", "К заказу", "Back to order"),
+        callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id).pack(),
+    )])
+    await message.answer(text_for(
+        language, "Як ви використаєте меню?", "Как будете использовать меню?", "How will you use your menu?",
+    ), reply_markup=InlineKeyboardMarkup(inline_keyboard=options))
+
+
+async def _show_order_review(message: Message, menu: Menu) -> None:
+    language = str(menu.customer.language)
+    def say(uk: str, ru: str, en: str) -> str:
+        return text_for(language, uk, ru, en)
+
+    theme = {
+        "light": ("Світла", "Светлая", "Light"),
+        "dark": ("Темна", "Тёмная", "Dark"),
+        "color": ("Кольорова", "Цветная", "Color"),
+    }
+    style = {"premium_light": "light", "premium_dark": "dark", "premium_colorful": "color"}.get(
+        menu.visual_style, menu.visual_style,
+    )
+    style_label = say(*theme[style]) if style in theme else say("Стандартна", "Стандартная", "Standard")
+    rows = [
+        f"<b>{say('Перевірте замовлення', 'Проверьте заказ', 'Review your order')} · #{menu.id}</b>",
+        f"{say('Меню', 'Меню', 'Menu')}: {escape_title(meal_label(menu.meal_period, language))}",
+        f"{say('Оформлення', 'Оформление', 'Look')}: {style_label}",
+        f"{say('Формат файлу', 'Формат файла', 'File format')}: {_format_name(language, getattr(menu, 'output_format', None))}",
+        f"{say('Фото обкладинки й розвороту', 'Фото обложки и разворота', 'Cover and spread photos')}: "
+        f"{'✓' if menu.cover_photo_path else '○'} / {'✓' if menu.spread_photo_path else '○'}",
+    ]
+    groups = ([], [])
+    for item in sorted(menu.items, key=lambda item: (item.position, item.id)):
+        if item.title == "—":
+            continue
+        group = int(item.category == ItemCategory.DRINK or (
+            item.category == ItemCategory.MAIN and is_cocoa_drink(item.title)
+        ))
+        title = display_dish_title(item.title)
+        groups[group].append("• " + escape_title(title if len(title) <= 160 else title[:159] + "…"))
+    sections = [say("Страви", "Блюда", "Dishes"), say("Напої", "Напитки", "Drinks")]
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(
+        text=say("Підтвердити й створити", "Подтвердить и создать", "Confirm and create"),
+        callback_data=MenuAction(action="approve_order", menu_id=menu.id, category=_review_signature(menu)),
+    )
+    if not menu.is_paid:
+        keyboard.button(
+            text=say("Змінити формат", "Изменить формат", "Change format"),
+            callback_data=MenuAction(action="choose_format", menu_id=menu.id),
+        )
+        keyboard.button(
+            text=say("Змінити замовлення", "Изменить заказ", "Edit order"),
+            callback_data=MenuAction(action="menu_more", menu_id=menu.id),
+        )
+    else:
+        keyboard.button(
+            text=say("До замовлення", "К заказу", "Back to order"),
+            callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id),
+        )
+    keyboard.adjust(1)
+    # Telegram message limits also apply to imported orders with long item lists.
+    # Keep each full line available rather than hiding lines from the review.
+    pieces = ["\n".join(rows)]
+    for title, items in zip(sections, groups, strict=True):
+        pieces.append(f"<b>{title}</b>\n" + ("\n".join(items) or "—"))
+    message_text = "\n\n".join(pieces)
+    if len(message_text) <= 3900:
+        await message.answer(message_text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+    else:
+        await message.answer(pieces[0], parse_mode="HTML")
+        for piece in pieces[1:]:
+            lines = piece.splitlines()
+            for index in range(0, len(lines), 8):
+                await message.answer("\n".join(lines[index:index + 8]), parse_mode="HTML")
+        await message.answer(
+            say("Усе правильно?", "Всё правильно?", "Does everything look right?"),
+            reply_markup=keyboard.as_markup(),
+        )
+
+
+@router.callback_query(MenuAction.filter(F.action.in_({"review_order", "choose_format", "set_format"})))
+async def review_or_choose_format(
+    callback: CallbackQuery, callback_data: MenuAction, session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    if not isinstance(callback.message, Message) or callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    action = callback_data.action
+    async with session_factory() as session:
+        repo = MenuRepository(session)
+        menu = await repo.get(callback_data.menu_id, full=True, for_update=True)
+        if not _owned_by(menu, callback.from_user.id):
+            await callback.answer("Сет не найден.", show_alert=True)
+            return
+        if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or (
+            menu.is_paid and action != "review_order"
+        ):
+            await callback.answer("Этот заказ уже нельзя изменить.", show_alert=True)
+            return
+        if action == "set_format":
+            if callback_data.category not in MENU_FORMATS:
+                await callback.answer("Неизвестный формат.", show_alert=True)
+                return
+            await repo.set_premium_preferences(menu.id, output_format=callback_data.category)
+            menu = await repo.get(menu.id, full=True)
+    await callback.answer()
+    if not menu.is_paid and (action == "choose_format" or not menu.output_format):
+        await _show_order_format(callback.message, menu)
+    elif not (menu.cover_photo_path and menu.spread_photo_path and any(item.title != "—" for item in menu.items)):
+        await callback.message.answer(
+            format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
+        )
+    else:
+        await _show_order_review(callback.message, menu)
 
 
 @router.callback_query(MenuAction.filter(F.action == "choose_mood"))
@@ -451,6 +598,10 @@ async def show_menu_edit_options(
     ):
         builder.button(text=label, callback_data=MenuAction(action=action, menu_id=menu.id))
     if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
+        builder.button(
+            text=text_for(str(menu.customer.language), "Змінити формат файлу", "Изменить формат файла", "Change file format"),
+            callback_data=MenuAction(action="choose_format", menu_id=menu.id),
+        )
         builder.button(text="🎭 Изменить тематику",
                        callback_data=MenuAction(action="choose_mood", menu_id=menu.id))
         builder.button(
@@ -870,7 +1021,7 @@ async def prompt_menu_plan(
     if not _owned_by(menu, callback.from_user.id):
         await callback.answer("Сет не найден.", show_alert=True)
         return
-    if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED):
+    if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
         await callback.answer("Готовый заказ нельзя изменять.", show_alert=True)
         return
     language = getattr(menu.customer.language, "value", menu.customer.language)
@@ -937,10 +1088,17 @@ async def receive_dish_list(
         return
     async with session_factory() as session:
         repo = MenuRepository(session)
-        menu = await repo.get(menu_id, full=True)
+        menu = await repo.get(menu_id, full=True, for_update=True)
         if not _owned_by(menu, message.from_user.id):
             await state.clear()
             await message.answer("Сет не найден. Вернитесь в /start.")
+            return
+        if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
+            await state.clear()
+            await message.answer(text_for(
+                language, "Це замовлення вже не можна змінити.", "Этот заказ уже нельзя изменить.",
+                "This order can no longer be edited.",
+            ))
             return
         if selected_category:
             try:
@@ -1118,12 +1276,17 @@ async def stop_menu_photo_consent(
             await callback.answer(later)
 
 
-@router.callback_query(MenuAction.filter(F.action.in_({"generate", "photo_consent_yes"})))
+@router.callback_query(MenuAction.filter(F.action.in_({"generate", "approve_order", "photo_consent_yes"})))
 async def confirm_generation(
         callback: CallbackQuery, callback_data: MenuAction,
         state: FSMContext, session_factory: async_sessionmaker[AsyncSession],
         pipeline: MenuPipeline,
 ) -> None:
+    if isinstance(callback, CallbackQuery) and (
+        not isinstance(callback.message, Message) or callback.message.chat.type != "private"
+    ):
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
     async with session_factory() as session:
         repo = MenuRepository(session)
         menu = await repo.get(callback_data.menu_id, full=True, for_update=True)
@@ -1151,7 +1314,7 @@ async def confirm_generation(
                 await callback.answer(portrait_waiting_text(menu.customer.language), show_alert=True)
                 return
         if menu.status == MenuStatus.QUEUED:
-            if callback_data.action == "photo_consent_yes":
+            if callback_data.action != "generate":
                 await callback.answer("Сет уже формируется.", show_alert=True)
                 return
             if getattr(menu, "visual_style", None) in TREATMENTS and not menu_photo_consent_valid(menu):
@@ -1176,6 +1339,24 @@ async def confirm_generation(
             await callback.answer("Добавьте блюда и загрузите два фото.", show_alert=True)
             return
 
+        if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED):
+            await callback.answer("Этот заказ уже в обработке.", show_alert=True)
+            return
+        if callback_data.action == "approve_order" and (
+            callback_data.category != _review_signature(menu)
+            or (not menu.is_paid and not getattr(menu, "output_format", None))
+        ):
+            await callback.answer("Заказ изменился. Проверьте его ещё раз.", show_alert=True)
+            return
+        if callback_data.action == "generate":
+            # Old buttons still recover queued jobs above. Editable orders must
+            # pass through the same review screen as new buttons.
+            await callback.answer()
+            if not menu.is_paid and not getattr(menu, "output_format", None):
+                await _show_order_format(callback.message, menu)
+            else:
+                await _show_order_review(callback.message, menu)
+            return
         if getattr(menu, "visual_style", None) in TREATMENTS and not menu_photo_consent_valid(menu):
             plain, allow, later, _, _, stale = menu_consent_copy(menu.customer.language)
             fingerprint = menu_photo_fingerprint(menu)
@@ -1183,15 +1364,18 @@ async def confirm_generation(
                 await callback.answer(stale, show_alert=True)
                 return
             if callback_data.action == "photo_consent_yes":
+                if callback_data.category != _review_signature(menu):
+                    await callback.answer(stale, show_alert=True)
+                    return
                 try:
-                    accept_menu_photo_consent(menu, callback_data.category or "")
+                    accept_menu_photo_consent(menu, fingerprint[:24])
                 except ValueError:
                     await callback.answer(stale, show_alert=True)
                     return
             else:
                 keyboard = InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text=allow, callback_data=MenuAction(
-                        action="photo_consent_yes", menu_id=menu.id, category=fingerprint[:24],
+                        action="photo_consent_yes", menu_id=menu.id, category=_review_signature(menu),
                     ).pack())],
                     [InlineKeyboardButton(text=later, callback_data=MenuAction(
                         action="photo_consent_no", menu_id=menu.id,
@@ -1206,16 +1390,15 @@ async def confirm_generation(
 
         await repo.set_status(menu.id, MenuStatus.QUEUED)
 
+    await pipeline.submit(menu.id, callback.from_user.id)
+    await state.clear()
+    await callback.answer("Отправлено в обработку")
     await callback.message.edit_text(
         f"⚜️️ <b>Гастрономический сет #{menu.id}</b>\n"
         f"Статус: 🟡 <i>Утвержден, отправлен в нейросети</i>\n\n"
         f"<i>Алгоритмы генерируют рецепты и консолидируют лист закупок.\nОжидайте готовый PDF-документ.</i>",
         parse_mode="HTML"
     )
-
-    await pipeline.submit(menu.id, callback.from_user.id)
-    await state.clear()
-    await callback.answer("Отправлено в обработку")
 
 
 async def send_history(

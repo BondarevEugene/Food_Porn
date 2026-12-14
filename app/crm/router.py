@@ -13,16 +13,18 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
+from aiogram.types import FSInputFile, InputMediaDocument
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, inspect, or_, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.crm import (
     integrations,
     local_storage,
+    menu_operations,
     r2_book_inventory,
     r2_storage,
     service,
@@ -41,7 +43,8 @@ from app.crm.security import (
     encrypt_credentials,
     require_owner,
 )
-from app.database.models import AppSetting, Customer, Menu, MenuStatus, WallpaperOrder
+from app.database.models import AppSetting, Customer, MenuStatus, WallpaperOrder
+from app.database.repositories import MenuRepository
 from app.database.session import async_session_maker
 from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
@@ -182,24 +185,14 @@ async def local_storage_inventory(
     except OSError as exc:
         raise HTTPException(503, "Локальные файлы Railway временно недоступны") from exc
 
-    candidates = {i["path"]: local_storage.print_pdf_order(i["path"])
-                  for i in result["items"] if i["delete_revision"]}
-    if candidates:
-        async with async_session_maker() as session:
-            eligible = set(await session.scalars(
-                _deletable_menu_ids().where(Menu.id.in_(candidates.values())),
-            ))
-        for item in result["items"]:
-            if candidates.get(item["path"]) not in eligible:
-                item["delete_revision"] = None
+    result["archive"] = {"status": "restore_unverified", "verified_files": 0}
+    for item in result["items"]:
+        if local_storage.is_menu_document(item["path"]):
+            # Food_Porn delivery currently reads this local path. An R2 listing,
+            # matching name or stored Telegram message is not a verified restore.
+            item["archive_status"] = "restore_unverified"
+            item["delete_revision"] = None
     return result
-
-
-def _deletable_menu_ids():
-    return select(Menu.id).where(
-        Menu.status == MenuStatus.COMPLETED,
-        or_(Menu.processing_lease_until.is_(None), Menu.processing_lease_until <= datetime.now(UTC)),
-    )
 
 
 class LocalPrintTarget(Payload):
@@ -219,7 +212,9 @@ class LocalPrintBulkDelete(Payload):
 @router.post("/api/storage/local/delete")
 async def delete_local_print(payload: LocalPrintDelete, identity: Identity):
     require_owner(identity)
-    return await _delete_local_print(payload, identity)
+    if local_storage.print_pdf_order(payload.path) is None:
+        raise HTTPException(423, "Выбранный файл не является итоговым PDF меню.")
+    raise HTTPException(423, _PDF_RESTORE_UNVERIFIED)
 
 
 @router.post("/api/storage/local/delete-bulk")
@@ -229,49 +224,13 @@ async def delete_local_print_bulk(payload: LocalPrintBulkDelete, identity: Ident
         raise HTTPException(422, "Повторяющийся файл. Обновите список.")
     if any(local_storage.print_pdf_order(file.path) is None for file in payload.files):
         raise HTTPException(423, "В выборке есть файлы, которые не являются печатными PDF")
-    result = {"deleted": 0, "reclaimed_bytes": 0, "skipped": []}
-    for file in payload.files:
-        try:
-            removed = await _delete_local_print(file, identity)
-        except HTTPException as exc:
-            if exc.status_code not in {409, 423}:
-                raise
-            result["skipped"].append({"path": file.path, "reason": exc.detail})
-        except Exception:
-            logger.exception("Bulk PDF deletion stopped before processing the remaining files")
-            # An infrastructure error does not make previously deleted files reappear.
-            result["stopped"] = True
-            break
-        else:
-            result["deleted"] += removed["deleted"]
-            result["reclaimed_bytes"] += removed["reclaimed_bytes"]
-    return result
+    return {
+        "deleted": 0, "reclaimed_bytes": 0,
+        "skipped": [{"path": file.path, "reason": _PDF_RESTORE_UNVERIFIED} for file in payload.files],
+    }
 
 
-async def _delete_local_print(payload: LocalPrintTarget, identity: Identity):
-    order_id = local_storage.print_pdf_order(payload.path)
-    if order_id is None:
-        raise HTTPException(423, "Можно удалить только печатный PDF завершённого меню")
-    async with async_session_maker() as session:
-        eligible = await session.scalar(_deletable_menu_ids().where(Menu.id == order_id).with_for_update())
-        if eligible is None:
-            raise HTTPException(423, "Сет не завершён или сейчас обрабатывается")
-        service.audit(session, identity["actor"], "storage.local.delete_print", {"menu_id": order_id})
-        await session.flush()
-        try:
-            freed = await asyncio.to_thread(
-                local_storage.delete_print_pdf, get_settings().storage_root, payload.path, payload.revision,
-            )
-        except (FileNotFoundError, FileExistsError) as exc:
-            raise HTTPException(409, "Файл изменился или уже удалён. Обновите список.") from exc
-        except OSError as exc:
-            raise HTTPException(423, "Файл защищён или недоступен для удаления") from exc
-        try:
-            await session.commit()
-        except Exception:
-            # The file is already gone. Do not report that deletion failed.
-            logger.exception("Local print PDF for menu %s deleted; CRM audit commit failed", order_id)
-    return {"deleted": 1, "reclaimed_bytes": freed}
+_PDF_RESTORE_UNVERIFIED = "Удаление заблокировано: восстановление этого PDF из архива не проверено."
 
 
 class R2DeleteRequest(BaseModel):
@@ -538,6 +497,79 @@ async def orders(
 ):
     async with async_session_maker() as session:
         return await service.orders_page(session, days, product, payment, search, page)
+
+
+class MenuOrderAction(Payload):
+    action: Literal["retry", "resend"]
+    confirmation: Literal["ПОВТОРИТЬ", "ОТПРАВИТЬ"]
+
+
+@router.get("/api/orders/menu/{menu_id}")
+async def menu_order_details(menu_id: int, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        menu = await MenuRepository(session).get(menu_id, full=True)
+        if menu is None:
+            raise HTTPException(404, "Сет не найден.")
+        details, _ = await menu_operations.inspect_order(session, menu, get_settings())
+        return details
+
+
+@router.post("/api/orders/menu/{menu_id}/action")
+async def menu_order_action(menu_id: int, payload: MenuOrderAction, request: Request, identity: Identity):
+    require_owner(identity)
+    retrying = payload.action == "retry"
+    if payload.confirmation != ("ПОВТОРИТЬ" if retrying else "ОТПРАВИТЬ"):
+        raise HTTPException(422, "Подтвердите выбранное действие.")
+    async with async_session_maker() as session:
+        menu = await MenuRepository(session).get(menu_id, full=True, for_update=True)
+        if menu is None:
+            raise HTTPException(404, "Сет не найден.")
+        details, documents = await menu_operations.inspect_order(session, menu, get_settings())
+        if not details["actions"][payload.action]:
+            raise HTTPException(409, "Действие недоступно. Обновите карточку заказа.")
+        runtime = getattr(request.app.state, "pipeline" if retrying else "bot", None)
+        if runtime is None:
+            raise HTTPException(503, "Рабочий бот недоступен. Попробуйте позже.")
+        recipient = menu.customer.telegram_user_id
+        recorded = menu_operations.RETRY if retrying else menu_operations.RESEND_REQUEST
+        if retrying:
+            menu.status = MenuStatus.QUEUED
+        service.audit(session, identity["actor"], recorded, {"menu_id": menu_id})
+        # Commit the owner action before touching the worker queue or Telegram.
+        # The order row lock serializes concurrent checks for a recent action.
+        await session.commit()
+
+    if retrying:
+        try:
+            queued = await runtime.retry(menu_id, recipient)
+        except Exception:
+            logger.exception("CRM retry could not confirm acceptance of menu %s", menu_id)
+            queued = False
+        if not queued:
+            raise HTTPException(503, "Постановка в очередь не подтверждена. Проверьте состояние заказа.")
+        return {"result": "queued"}
+
+    if documents is None:
+        raise HTTPException(409, "Готовые документы недоступны.")
+    # A single Telegram request for the two already-saved PDFs. Do not try
+    # another send on a network timeout: Telegram might already have accepted it.
+    try:
+        await asyncio.wait_for(runtime.send_media_group(
+            chat_id=recipient,
+            media=[InputMediaDocument(media=FSInputFile(path)) for path in documents],
+        ), timeout=45)
+    except Exception as exc:
+        logger.exception("CRM could not confirm resend of menu %s", menu_id)
+        raise HTTPException(502, "Отправка не подтверждена. Сначала проверьте Telegram клиента.") from exc
+    try:
+        async with async_session_maker() as session:
+            service.audit(session, identity["actor"], menu_operations.RESEND_CONFIRMED, {"menu_id": menu_id})
+            await session.commit()
+    except Exception:
+        logger.exception("CRM sent menu %s, but did not record its delivery", menu_id)
+        return {"result": "sent_audit_pending"}
+    return {"result": "sent"}
 
 
 @router.get("/api/customers")

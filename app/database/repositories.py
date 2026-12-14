@@ -38,6 +38,7 @@ from app.database.models import (
     WallpaperSceneVersion,
     WayForPayPayment,
 )
+from app.services.menu_format import MENU_FORMATS
 from app.services.menu_photo_consent import menu_photo_fingerprint
 
 logger = logging.getLogger(__name__)
@@ -227,12 +228,12 @@ class MenuRepository:
     ) -> Menu:
         """Save an editable menu configuration; never mutate paid orders."""
         allowed = {
-            "selection_mode", "selected_cuisine", "visual_style", "servings",
+            "selection_mode", "selected_cuisine", "visual_style", "servings", "output_format",
             "menu_mood", "include_drinks", "include_dessert",
         }
         if not changes or set(changes) - allowed:
             raise ValueError("Invalid menu preference keys")
-        menu = await self.get(menu_id)
+        menu = await self.get(menu_id, for_update=True)
         if menu is None:
             raise LookupError(f"Menu {menu_id} not found")
         if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
@@ -253,6 +254,8 @@ class MenuRepository:
             "family", "sensual", "playful",
         ):
             raise ValueError("Invalid menu mood")
+        if "output_format" in changes and changes["output_format"] not in MENU_FORMATS:
+            raise ValueError("Invalid menu output format")
         for field, value in changes.items():
             setattr(menu, field, value)
         await self._commit()

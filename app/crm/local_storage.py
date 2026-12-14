@@ -13,7 +13,14 @@ ROOTS = ("uploads", "generated", "miniapp_jobs", "cache", "demo")
 GROUPS = {"menu": "Меню", "gift": "Коллажи / видео", "shared": "Общие и служебные"}
 SCAN_LIMIT = 20_000
 PAGE_SIZE = 30
-_PRINT_PDF = re.compile(r"generated/([1-9][0-9]{0,8})/food_porn_menu_\1_A3_print\.pdf")
+_PRINT_PDF = re.compile(r"generated/([1-9][0-9]{0,8})/food_porn_menu_\1_(?:A3_print|A4_home|mobile)\.pdf")
+
+
+_RECIPE_PDF = re.compile(r"generated/([1-9][0-9]{0,8})/food_porn_recipe_sheet_\1\.pdf")
+
+
+def is_menu_document(path: str) -> bool:
+    return bool(_PRINT_PDF.fullmatch(path) or _RECIPE_PDF.fullmatch(path))
 
 
 def print_pdf_order(path: str) -> int | None:
