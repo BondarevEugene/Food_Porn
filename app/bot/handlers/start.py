@@ -11,6 +11,7 @@ from html import escape
 from pathlib import Path
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
@@ -25,6 +26,7 @@ from aiogram.types import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.bot import product_help
 from app.bot.handlers.menu import begin_menu_setup
 from app.bot.handlers.wallpaper import language_for, start_wallpaper_from_start, text_for
 from app.bot.states.wallpaper import WallpaperStates
@@ -365,14 +367,13 @@ async def set_ui_language(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data == "home_services")
-async def home_services(callback: CallbackQuery) -> None:
-    lang = language_for(callback.from_user)
+async def home_services(callback: CallbackQuery, state: FSMContext) -> None:
+    lang = await preferred_language(callback.from_user, state)
     buttons = [
         [InlineKeyboardButton(
             text=text_for(lang, "❓ Як це працює", "❓ Как это работает", "❓ How it works"),
             callback_data="home_instruction",
         )],
-        [InlineKeyboardButton(text="FAQ", callback_data="home_faq")],
         [InlineKeyboardButton(
             text=text_for(lang, "💬 Підтримка", "💬 Поддержка", "💬 Support"),
             callback_data="home_support",
@@ -393,49 +394,79 @@ async def home_services(callback: CallbackQuery) -> None:
     await callback.message.answer(
         text_for(
             lang,
-            "⚙️ <b>Допомога та налаштування</b>\\nОберіть потрібний розділ.",
-            "⚙️ <b>Помощь и настройки</b>\\nВыберите нужный раздел.",
-            "⚙️ <b>Help & settings</b>\\nChoose a section.",
+            "⚙️ <b>Допомога та налаштування</b>\nОберіть потрібний розділ.",
+            "⚙️ <b>Помощь и настройки</b>\nВыберите нужный раздел.",
+            "⚙️ <b>Help & settings</b>\nChoose a section.",
         ),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode="HTML",
     )
     await callback.answer()
 
 
-@router.callback_query(F.data == "home_instruction")
+@router.callback_query(F.data.in_({"home_instruction", "home_faq"}))
 async def show_instruction(callback: CallbackQuery, state: FSMContext) -> None:
+    # Keep previously sent FAQ buttons working without exposing a duplicate entry.
     lang = await preferred_language(callback.from_user, state)
+    await callback.answer()
     await callback.message.answer(
-        text_for(
-            lang,
-            "📖 <b>Як це працює</b>\n\n1. Оберіть продукт.\n2. Додайте фото й побажання або список страв.\n3. Перевірте форму та сплатіть.\n4. Отримайте готові електронні файли в Telegram.",
-            "📖 <b>Как это работает</b>\n\n1. Выберите продукт.\n2. Добавьте фото и пожелания или список блюд.\n3. Проверьте форму и оплатите.\n4. Получите готовые электронные файлы в Telegram.",
-            "📖 <b>How it works</b>\n\n1. Choose a product.\n2. Add photos and wishes or dishes.\n3. Review the form and pay.\n4. Receive the digital files in Telegram.",
-        ),
+        text_for(lang, *product_help.INDEX),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🏠 В начало", callback_data="back_to_products")]
+            [InlineKeyboardButton(
+                text=text_for(lang, "🍽 Меню · приклад", "🍽 Меню · пример", "🍽 Menu · example"),
+                callback_data="help_demo:menu",
+            )],
+            [InlineKeyboardButton(
+                text=text_for(lang, "🎁 Подарунок · приклад", "🎁 Подарок · пример", "🎁 Gift · example"),
+                callback_data="help_demo:gift",
+            )],
+            [InlineKeyboardButton(
+                text=text_for(lang, "⬅️ Допомога", "⬅️ Помощь", "⬅️ Help"),
+                callback_data="home_services",
+            )],
         ]),
         parse_mode="HTML",
     )
-    await callback.answer()
 
 
-@router.callback_query(F.data == "home_faq")
-async def show_faq(callback: CallbackQuery, state: FSMContext) -> None:
+@router.callback_query(F.data.in_({"help_demo:menu", "help_demo:gift"}))
+async def show_product_guide(callback: CallbackQuery, state: FSMContext) -> None:
     lang = await preferred_language(callback.from_user, state)
-    await callback.message.answer(
-        text_for(
-            lang,
-            "❓ <b>Часті питання</b>\n\n• Меню: два фото, список страв, рецепти та PDF.\n• Карта бажань: фото, цілі та заставки для телефону й комп’ютера.\n• До оплати можна повертатися назад і змінювати дані.",
-            "❓ <b>Частые вопросы</b>\n\n• Меню: два фото, список блюд, рецепты и PDF.\n• Карта желаний: фото, цели и заставки для телефона и компьютера.\n• До оплаты можно вернуться назад и изменить данные.",
-            "❓ <b>FAQ</b>\n\n• Menu: two photos, dishes, recipes and PDF.\n• Vision board: photos, goals, mobile and desktop wallpapers.\n• You can go back and edit everything before payment.",
-        ),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🏠 В начало", callback_data="back_to_products")]
-        ]),
-        parse_mode="HTML",
-    )
     await callback.answer()
+    menu = callback.data == "help_demo:menu"
+    allowed = await product_available("menu" if menu else "gift", callback.from_user.id)
+    if menu:
+        copy = text_for(lang, *product_help.MENU)
+        if get_settings().menu_kids_enabled:
+            copy += text_for(lang, *product_help.KIDS)
+        product_button = InlineKeyboardButton(
+            text=text_for(lang, "🍽 Створити меню", "🍽 Создать меню", "🍽 Create a menu"),
+            callback_data="prod_food_porn",
+        )
+    else:
+        copy = text_for(lang, *product_help.GIFT)
+        if allowed and await product_available("video", callback.from_user.id):
+            copy += text_for(lang, *product_help.VIDEO)
+        product_button = InlineKeyboardButton(
+            text=text_for(lang, "🎁 Створити подарунок", "🎁 Создать подарок", "🎁 Create a gift"),
+            callback_data="prod_manifestation",
+        )
+    rows = [[product_button]] if allowed else []
+    rows.append([InlineKeyboardButton(
+        text=text_for(lang, "⬅️ До прикладів", "⬅️ К примерам", "⬅️ Back to examples"),
+        callback_data="home_instruction",
+    )])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    sample = product_help.ASSETS / ("menu.jpg" if menu else "gift.jpg")
+    if sample.is_file():
+        try:
+            await callback.message.answer_photo(
+                FSInputFile(sample), caption=copy, parse_mode="HTML", reply_markup=keyboard,
+            )
+            return
+        except TelegramBadRequest:
+            logging.getLogger(__name__).warning("Telegram rejected a bundled help example")
+    await callback.message.answer(copy, parse_mode="HTML", reply_markup=keyboard)
 
 
 @router.callback_query(F.data == "home_support")

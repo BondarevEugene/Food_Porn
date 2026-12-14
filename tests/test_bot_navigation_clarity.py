@@ -124,3 +124,83 @@ async def test_change_product_rejects_stale_review():
     await wallpaper.change_gift_product_from_review(callback, state)
     assert callback.answer.await_args.kwargs["show_alert"] is True
     callback.message.answer.assert_not_awaited()
+
+
+def guide_callback(action):
+    return SimpleNamespace(
+        data=action, from_user=SimpleNamespace(id=42, language_code="uk"),
+        message=SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock()), answer=AsyncMock(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_help_services_has_one_guide_and_uses_selected_language():
+    from app.bot.handlers import start
+
+    callback = guide_callback("home_services")
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "ru"}))
+    await start.home_services(callback, state)
+    args = callback.message.answer.await_args
+    assert "Помощь и настройки</b>\nВыберите" in args.args[0]
+    assert args.kwargs["parse_mode"] == "HTML"
+    assert _actions(args.kwargs["reply_markup"]) == [
+        "home_instruction", "home_support", "choose_language", "home_referral", "back_to_products",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["home_instruction", "home_faq"])
+async def test_current_and_legacy_help_open_same_two_product_guides(action):
+    from app.bot.handlers import start
+
+    callback = guide_callback(action)
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "en"}))
+    await start.show_instruction(callback, state)
+    args = callback.message.answer.await_args
+    assert "How it works" in args.args[0]
+    assert _actions(args.kwargs["reply_markup"]) == [
+        "help_demo:menu", "help_demo:gift", "home_services",
+    ]
+    callback.answer.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lang", ["uk", "ru", "en"])
+@pytest.mark.parametrize("product,cta", [("menu", "prod_food_porn"), ("gift", "prod_manifestation")])
+async def test_product_guide_sends_bundled_preview_and_links_to_real_entrypoint(
+    monkeypatch, lang, product, cta,
+):
+    from PIL import Image
+
+    from app.bot.handlers import start
+
+    callback = guide_callback("help_demo:" + product)
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": lang}))
+    monkeypatch.setattr(start, "product_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(start, "get_settings", lambda: SimpleNamespace(menu_kids_enabled=True))
+    await start.show_product_guide(callback, state)
+    args = callback.message.answer_photo.await_args
+    assert len(args.kwargs["caption"].encode("utf-16-le")) // 2 <= 1024
+    assert _actions(args.kwargs["reply_markup"]) == [cta, "home_instruction"]
+    with Image.open(args.args[0].path) as im:
+        assert im.format == "JPEG" and min(im.size) >= 500
+        im.verify()
+    callback.message.answer.assert_not_called()
+    callback.answer.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_guide_falls_back_to_text_and_hides_unavailable_product(tmp_path, monkeypatch):
+    from app.bot import product_help
+    from app.bot.handlers import start
+
+    callback = guide_callback("help_demo:gift")
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "ru"}))
+    monkeypatch.setattr(product_help, "ASSETS", tmp_path)
+    monkeypatch.setattr(start, "product_available", AsyncMock(return_value=False))
+    await start.show_product_guide(callback, state)
+    args = callback.message.answer.await_args
+    assert "1–7 фото" in args.args[0]
+    assert "Видеоистория" not in args.args[0]
+    assert _actions(args.kwargs["reply_markup"]) == ["home_instruction"]
+    callback.message.answer_photo.assert_not_called()
