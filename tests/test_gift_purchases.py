@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
 from app.crm.models import CRMBase, GiftPurchase
+from app.database.models import AppSetting
 from app.services.gift_purchases import create_gift_quote, quote_amounts
 
 
@@ -41,6 +42,7 @@ async def test_quote_persists_and_is_idempotent_across_sessions(tmp_path):
     db = create_async_engine("sqlite+aiosqlite:///" + str(tmp_path / "quote.db"))
     async with db.begin() as conn:
         await conn.run_sync(CRMBase.metadata.create_all)
+        await conn.run_sync(AppSetting.__table__.create)
     factory = async_sessionmaker(db, expire_on_commit=False)
     settings = Settings(
         _env_file=None,

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
 from app.crm.models import CRMBase, GiftPaymentReceipt, GiftPurchase
+from app.database.models import AppSetting
 from app.services.gift_payment_receipts import (
     GiftPaymentMismatch,
     VerifiedGiftPayment,
@@ -22,6 +23,7 @@ async def payment_factory(tmp_path):
     engine = create_async_engine("sqlite+aiosqlite:///" + str(tmp_path / "receipts.db"))
     async with engine.begin() as connection:
         await connection.run_sync(CRMBase.metadata.create_all)
+        await connection.run_sync(AppSetting.__table__.create)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     yield factory
     await engine.dispose()

@@ -195,7 +195,8 @@ class WayForPayService:
         if (
             existing is not None
             and existing.status in {"pending", "approved"}
-            and existing.amount == amount
+            # A changed tariff is for new menu orders, not an already issued invoice.
+            and (existing.amount == amount or (product == "menu" and grants_entitlement))
             and existing.test_mode == self.settings.wayforpay_test_mode
             and existing.grants_entitlement == grants_entitlement
         ):
