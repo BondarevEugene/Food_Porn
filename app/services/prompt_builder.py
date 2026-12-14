@@ -26,6 +26,15 @@ CATEGORY_HINTS = {
 
 
 class PromptBuilder:
+    def build_kids(self, item: MenuItem) -> str:
+        return (
+            f"Photorealistic appetizing food photography of {item.title!r}, on bright simple "
+            "ceramic plates or in clear glass. Natural daylight, fresh colors, recognizable "
+            "textures, full plate or glass in frame with a narrow margin. Square composition. "
+            "Only show the requested food or drink, without people, hands, characters, labels, "
+            "logos, typography, borders, or packaging."
+        )
+
     def build(self, item: MenuItem, *, scene: LivingSceneBrief | None = None) -> str:
         if item.title.casefold() in {
             "сюрприз от повара",

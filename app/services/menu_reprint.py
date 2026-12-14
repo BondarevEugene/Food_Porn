@@ -8,6 +8,7 @@ from pathlib import Path
 from app.config import Settings
 from app.database.models import ItemCategory, Menu
 from app.render.booklet import BookletRenderer, menu_render_snapshot
+from app.services.kids_menu import kids_photo_fields_empty, kids_theme
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
 from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
@@ -27,6 +28,10 @@ def editorial_scene_path(source: Path, brief: str, folder: Path, role: str) -> P
 
 def reprint_paid_menu(menu: Menu, settings: Settings, output: Path) -> Path:
     paid_menu_documents(menu)
+    if kids_theme(menu):
+        if not kids_photo_fields_empty(menu):
+            raise MenuDeliveryUnavailable("Kids menus do not accept personal photos")
+        return BookletRenderer(output).render(menu_render_snapshot(menu)).print_pdf
     if menu.visual_style not in TREATMENTS or not menu.cover_photo_path or not menu.spread_photo_path:
         raise MenuDeliveryUnavailable("No compatible editorial artwork")
     require_menu_scene_consent(menu)

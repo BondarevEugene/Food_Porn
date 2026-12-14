@@ -42,6 +42,7 @@ from app.render.recipes import render_recipe_sheet
 from app.services.evening_plan import build_evening_plan, save_evening_plan
 from app.services.free_access import has_free_generation_access
 from app.services.image_generation import ImageGenerationService, PortraitInputRejected
+from app.services.kids_menu import kids_photo_fields_empty, kids_theme, theme_art
 from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_photo_recovery import restore_missing_menu_photos
@@ -172,6 +173,23 @@ class MenuPipeline:
                 exc_info=True,
             )
 
+    async def _prepare_menu_inputs(self, menu: Menu, repo: MenuRepository) -> str | None:
+        """Validate the selected product inputs before any billable image work."""
+        if self.settings.use_mock_images:
+            raise RuntimeError("USE_MOCK_IMAGES=true: настоящие фотографии отключены. Установите false в .env")
+        if theme := kids_theme(menu):
+            if not kids_photo_fields_empty(menu):
+                raise ValueError("Kids menus do not accept personal photos")
+            theme_art(theme)
+            return theme
+        require_menu_scene(self.settings, menu)
+        require_menu_scene_consent(menu)
+        if role := rejected_portrait_role(menu):
+            raise MenuPortraitInputRejected(menu, role)
+        await restore_missing_menu_photos(menu, self.bot, self.settings, repo)
+        validate_customer_photos(menu)
+        return None
+
     async def _process_unlocked(self, menu_id: int, *, lease: MenuProcessingLease) -> None:
         logger.info(f"Pipeline execution started for Menu ID:{menu_id}")
         async with self.session_factory() as session:
@@ -184,16 +202,8 @@ class MenuPipeline:
 
             language = menu.customer.language
             try:
-                require_menu_scene(self.settings, menu)
-                require_menu_scene_consent(menu)
-                blocked_role = rejected_portrait_role(menu)
-                if blocked_role:
-                    raise MenuPortraitInputRejected(menu, blocked_role)
-                if self.settings.use_mock_images:
-                    raise RuntimeError("USE_MOCK_IMAGES=true: настоящие фотографии отключены. Установите false в .env")
-                # Restore missing uploads before any billable AI operation.
-                await restore_missing_menu_photos(menu, self.bot, self.settings, repo)
-                validate_customer_photos(menu)
+                theme = await self._prepare_menu_inputs(menu, repo)
+                description = f"{'Kids Menu' if theme else 'Food Porn digital menu'} #{menu.id}"
                 customer_telegram_id = menu.customer.telegram_user_id
                 is_telegram = menu.source_channel == "telegram"
                 language = getattr(menu.customer, "language", "uk") or "uk"
@@ -224,7 +234,7 @@ class MenuPipeline:
                     editorial = editorial_plan(
                         menu.id, treatment, [item.title for item in dishes if item.category != ItemCategory.DRINK],
                     )
-                if menu.meal_period in ("breakfast", "lunch", "dinner"):
+                if not theme and menu.meal_period in ("breakfast", "lunch", "dinner"):
                     scene = plan_living_scene(
                         meal=menu.meal_period,
                         mood=menu.menu_mood if menu.menu_mood in ("family", "romantic", "sensual", "festive", "playful") else "romantic",
@@ -232,7 +242,7 @@ class MenuPipeline:
                         treatment=treatment,
                     )
                 portrait_paths = {}
-                if menu_scene_enabled(self.settings, menu):
+                if not theme and menu_scene_enabled(self.settings, menu):
                     for role in ROLES:
                         await lease.assert_owned()
                         source = Path(getattr(menu, f"{role}_photo_path"))
@@ -279,7 +289,8 @@ class MenuPipeline:
                         continue
 
                     await lease.assert_owned()
-                    prompt = self.prompt_builder.build(item, scene=scene)
+                    prompt = (self.prompt_builder.build_kids(item) if theme
+                              else self.prompt_builder.build(item, scene=scene))
                     await repo.set_item_processing(item, prompt)
 
                     destination = self.settings.uploads_dir / str(menu.id) / f"item_{item.id}.jpg"
@@ -468,7 +479,7 @@ class MenuPipeline:
                                     telegram_user_id=chat_id,
                                     product="menu",
                                     reference_id=menu.id,
-                                    description=f"Food Porn digital menu #{menu.id}",
+                                    description=description,
                                     grants_entitlement=False,
                                 )
                                 await self.bot.send_message(
@@ -509,7 +520,7 @@ class MenuPipeline:
                         invoice = await payment.create_mono_invoice(
                             menu.id,
                             price,
-                            f"Food Porn digital menu #{menu.id}",
+                            description,
                         )
                         await repo.set_waiting_for_payment(
                             menu.id,
@@ -547,7 +558,7 @@ class MenuPipeline:
                         invoice_url = await payment.create_portmone_invoice(
                             menu.id,
                             price,
-                            f"Food Porn digital menu #{menu.id}",
+                            description,
                         )
                         await repo.set_waiting_for_payment(
                             menu.id,
@@ -570,7 +581,7 @@ class MenuPipeline:
                             telegram_user_id=customer_telegram_id,
                             product="menu",
                             reference_id=menu.id,
-                            description=f"Food Porn digital menu #{menu.id}",
+                            description=description,
                         )
                         if pay_keyboard is None:
                             price = attempt.amount

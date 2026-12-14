@@ -30,6 +30,8 @@ from reportlab.pdfgen import canvas
 from app.database.models import FileKind, ItemCategory, Language, Menu
 from app.locales.messages import t
 from app.render.food_grade import grade_food_photo
+from app.render.kids_menu import render_kids_pdf
+from app.services.kids_menu import kids_theme
 from app.services.menu_art_directions import BY_CODE, choose_direction
 from app.services.menu_editorial import TREATMENTS
 from app.services.menu_living_scene import plan_living_scene
@@ -106,6 +108,8 @@ def menu_render_snapshot(menu: Menu) -> SimpleNamespace:
         spread_photo_path=menu.spread_photo_path,
         meal_period=menu.meal_period,
         output_format=getattr(menu, "output_format", None),
+        kids_theme=kids_theme(menu),
+        kids_display_name=getattr(menu, "kids_display_name", None),
         visual_style=scene.visual_theme if scene else getattr(menu, "visual_style", "dark"),
         design_seed=getattr(menu, "design_seed", menu.id),
         design_preset=scene.art_direction if scene else getattr(menu, "design_preset", None),
@@ -211,6 +215,8 @@ class BookletRenderer:
         self.panel_w = self.trim_w // 2
 
     def render(self, menu: Menu) -> RenderedFiles:
+        if theme := kids_theme(menu):
+            return RenderedFiles(*render_kids_pdf(menu, self.output_root / str(menu.id), theme))
         if not menu.cover_photo_path or not menu.spread_photo_path:
             raise ValueError("Both customer photos are required")
         self._apply_style(menu)

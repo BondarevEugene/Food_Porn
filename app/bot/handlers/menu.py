@@ -45,11 +45,18 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.database import async_session_maker
 from app.database.models import Customer, ItemCategory, Menu, MenuStatus
 from app.database.repositories import MenuRepository
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
+from app.services.kids_menu import (
+    THEMES,
+    clean_display_name,
+    kids_photo_fields_empty,
+    kids_text,
+    kids_theme,
+)
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
 from app.services.menu_editorial import TREATMENTS
 from app.services.menu_format import FORMAT_LABELS, MENU_FORMATS
@@ -90,6 +97,7 @@ async def _photo_status_notice(message: Message, text: str) -> None:
 
 
 class PremiumMenuStates(StatesGroup):
+    waiting_for_kids_name = State()
     waiting_for_dish_list = State()
     waiting_for_cover = State()
     waiting_for_spread = State()
@@ -141,6 +149,11 @@ async def begin_menu_setup(
             callback_data="back_to_products",
         )],
     ])
+    if get_settings().menu_kids_enabled:
+        keyboard.inline_keyboard.insert(-1, [InlineKeyboardButton(
+            text=text_for(language, "🚀 Дитяче меню", "🚀 Детское меню", "🚀 Kids menu"),
+            callback_data="kids_new:themes",
+        )])
     await message.answer(
         text_for(
             language,
@@ -149,6 +162,151 @@ async def begin_menu_setup(
             "🍽️ <b>Which meal are we making special?</b>",
         ),
         reply_markup=keyboard, parse_mode="HTML",
+    )
+
+
+def _kids_worlds(language, order_id: int | None = None) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for (theme, (title, _, _)), icon in zip(THEMES.items(), ("🚀", "✨", "🦕", "🏁", "🐙", "🐉", "🦉"), strict=True):
+        data = f"kids_new:{theme}" if order_id is None else MenuAction(
+            action="kids_theme", menu_id=order_id, category=theme,
+        ).pack()
+        builder.button(text=f"{icon} {kids_text(language, title)}", callback_data=data)
+    back = "prod_food_porn" if order_id is None else MenuAction(action="view", menu_id=order_id).pack()
+    builder.button(text=kids_text(language, ("Назад", "Назад", "Back")), callback_data=back)
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def _kids_name_prompt(language, menu_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    return kids_text(language, (
+        "Як підписати меню? Напишіть ім’я або прізвисько. Фото не потрібне.",
+        "Как подписать меню? Введите имя или прозвище. Фото не нужно.",
+        "Whose menu is it? Enter a name or nickname. No photos needed.",
+    )), InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text=kids_text(language, ("Без імені", "Без имени", "No name")),
+        callback_data=MenuAction(action="kids_skip_name", menu_id=menu_id).pack(),
+    )]])
+
+
+def _is_private(callback: CallbackQuery) -> bool:
+    return isinstance(callback.message, Message) and callback.message.chat.type == "private"
+
+
+@router.callback_query(F.data.startswith("kids_new:"))
+async def begin_kids_menu(
+    callback: CallbackQuery, state: FSMContext, session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    if not settings.menu_kids_enabled:
+        await callback.answer("Детское меню пока недоступно.", show_alert=True)
+        return
+    theme = callback.data.split(":", 1)[1]
+    async with session_factory() as session:
+        customer = await current_customer(session, callback.from_user.id)
+        if customer is None:
+            await callback.answer("Сначала выполните /start.", show_alert=True)
+            return
+        language = customer.language
+        if theme == "themes":
+            await state.clear()
+            await callback.answer()
+            await callback.message.edit_text(
+                kids_text(language, ("Виберіть світ меню", "Выберите мир меню", "Choose a menu world")),
+                reply_markup=_kids_worlds(language),
+            )
+            return
+        if theme not in THEMES:
+            await callback.answer("Неизвестная тема.", show_alert=True)
+            return
+        menu = await MenuRepository(session).create(customer, meal_period="full_day", visual_style=theme)
+    await state.set_state(PremiumMenuStates.waiting_for_kids_name)
+    await state.update_data(menu_id=menu.id, ui_lang=str(language))
+    await callback.answer()
+    prompt, keyboard = _kids_name_prompt(language, menu.id)
+    await callback.message.edit_text(prompt, reply_markup=keyboard)
+
+
+@router.callback_query(MenuAction.filter(F.action.in_({"kids_choose_theme", "kids_theme", "kids_name", "kids_skip_name"})))
+async def edit_kids_options(
+    callback: CallbackQuery, callback_data: MenuAction, state: FSMContext,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    action = callback_data.action
+    async with session_factory() as session:
+        repo = MenuRepository(session)
+        menu = await repo.get(callback_data.menu_id, full=True, for_update=True)
+        if (not _owned_by(menu, callback.from_user.id) or not kids_theme(menu)
+                or menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid):
+            await callback.answer("Детское меню недоступно для изменений.", show_alert=True)
+            return
+        language = menu.customer.language
+        if action == "kids_theme":
+            if callback_data.category not in THEMES:
+                await callback.answer("Неизвестная тема.", show_alert=True)
+                return
+            await repo.set_premium_preferences(menu.id, visual_style=callback_data.category)
+            menu = await repo.get(menu.id, full=True)
+        elif action == "kids_skip_name":
+            if (await state.get_data()).get("menu_id") != menu.id:
+                await callback.answer("Откройте настройки этого заказа ещё раз.", show_alert=True)
+                return
+            await repo.set_premium_preferences(menu.id, kids_display_name=None)
+            menu = await repo.get(menu.id, full=True)
+    await callback.answer()
+    if action == "kids_choose_theme":
+        await callback.message.edit_text(
+            kids_text(language, ("Виберіть світ меню", "Выберите мир меню", "Choose a menu world")),
+            reply_markup=_kids_worlds(language, menu.id),
+        )
+        return
+    if action == "kids_name":
+        await state.set_state(PremiumMenuStates.waiting_for_kids_name)
+        await state.update_data(menu_id=menu.id, ui_lang=str(language))
+        prompt, keyboard = _kids_name_prompt(language, menu.id)
+        await callback.message.edit_text(prompt, reply_markup=keyboard)
+        return
+    await state.set_state(None)
+    await callback.message.answer(format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu))
+
+
+@router.message(PremiumMenuStates.waiting_for_kids_name, F.chat.type == "private")
+async def receive_kids_name(
+    message: Message, state: FSMContext, session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    data = await state.get_data()
+    language = data.get("ui_lang", "ru")
+    if not data.get("menu_id"):
+        await state.clear()
+        return
+    try:
+        name = clean_display_name(message.text or "")
+    except ValueError:
+        prompt, keyboard = _kids_name_prompt(language, data["menu_id"])
+        await message.answer(prompt, reply_markup=keyboard)
+        return
+    async with session_factory() as session:
+        repo = MenuRepository(session)
+        menu = await repo.get(data["menu_id"], full=True, for_update=True)
+        if (not _owned_by(menu, message.from_user.id) or not kids_theme(menu)
+                or menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid):
+            await state.clear()
+            return
+        await repo.set_premium_preferences(menu.id, kids_display_name=name)
+        menu = await repo.get(menu.id, full=True)
+    await state.set_state(None)
+    await message.answer(format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu))
+
+
+def _kids_ready(menu: Menu) -> bool:
+    return any(item.title != "—" for item in menu.items) and (
+        kids_photo_fields_empty(menu) if kids_theme(menu) else bool(menu.cover_photo_path and menu.spread_photo_path)
     )
 
 
@@ -304,6 +462,28 @@ def format_premium_dashboard(menu: Menu) -> str:
     language = getattr(getattr(menu, "customer", None), "language", "ru")
     language = getattr(language, "value", language) or "ru"
     count = sum(item.title != "—" for item in menu.items)
+    if theme := kids_theme(menu):
+        title = kids_text(language, THEMES[theme][0])
+        name = getattr(menu, "kids_display_name", None)
+        statuses = {
+            MenuStatus.QUEUED: ("Збираємо меню", "Собираем меню", "Building your menu"),
+            MenuStatus.IMAGES_READY: ("Фото страв готові", "Фото блюд готовы", "Dish images ready"),
+            MenuStatus.WAITING_FOR_PAYMENT: ("Очікує оплати", "Ожидает оплаты", "Awaiting payment"),
+            MenuStatus.PAID: ("Оплату підтверджено", "Оплата подтверждена", "Payment confirmed"),
+            MenuStatus.COMPLETED: ("Меню готове", "Меню готово", "Menu ready"),
+            MenuStatus.FAILED: ("Не вдалося зібрати", "Не удалось собрать", "Could not finish"),
+            MenuStatus.PARTIAL_SUCCESS: ("Комплект готовий частково", "Комплект создан частично", "Partially complete"),
+        }
+        draft = (
+            ("Додайте страви й напої", "Добавьте блюда и напитки", "Add dishes and drinks") if not count
+            else ("Перевірте замовлення", "Проверьте заказ", "Review order")
+        )
+        return "\n".join(filter(None, (
+            f"🚀 {title} · #{menu.id}",
+            f"{kids_text(language, ('Ім’я', 'Имя', 'Name'))}: {name}" if name else "",
+            f"{kids_text(language, ('Страв і напоїв', 'Блюд и напитков', 'Dishes and drinks'))}: {count}",
+            kids_text(language, statuses.get(menu.status, draft)),
+        )))
     cover = bool(menu.cover_photo_path)
     spread = bool(menu.spread_photo_path)
     complete = int(count > 0) + int(cover) + int(spread)
@@ -355,14 +535,17 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     """Progressive disclosure: one next action, secondary options in a separate screen."""
     builder = InlineKeyboardBuilder()
     count = sum(item.title != "—" for item in menu.items)
-    can_generate = count > 0 and bool(menu.cover_photo_path and menu.spread_photo_path)
+    is_kids = bool(kids_theme(menu))
+    can_generate = _kids_ready(menu)
     if not count:
-        builder.button(text="✍️ Шаг 1 · Написать блюда",
+        builder.button(text=kids_text(getattr(getattr(menu, "customer", None), "language", "ru"),
+                                      ("✍️ Додати страви", "✍️ Написать блюда", "✍️ Add dishes")) if is_kids
+                       else "✍️ Шаг 1 · Написать блюда",
                        callback_data=MenuAction(action="bulk_items", menu_id=menu.id))
-    elif not menu.cover_photo_path:
+    elif not is_kids and not menu.cover_photo_path:
         builder.button(text="📷 Шаг 2 · Добавить обложку",
                        callback_data=MenuAction(action="req_cover", menu_id=menu.id))
-    elif not menu.spread_photo_path:
+    elif not is_kids and not menu.spread_photo_path:
         builder.button(text="📖 Шаг 2 · Добавить разворот",
                        callback_data=MenuAction(action="req_spread", menu_id=menu.id))
     elif can_generate and menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED):
@@ -388,7 +571,7 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
 def _review_signature(menu: Menu) -> str:
     """Bind a confirmation to exactly the content the customer reviewed."""
     values = [
-        menu.id, menu.meal_period, menu.visual_style, menu.menu_mood,
+        menu.id, menu.meal_period, menu.visual_style, menu.menu_mood, getattr(menu, "kids_display_name", None),
         getattr(menu, "output_format", None), menu_photo_fingerprint(menu),
         [(item.id, item.title, str(item.category), item.position, item.meal_slot)
          for item in sorted(menu.items, key=lambda x: x.id)],
@@ -438,6 +621,12 @@ async def _show_order_review(message: Message, menu: Menu) -> None:
         f"{say('Фото обкладинки й розвороту', 'Фото обложки и разворота', 'Cover and spread photos')}: "
         f"{'✓' if menu.cover_photo_path else '○'} / {'✓' if menu.spread_photo_path else '○'}",
     ]
+    if theme := kids_theme(menu):
+        name = getattr(menu, "kids_display_name", None)
+        rows[1:3] = [f"{say('Світ', 'Мир', 'World')}: {kids_text(language, THEMES[theme][0])}"]
+        rows[-1] = say("Фото не завантажуються", "Фото не загружаются", "No photos are uploaded")
+        if name:
+            rows.append(f"{say('Ім’я', 'Имя', 'Name')}: {escape_title(name)}")
     groups = ([], [])
     for item in sorted(menu.items, key=lambda item: (item.position, item.id)):
         if item.title == "—":
@@ -516,7 +705,7 @@ async def review_or_choose_format(
     await callback.answer()
     if not menu.is_paid and (action == "choose_format" or not menu.output_format):
         await _show_order_format(callback.message, menu)
-    elif not (menu.cover_photo_path and menu.spread_photo_path and any(item.title != "—" for item in menu.items)):
+    elif not _kids_ready(menu):
         await callback.message.answer(
             format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
         )
@@ -589,6 +778,22 @@ async def show_menu_edit_options(
         await callback.answer("Сет не найден.", show_alert=True)
         return
     builder = InlineKeyboardBuilder()
+    if kids_theme(menu):
+        if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
+            language = menu.customer.language
+            for label, action in (
+                (("Змінити страви", "Изменить блюда", "Edit dishes"), "bulk_items"),
+                (("Змінити світ", "Изменить мир", "Change world"), "kids_choose_theme"),
+                (("Змінити підпис", "Изменить имя", "Change name"), "kids_name"),
+                (("Змінити формат", "Изменить формат", "Change format"), "choose_format"),
+            ):
+                builder.button(text=kids_text(language, label), callback_data=MenuAction(action=action, menu_id=menu.id))
+        builder.button(text="⬅️", callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id))
+        builder.adjust(1)
+        await callback.answer()
+        await callback.message.answer(kids_text(menu.customer.language, ("Налаштування", "Настройки", "Settings")),
+                                      reply_markup=builder.as_markup())
+        return
     for label, action in (
         ("✍️ Ввести список блюд", "bulk_items"),
         ("🌍 Выбрать кухню мира", "choose_cuisine"),
@@ -742,6 +947,12 @@ async def show_generation_requirements(
         await callback.answer("Сет не найден.", show_alert=True)
         return
 
+    if kids_theme(menu):
+        await callback.answer(
+            "Добавьте блюда и напитки, затем проверьте заказ. Фото не нужны.",
+            show_alert=True,
+        )
+        return
     missing = []
     if not any(item.title != "—" for item in menu.items):
         missing.append("добавьте хотя бы одно блюдо")
@@ -1136,6 +1347,9 @@ async def prompt_photo(
     if not _owned_by(menu, callback.from_user.id):
         await callback.answer("Сет не найден.", show_alert=True)
         return
+    if kids_theme(menu):
+        await callback.answer("Для детского меню загрузка фото отключена.", show_alert=True)
+        return
     is_cover = callback_data.action == "req_cover"
     target_state = PremiumMenuStates.waiting_for_cover if is_cover else PremiumMenuStates.waiting_for_spread
     role_name = "обложки" if is_cover else "разворота"
@@ -1191,6 +1405,10 @@ async def receive_photo(
     if not _owned_by(existing, message.from_user.id):
         await state.clear()
         await message.answer("Сет не найден. Вернитесь в /start.")
+        return
+    if kids_theme(existing):
+        await state.clear()
+        await message.answer("Для детского меню фото не принимаются.")
         return
 
     try:
@@ -1335,8 +1553,12 @@ async def confirm_generation(
             await pipeline.submit(menu.id, callback.from_user.id)
             await callback.answer("Повторно запускаю обработку этого же сета.")
             return
-        if not menu.items or not menu.cover_photo_path or not menu.spread_photo_path:
-            await callback.answer("Добавьте блюда и загрузите два фото.", show_alert=True)
+        if not _kids_ready(menu):
+            await callback.answer(
+                "Добавьте блюда; персональные фото в детском меню не принимаются."
+                if kids_theme(menu) else "Добавьте блюда и загрузите два фото.",
+                show_alert=True,
+            )
             return
 
         if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED):

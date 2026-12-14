@@ -12,6 +12,7 @@ from app.config import Settings
 from app.crm.models import Audit
 from app.crm.service import CASH_PROVIDERS, FREE_PROVIDERS
 from app.database.models import FileKind, GenerationStatus, Menu, MenuStatus, WayForPayPayment
+from app.services.kids_menu import THEMES, kids_photo_fields_empty, kids_text, kids_theme
 from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
 from app.services.menu_portrait_guard import (
     MenuPortraitUnavailable,
@@ -109,7 +110,10 @@ def _payment_kind(menu: Menu) -> str:
 def _next_incomplete_stage(menu: Menu, images_done: int, recipes_done: int, total: int) -> str:
     if rejected_portrait_role(menu):
         return "replace_photo"
-    if not menu.cover_photo_path or not menu.spread_photo_path or not total:
+    if not total or (
+        not kids_photo_fields_empty(menu) if kids_theme(menu)
+        else not (menu.cover_photo_path and menu.spread_photo_path)
+    ):
         return "inputs"
     if images_done < total:
         return "images"
@@ -206,6 +210,9 @@ async def inspect_order(
     return {
         "id": menu.id,
         "format": getattr(menu, "output_format", None) or "a3",
+        "kids_world": (
+            kids_text("ru", THEMES[theme][0]) if (theme := kids_theme(menu)) in THEMES else None
+        ),
         "payment": {
             "kind": payment_kind,
             "provider": menu.payment_system,
