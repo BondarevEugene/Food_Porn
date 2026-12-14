@@ -1136,3 +1136,118 @@ async def test_ad_start_keeps_regular_onboarding_even_when_tracking_fails(crm, m
     assert bad_database.await_args.args[1:3] == ("abcdefghijklmnop", 63)
     state.clear.assert_awaited_once()
     assert "Language" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_instagram_menu_funnel_is_product_scoped_and_counts_real_payments(crm, monkeypatch):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from app.crm import ad_drafts
+    from app.crm.models import AdMenuAttribution, AdStart
+
+    endpoint = "/crm/api/ads/drafts"
+    headers = signed()
+    monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value="MenuDishesForLove_bot"))
+
+    async def link(name, product="kids_menu", channel="instagram"):
+        r = await crm.client.post(
+            endpoint, headers=headers, json={"title": name, "product": product, "channel": channel},
+        )
+        assert r.status_code == 201, r.text
+        return r.json()["code"]
+
+    old = await link("Old creative")
+    new = await link("New creative")
+    adult = await link("Adult menu", "menu")
+    social = await link("Organic", channel="telegram")
+    expired = await link("Expired creative")
+    bind = f"{endpoint}/{new}/instagram"
+    assert (await crm.client.put(bind, headers=signed(12, "VipPerson"), json={"ad_id": "1001"})).status_code == 403
+    assert (await crm.client.put(bind, headers=headers, json={"ad_id": "wrong"})).status_code == 422
+    assert (await crm.client.put(bind, headers=headers, json={"ad_id": "1001"})).status_code == 200
+    assert (await crm.client.put(bind, headers=headers, json={"ad_id": "1001"})).status_code == 200
+    assert (await crm.client.put(bind, headers=headers, json={"ad_id": "2002"})).status_code == 409
+    assert (await crm.client.put(f"{endpoint}/{old}/instagram", headers=headers, json={"ad_id": "1001"})).status_code == 409
+    assert (await crm.client.put(f"{endpoint}/{social}/instagram", headers=headers, json={"ad_id": "1002"})).status_code == 404
+
+    async with crm.factory() as s:
+        for code in [old, new, adult, social]:
+            assert await ad_drafts.record_start(s, code, 902267321, crm.settings)
+        assert not await ad_drafts.record_start(s, new, 902267321, crm.settings)
+        assert await ad_drafts.record_start(s, expired, 902267322, crm.settings)
+        await s.execute(update(AdStart).where(AdStart.code == expired).values(
+            last_started_at=datetime.now(UTC) - timedelta(days=8),
+        ))
+        customer = Customer(telegram_user_id=902267321, name="Sample", phone="1234567", country="UA", city="Kyiv")
+        s.add(customer)
+        await s.flush()
+        scenarios = [
+            ("kids_menu", "wayforpay", 902267321, new),
+            ("kids_menu", "vip_bypass", 902267321, new),
+            ("menu", "telegram_stars", 902267321, adult),
+            ("kids_menu", "portmone_sandbox", 902267321, new),
+            ("kids_menu", "telegram_stars", 902267322, None),
+        ]
+        for product, system, actor, code in scenarios:
+            menu = Menu(
+                customer_id=customer.id, status=MenuStatus.QUEUED, is_paid=True,
+                payment_system=system, paid_at=datetime.now(UTC),
+            )
+            s.add(menu)
+            await s.flush()
+            await ad_drafts.attribute_approved_menu(
+                s, menu_id=menu.id, telegram_id=actor, product=product, settings=crm.settings,
+            )
+            matched = await s.get(AdMenuAttribution, menu.id)
+            assert (matched.code if matched else None) == code
+        await s.commit()
+        assert await ad_drafts.record_start(s, new, 902267322, crm.settings)
+        assert await ad_drafts.record_start(s, old, 902267322, crm.settings)
+        assert not await ad_drafts.record_start(s, new, 902267322, crm.settings)
+
+    result = await crm.client.get(endpoint, headers=headers)
+    assert "902267321" not in result.text and "lookup_hash" not in result.text
+    rows = {row["code"]: row for row in result.json()["items"]}
+    assert rows[new]["meta_ad_id"] == "1001" and rows[new]["unique_starts"] == 2
+    assert (rows[new]["approved_orders"], rows[new]["paid_orders"]) == (3, 1)
+    assert (rows[adult]["approved_orders"], rows[adult]["paid_orders"]) == (1, 1)
+    assert (rows[old]["approved_orders"], rows[social]["approved_orders"], rows[expired]["approved_orders"]) == (0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_meta_report_reads_only_instagram_placements_and_pages_safely():
+    from app.crm.instagram_ads import fetch_instagram
+
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        assert request.method == "GET" and request.url.host == "graph.facebook.com"
+        assert request.headers["Authorization"] == "Bearer token-only-in-header"
+        assert "token-only-in-header" not in str(request.url)
+        if not request.url.path.endswith("/insights"):
+            return httpx.Response(200, json={"name": "Test Ads", "currency": "UAH", "timezone_name": "Europe/Kyiv"})
+        assert request.url.params["breakdowns"] == "publisher_platform,platform_position"
+        assert request.url.params["level"] == "ad"
+        common = {"campaign_id": "1010", "campaign_name": "Menus", "adset_id": "1234", "ad_id": "1001",
+                  "ad_name": "School of Magic", "impressions": "100", "inline_link_clicks": "5"}
+        if request.url.params.get("after"):
+            return httpx.Response(200, json={"data": [
+                {**common, "publisher_platform": "instagram", "platform_position": "reels", "spend": "1.25"},
+            ]})
+        return httpx.Response(200, json={"data": [
+            {**common, "publisher_platform": "instagram", "platform_position": "story", "spend": "5.50"},
+            {**common, "publisher_platform": "facebook", "platform_position": "feed", "spend": "999.99"},
+        ], "paging": {"next": "https://untrusted.invalid/never-follow", "cursors": {"after": "cursor"}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        report = await fetch_instagram(
+            client, {"api_version": "v24.0", "ad_account_id": "1234"}, {"access_token": "token-only-in-header"}, 7,
+        )
+    assert len(requests) == 3 and not report["truncated"]
+    assert report["scope"] == "instagram" and report["spend"] == "6.75"
+    assert (report["impressions"], report["link_clicks"], report["timezone"]) == (200, 10, "Europe/Kyiv")
+    assert [(x["position"], x["spend"]) for x in report["ads"][0]["placements"]] == [("story", "5.50"), ("reels", "1.25")]
+    assert "token-only-in-header" not in json.dumps(report)

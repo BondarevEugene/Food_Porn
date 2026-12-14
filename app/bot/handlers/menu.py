@@ -46,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
 from app.config import Settings, get_settings
+from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
 from app.database.models import Customer, ItemCategory, Menu, MenuStatus
 from app.database.repositories import MenuRepository
@@ -1610,6 +1611,11 @@ async def confirm_generation(
             await callback.answer("Этот запрос уже обработан.", show_alert=True)
             return
 
+        if menu.status == MenuStatus.DRAFT and not menu.is_paid and isinstance(session, AsyncSession):
+            await attribute_approved_menu(
+                session, menu_id=menu.id, telegram_id=callback.from_user.id,
+                product="kids_menu" if kids_theme(menu) else "menu", settings=get_settings(),
+            )
         await repo.set_status(menu.id, MenuStatus.QUEUED)
 
     await pipeline.submit(menu.id, callback.from_user.id)

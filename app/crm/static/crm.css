@@ -98,3 +98,8 @@ button[data-nav][hidden]{display:none}
 .ads-advanced summary{padding:1rem;cursor:pointer}
 .ads-advanced .integration-grid{margin-top:.75rem}
 @media(max-width:760px){.ads-guide,.ads-advanced .integration-grid{grid-template-columns:minmax(0,1fr)}}
+
+.ads-bind{margin:.7rem 0}
+.ads-bind summary{cursor:pointer;color:var(--ink)}
+.ads-bind form{margin:.65rem 0;max-width:30rem}
+.ads-bind input{margin:.3rem 0}
