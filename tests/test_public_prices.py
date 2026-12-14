@@ -27,7 +27,7 @@ async def test_customer_prices_match_new_quotes_and_hide_sandbox(tmp_path):
         await set_setting(session, COLLAGE_PRICE_KEY, "150")
         await set_setting(session, VIDEO_PRICE_KEY, "200.10")
         first = await render_prices(session, "ru", settings=cfg, telegram_id=1)
-        assert "Коллаж + видео: 350.10 грн" in first
+        assert "Коллаж + видео</b>: 350.10 грн" in first
         sandbox = cfg.model_copy(update={"wayforpay_test_mode": True})
         preview = await render_prices(session, "ru", settings=sandbox, telegram_id=1)
         assert "350.10" not in preview

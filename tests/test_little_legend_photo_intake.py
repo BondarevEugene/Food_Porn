@@ -24,7 +24,7 @@ def test_guided_photo_flow_never_downloads_or_generates():
     assert "BookIntake.photos" in SOURCE
     assert "message.photo[-1].file_id" in SOURCE
     assert "photo_consent_confirmed=data.get" in SOURCE
-    assert "await create_story(draft, owner=callback.from_user.id)" in SOURCE
+    assert 'draft, owner=callback.from_user.id, user={"username":' in SOURCE
     assert "download_file" not in SOURCE
     assert "generate_image" not in SOURCE
 

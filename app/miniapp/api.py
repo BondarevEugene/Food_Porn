@@ -350,7 +350,7 @@ async def create_gift(
 ) -> dict:
     from app.services.settings_service import product_available
 
-    if not await product_available("gift", user["id"]):
+    if not await product_available("gift", user["id"], user.get("username")):
         raise HTTPException(403, "Product unavailable")
     uid = user["id"]
     settings = get_settings()
@@ -1050,7 +1050,7 @@ async def create_video_story_order(
 ) -> dict:
     from app.services.settings_service import product_available
 
-    if not await product_available("video", user["id"]):
+    if not await product_available("video", user["id"], user.get("username")):
         raise HTTPException(403, "Product unavailable")
     """Окреме замовлення відео, не пов'язане з оплатою колажу."""
     settings = get_settings()
@@ -1467,7 +1467,7 @@ async def create_menu(
 ) -> dict:
     from app.services.settings_service import product_available
 
-    if not await product_available("menu", user["id"]):
+    if not await product_available("menu", user["id"], user.get("username")):
         raise HTTPException(403, "Product unavailable")
     settings = get_settings()
     pipeline = getattr(request.app.state, "pipeline", None)

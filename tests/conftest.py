@@ -24,7 +24,7 @@ def isolated_product_availability(request, monkeypatch):
     if request.node.get_closest_marker("product_availability_integration"):
         return
 
-    async def public_product(product, telegram_id):
+    async def public_product(product, telegram_id, username=None):
         return product in settings_service.PRODUCT_KEYS
 
     async def public_modes(session):

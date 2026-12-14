@@ -18,7 +18,7 @@ def test_guided_routes_are_wired_without_shadowing_director():
 def test_flow_has_review_cancel_and_persistent_save():
     assert BookIntake.confirm is not None
     assert 'callback_data="ll_choose_mode"' not in GUIDED or "ll_choose_mode" in GUIDED
-    assert "await create_story(draft, owner=callback.from_user.id)" in GUIDED
+    assert 'draft, owner=callback.from_user.id, user={"username":' in GUIDED
     assert "await state.clear()" in GUIDED
 
 

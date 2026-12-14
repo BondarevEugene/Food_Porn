@@ -512,7 +512,7 @@ async def select_gift_style(callback: CallbackQuery, state: FSMContext) -> None:
 async def start_wallpaper(callback: CallbackQuery, state: FSMContext, settings: Settings) -> None:
     from app.services.settings_service import product_available
 
-    if not await product_available("gift", callback.from_user.id):
+    if not await product_available("gift", callback.from_user.id, getattr(callback.from_user, "username", None)):
         await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
     if callback.message:
@@ -624,7 +624,7 @@ async def select_gift_product(callback: CallbackQuery, state: FSMContext,
     from app.services.settings_service import product_available
 
     product = (callback.data or "").removeprefix("gift_product:")
-    if product in {"video", "both"} and not await product_available("video", callback.from_user.id):
+    if product in {"video", "both"} and not await product_available("video", callback.from_user.id, getattr(callback.from_user, "username", None)):
         await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
     if product not in {"collage", "video", "both"} or (

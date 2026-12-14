@@ -9,10 +9,15 @@ Layer: Services
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import AppSetting
+
+if TYPE_CHECKING:
+    from app.config import Settings
 
 
 async def get_setting(session: AsyncSession, key: str, default: str = "") -> str:
@@ -62,8 +67,20 @@ PRODUCT_KEYS = ("menu", "gift", "video", "little_legend")
 PRODUCT_MODES = ("public", "test", "off")
 
 
-def product_mode_allows(mode: str, is_admin: bool) -> bool:
-    return mode == "public" or (mode == "test" and is_admin)
+def product_mode_allows(mode: str, is_admin: bool, *, is_vip: bool = False) -> bool:
+    return (
+        mode == "public" or (mode == "test" and is_admin)
+        or (mode in {"test", "off"} and is_vip)
+    )
+
+
+async def _is_product_vip(session: AsyncSession, username: str | None, settings: Settings) -> bool:
+    candidate = (username or "").strip().lstrip("@").casefold()
+    if not candidate:
+        return False
+    names = await get_vip_users(session, settings.default_vip_users)
+    return candidate in {name.strip().lstrip("@").casefold() for name in names if name.strip()}
+
 
 
 async def product_modes(session: AsyncSession) -> dict[str, str]:
@@ -73,7 +90,20 @@ async def product_modes(session: AsyncSession) -> dict[str, str]:
     }
 
 
-async def product_available(product: str, telegram_id: int) -> bool:
+async def product_access(
+    session: AsyncSession, *, telegram_id: int, username: str | None, settings: Settings,
+    modes: dict[str, str] | None = None,
+) -> dict[str, bool]:
+    """Visibility only. Never bypasses billing, owner gates or production readiness."""
+    current = modes if modes is not None else await product_modes(session)
+    owner = telegram_id in settings.admin_telegram_ids
+    vip = any(mode != "public" for mode in current.values()) and await _is_product_vip(
+        session, username, settings,
+    )
+    return {key: product_mode_allows(mode, owner, is_vip=vip) for key, mode in current.items()}
+
+
+async def product_available(product: str, telegram_id: int, username: str | None = None) -> bool:
     from app.config import get_settings
     from app.database.session import async_session_maker
 
@@ -81,4 +111,7 @@ async def product_available(product: str, telegram_id: int) -> bool:
         return False
     async with async_session_maker() as session:
         mode = await get_setting(session, f"product_availability_{product}", "public")
-    return product_mode_allows(mode, telegram_id in get_settings().admin_telegram_ids)
+        access = await product_access(
+            session, telegram_id=telegram_id, username=username, settings=get_settings(), modes={product: mode},
+        )
+    return access[product]

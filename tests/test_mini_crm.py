@@ -1251,3 +1251,47 @@ async def test_meta_report_reads_only_instagram_placements_and_pages_safely():
     assert (report["impressions"], report["link_clicks"], report["timezone"]) == (200, 10, "Europe/Kyiv")
     assert [(x["position"], x["spend"]) for x in report["ads"][0]["placements"]] == [("story", "5.50"), ("reels", "1.25")]
     assert "token-only-in-header" not in json.dumps(report)
+
+
+@pytest.mark.asyncio
+async def test_product_catalog_is_the_single_price_source_for_crm_and_bot(crm):
+    from app.bot.public_prices import render_prices
+
+    endpoint = "/crm/api/product-catalog"
+    owner = signed()
+    vip = signed(101, "VipPerson")
+    assert (await crm.client.get(endpoint)).status_code == 401
+    assert (await crm.client.get(endpoint, headers=vip)).status_code == 403
+    changes = {"rows": {
+        "menu": {"visibility": "off", "prices": {"stars": "120", "uah": "299.00", "usd": "8.25"}},
+        "gift": {"visibility": "public", "prices": {"stars": "80", "uah": "199.00", "usd": "5.00"}},
+        "video": {"visibility": "test", "prices": {"stars": "50", "uah": "100.00", "usd": "4.00"}},
+        "little_legend": {"prices": {"stars": "250", "uah": "500", "usd": "10"}},
+    }}
+    assert (await crm.client.patch(endpoint, headers=vip, json=changes)).status_code == 403
+    result = await crm.client.patch(endpoint, headers=owner, json=changes)
+    assert result.status_code == 200, result.text
+    shown = await crm.client.get(endpoint, headers=owner)
+    assert shown.headers["Cache-Control"] == "private, no-store"
+    rows = {row["id"]: row for row in shown.json()["rows"]}
+    assert rows["menu"]["prices"] == {"stars": "120", "uah": "299.00", "usd": "8.25"}
+    assert rows["menu"]["visibility"] == "off"
+    assert rows["gift_and_video"]["prices"] == {"stars": "130", "uah": "299.00", "usd": "9.00"}
+    assert rows["gift_and_video"]["computed"] is True
+
+    invalid = {"rows": {"menu": {"visibility": "public", "prices": {"usd": "15.999"}}}}
+    assert (await crm.client.patch(endpoint, headers=owner, json=invalid)).status_code == 422
+    assert (await crm.client.patch(endpoint, headers=owner, json={"rows": {"gift_and_video": {"prices": {"usd": "1"}}}})).status_code == 422
+
+    async with crm.factory() as s:
+        assert (await s.get(AppSetting, "product_availability_menu")).value == "off"
+        assert (await s.get(AppSetting, "menu_price_uah")).value == "299.00"
+        assert (await s.get(AppSetting, "catalog_menu_price_usd")).value == "8.25"
+        regular = await render_prices(s, "ru", settings=crm.settings, telegram_id=102)
+        assert "Меню" not in regular and "Видеоистория" not in regular and "Коллаж + видео" not in regular
+        assert "199.00 грн" in regular and "5.00 USD" in regular
+        vip_text = await render_prices(s, "ru", settings=crm.settings, telegram_id=101, username="vipperson")
+        assert "<b>Меню</b>: 120 ⭐ / 299.00 грн / 8.25 USD" in vip_text
+        assert "<b>Коллаж + видео</b>: 130 ⭐ / 299.00 грн / 9.00 USD" in vip_text
+        assert "Детская книга (PDF)" in vip_text and "10.00 USD" in vip_text
+        assert "USD указан для справки" in vip_text

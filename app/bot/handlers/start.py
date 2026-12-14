@@ -39,7 +39,7 @@ from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
 from app.services.admin_access import has_admin_access
-from app.services.settings_service import product_available, product_mode_allows, product_modes
+from app.services.settings_service import product_access, product_available, product_modes
 
 router = Router(name="start")
 
@@ -240,18 +240,21 @@ async def get_user_products_menu_keyboard(user: object, lang: str = "uk") -> Inl
     keyboard = get_products_menu_keyboard(user.id, lang, is_admin=allowed)
     async with async_session_maker() as session:
         modes = await product_modes(session)
+        access = await product_access(
+            session, telegram_id=user.id, username=getattr(user, "username", None),
+            settings=get_settings(), modes=modes,
+        )
     mapping = {
         "prod_food_porn": "menu",
         "prod_manifestation": "gift",
         "prod_little_legend": "little_legend",
     }
-    owner = user.id in get_settings().admin_telegram_ids
     rows = []
     for row in keyboard.inline_keyboard:
         product = mapping.get(row[0].callback_data)
         if product:
             mode = modes[product]
-            if not product_mode_allows(mode, owner):
+            if not access[product]:
                 continue
             if mode == "test":
                 row[0].text += " · 🧪 TEST"
@@ -379,7 +382,10 @@ async def show_prices(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     try:
         async with async_session_maker() as session:
-            copy = await render_prices(session, lang, settings=get_settings(), telegram_id=callback.from_user.id)
+            copy = await render_prices(
+                session, lang, settings=get_settings(), telegram_id=callback.from_user.id,
+                username=getattr(callback.from_user, "username", None),
+            )
     except SQLAlchemyError:
         logging.getLogger(__name__).warning("Could not load the public price list")
         copy = text_for(
@@ -466,7 +472,7 @@ async def show_product_guide(callback: CallbackQuery, state: FSMContext) -> None
     lang = await preferred_language(callback.from_user, state)
     await callback.answer()
     menu = callback.data == "help_demo:menu"
-    allowed = await product_available("menu" if menu else "gift", callback.from_user.id)
+    allowed = await product_available("menu" if menu else "gift", callback.from_user.id, getattr(callback.from_user, "username", None))
     if menu:
         copy = text_for(lang, *product_help.MENU)
         if get_settings().menu_kids_enabled:
@@ -477,7 +483,7 @@ async def show_product_guide(callback: CallbackQuery, state: FSMContext) -> None
         )
     else:
         copy = text_for(lang, *product_help.GIFT)
-        if allowed and await product_available("video", callback.from_user.id):
+        if allowed and await product_available("video", callback.from_user.id, getattr(callback.from_user, "username", None)):
             copy += text_for(lang, *product_help.VIDEO)
         product_button = InlineKeyboardButton(
             text=text_for(lang, "🎁 Створити подарунок", "🎁 Создать подарок", "🎁 Create a gift"),
@@ -644,7 +650,7 @@ async def receive_contact(
 
 @router.callback_query(F.data == "prod_manifestation")
 async def start_manifestation_flow(callback: CallbackQuery, state: FSMContext) -> None:
-    if not await product_available("gift", callback.from_user.id):
+    if not await product_available("gift", callback.from_user.id, getattr(callback.from_user, "username", None)):
         await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
     await start_wallpaper_from_start(
@@ -670,7 +676,7 @@ async def cancel_wallpaper_flow(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "prod_food_porn")
 async def start_food_porn_flow(callback: CallbackQuery, state: FSMContext) -> None:
-    if not await product_available("menu", callback.from_user.id):
+    if not await product_available("menu", callback.from_user.id, getattr(callback.from_user, "username", None)):
         await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
     async with async_session_maker() as session:
