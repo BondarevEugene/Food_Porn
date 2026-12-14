@@ -12,7 +12,7 @@ from app.services.settings_service import set_setting
 
 
 @pytest.mark.asyncio
-async def test_customer_prices_match_new_quotes_and_hide_sandbox(tmp_path):
+async def test_customer_prices_match_new_quotes_and_ignore_checkout_mode(tmp_path):
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
         await conn.run_sync(AppSetting.__table__.create)
@@ -27,10 +27,12 @@ async def test_customer_prices_match_new_quotes_and_hide_sandbox(tmp_path):
         await set_setting(session, COLLAGE_PRICE_KEY, "150")
         await set_setting(session, VIDEO_PRICE_KEY, "200.10")
         first = await render_prices(session, "ru", settings=cfg, telegram_id=1)
-        assert "Коллаж + видео</b>: 350.10 грн" in first
+        assert "<b>Коллаж + видео</b>\n— ⭐ · 350.10 грн · — USD" in first
         sandbox = cfg.model_copy(update={"wayforpay_test_mode": True})
         preview = await render_prices(session, "ru", settings=sandbox, telegram_id=1)
-        assert "350.10" not in preview
+        assert preview == first
+        english = await render_prices(session, "en", settings=sandbox, telegram_id=1)
+        assert "<b>Collage + video</b>\n— ⭐ · 350.10 UAH · — USD" in english
         await set_setting(session, "product_availability_video", "off")
         hidden = await render_prices(session, "ru", settings=cfg, telegram_id=1)
         assert "Видеоистория" not in hidden

@@ -1290,8 +1290,13 @@ async def test_product_catalog_is_the_single_price_source_for_crm_and_bot(crm):
         regular = await render_prices(s, "ru", settings=crm.settings, telegram_id=102)
         assert "Меню" not in regular and "Видеоистория" not in regular and "Коллаж + видео" not in regular
         assert "199.00 грн" in regular and "5.00 USD" in regular
-        vip_text = await render_prices(s, "ru", settings=crm.settings, telegram_id=101, username="vipperson")
-        assert "<b>Меню</b>: 120 ⭐ / 299.00 грн / 8.25 USD" in vip_text
-        assert "<b>Коллаж + видео</b>: 130 ⭐ / 299.00 грн / 9.00 USD" in vip_text
-        assert "Детская книга (PDF)" in vip_text and "10.00 USD" in vip_text
-        assert "USD указан для справки" in vip_text
+        sandbox = crm.settings.model_copy(update={"wayforpay_test_mode": True})
+        vip_text = await render_prices(s, "ru", settings=sandbox, telegram_id=101, username="vipperson")
+        assert vip_text == (
+            "<b>💳 Цены</b>\n\n"
+            "<b>Меню</b>\n120 ⭐ · 299.00 грн · 8.25 USD\n\n"
+            "<b>Коллаж</b>\n80 ⭐ · 199.00 грн · 5.00 USD\n\n"
+            "<b>Видеоистория</b>\n50 ⭐ · 100.00 грн · 4.00 USD\n\n"
+            "<b>Коллаж + видео</b>\n130 ⭐ · 299.00 грн · 9.00 USD\n\n"
+            "<b>Детская книга (PDF)</b>\n250 ⭐ · 500.00 грн · 10.00 USD"
+        )
