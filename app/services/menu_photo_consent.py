@@ -15,7 +15,7 @@ PROMPT = {
         "и что вы согласны на отправку фото в OpenAI для этого заказа. Без согласия фото не отправятся.",
         "Разрешаю и запускаю", "Не сейчас", "Отозвать разрешение на фото",
         "Разрешение отозвано. Фото не будут отправлены для новой генерации.",
-        "Фотографии изменились. Нажмите «Создать сет» и подтвердите их заново.",
+        "Фотографии изменились. Нажмите «Проверить заказ» и подтвердите его заново.",
     ),
     "uk": (
         "Щоб створити обкладинку й розворот, бот надішле ці два фото в OpenAI й отримає дві нові сцени. "
@@ -23,7 +23,7 @@ PROMPT = {
         "і ви погоджуєтеся на надсилання фото до OpenAI для цього замовлення. Без згоди фото не надішлються.",
         "Дозволяю і запускаю", "Не зараз", "Відкликати дозвіл на фото",
         "Дозвіл відкликано. Фото не надсилатимуться для нової генерації.",
-        "Фотографії змінилися. Натисніть «Створити сет» і підтвердьте їх знову.",
+        "Фотографії змінилися. Натисніть «Перевірити замовлення» і підтвердьте його знову.",
     ),
     "en": (
         "To make the cover and inside spread, the bot sends these two photos to OpenAI to create two new scenes. "
@@ -31,7 +31,7 @@ PROMPT = {
         "and you agree to send these photos to OpenAI for this order. Without consent, we won't send them.",
         "Allow and start", "Not now", "Withdraw photo consent",
         "Consent withdrawn. The photos won't be sent for new generation.",
-        "The photos changed. Select Create set and confirm the new photos.",
+        "The photos changed. Select Review order and confirm again.",
     ),
 }
 

@@ -29,7 +29,39 @@
   function card(label,value,caption='',accent=false){return `<article class="card ${accent?'accent':''}"><div class="label">${label}<span>↗</span></div><div class="metric ${String(value).length>16?'compact':''}">${value}</div><div class="caption">${caption}</div></article>`;}
   function table(headers,rows){return rows.length?`<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty"><strong>Пока нет записей</strong>Здесь появятся реальные данные из вашей базы.</div>`;}
   function pager(data){return `<div class="pagination"><span>Всего: ${num(data.total)} · страница ${data.page}</span><div class="actions"><button class="button small" data-action="prev" ${data.page<=1?'disabled':''}>←</button><button class="button small" data-action="next" ${data.page*data.limit>=data.total?'disabled':''}>→</button></div></div>`;}
-  function orderTable(rows){return table(['Заказ','Клиент','Статус / оплата','Цена счёта','Дата'],rows.map(row=>`<tr><td><span class="id-label">${row.product==='menu'?'M':'G'}-${row.id}</span><small>${row.product==='menu'?'Меню':'Карта желаний'}</small></td><td>${esc(row.name)}<small>Telegram ${row.telegram_id}</small></td><td>${badge(row.payment_kind)}<small>${esc(row.status)}${row.error?' · '+esc(row.error.slice(0,90)):''}</small></td><td>${row.payment_kind==='vip'?'Бесплатно':(row.provider==='telegram_stars'||(!row.paid&&Number(row.stars)>0))?num(row.stars)+' Stars':num(row.amount)+' UAH'}${row.provider?'<small>'+esc(row.provider)+'</small>':''}</td><td>${date(row.created_at)}</td></tr>`));}
+  function orderTable(rows){return table(['Заказ','Клиент','Статус / оплата','Цена счёта','Дата'],rows.map(row=>`<tr><td><span class="id-label">${row.product==='menu'?'M':'G'}-${row.id}</span><small>${row.product==='menu'?'Меню':'Карта желаний'}</small>${row.product==='menu'&&state.owner?
+    '<button type="button" class="button small" data-action="menu-order-details" data-id="'+esc(row.id)+'">Карточка сета</button>':''}</td><td>${esc(row.name)}<small>Telegram ${row.telegram_id}</small></td><td>${badge(row.payment_kind)}<small>${esc(row.status)}${row.error?' · '+esc(row.error.slice(0,90)):''}</small></td><td>${row.payment_kind==='vip'?'Бесплатно':(row.provider==='telegram_stars'||(!row.paid&&Number(row.stars)>0))?num(row.stars)+' Stars':num(row.amount)+' UAH'}${row.provider?'<small>'+esc(row.provider)+'</small>':''}</td><td>${date(row.created_at)}</td></tr>`));}
+  function menuOrderDetails(data){
+    const p=data.payment,s=data.production,d=data.delivery,a=data.actions;
+    const statuses={draft:'Черновик',queued:'В очереди',images_ready:'Изображения готовы',
+      partial_success:'Частично готов',waiting_for_payment:'Ожидает оплату',
+      paid:'Оплачен',sent_to_printshop:'Передан в типографию',completed:'Закрыт',failed:'Сбой'};
+    const stages={replace_photo:'Нужно заменить фото',inputs:'Не хватает блюд или фото',images:'Изображения',
+      recipes:'Рецепты',assembly_or_delivery:'Сборка комплекта или доставка',processing:'В обработке',
+      ready:'Документы сохранены',unknown:'Нет данных об этапе'};
+    const deliveries={not_telegram:'Не в Telegram',awaiting_payment:'Ожидает оплату',
+      sent:'Telegram подтвердил отправку',scheduled:'Ожидает автоматическую отправку',
+      check_telegram:'Последняя отправка не подтверждена: сначала проверьте Telegram клиента',
+      unverified:'Подтверждения отправки нет',not_ready:'Комплект пока не готов'};
+    const formats={a3:'A3 · типография',a4:'A4 · домашняя печать',mobile:'Вертикальный · телефон'};
+    return '<h2>Сет №'+esc(data.id)+'</h2><p class="sub">Формат: '+esc(formats[data.format]||data.format)+'</p>'+
+      '<dl class="menu-order-steps"><dt>Оплата</dt><dd>'+badge(p.kind)+
+      (p.provider?' · '+esc(p.provider):'')+
+      (p.kind==='stars'?' · '+num(p.stars)+' Stars':p.kind==='cash'?' · '+num(p.amount_uah)+' UAH':'')+
+      (p.paid_at?' · '+esc(date(p.paid_at)):'')+'</dd>'+
+      '<dt>Сборка</dt><dd>'+esc(s.stalled?'Нет активной обработки':statuses[s.status]||s.status)+
+      '<small>'+esc(stages[s.stage]||s.stage)+' · Фото '+num(s.images_done)+'/'+num(s.items)+
+      ' · Рецепты '+num(s.recipes_done)+'/'+num(s.items)+'</small>'+
+      (s.needs_photo?'<small>Клиент должен прислать другое фото, не создавая новый заказ.</small>':'')+
+      (!s.portraits_allowed&&!d.booklet?'<small>Обработка портретов недоступна или нет согласия.</small>':'')+'</dd>'+
+      '<dt>Доставка</dt><dd>'+esc(deliveries[d.status]||d.status)+
+      (d.confirmed_at?' · '+esc(date(d.confirmed_at)):'')+
+      '<small>PDF меню '+(d.booklet?'есть':'нет')+' · PDF рецептов '+(d.recipes?'есть':'нет')+'</small></dd></dl>'+
+      '<div class="form-footer">'+
+      (a.retry?'<button class="primary" data-action="menu-order-retry" data-id="'+esc(data.id)+'">Продолжить сборку</button>':'')+
+      (a.resend?'<button class="secondary" data-action="menu-order-resend" data-id="'+esc(data.id)+'">Переотправить PDF</button>':'')+
+      '</div>';
+  }
   function scopeNotice(scope, metrics, production){
     const products=scope?.products||[];
     const byId=Object.fromEntries((metrics?.products||[]).map(p=>[p.id,p]));
@@ -144,12 +176,13 @@
     const canSelect=state.owner&&(local?.items||[]).some(f=>f.delete_revision);
     const items=(local?.items||[]).map((f,index)=>'<li class="storage-local-file"><strong>'+esc(f.path)+'</strong>'+
       '<span>'+esc(typeLabel[f.category])+' · '+storageBytes(f.bytes)+' · '+esc(date(f.modified_at))+'</span>'+
+      (f.archive_status==='restore_unverified'?'<small>Восстановление из архива не проверено · защищён</small>':'')+
       (state.owner&&f.delete_revision?'<label class="storage-local-flag"><input type="checkbox" class="storage-local-choice" data-index="'+
         index+'" '+(localSelection.has(f.path)?'checked':'')+'>Отметить PDF</label>':'')+'</li>').join('');
     return '<section id="storage-local-panel" class="panel storage-panel storage-local-panel">'+
       '<div class="storage-section-head"><h2>▣ Food_Porn · файлы Railway</h2><span class="sub">Исходные фото и активные заказы защищены</span></div>'+
       '<p class="sub">Объём файлов этого сервиса, не ёмкость всего диска.</p>'+
-      (showFiles?'<p class="sub">Отметить можно только печатные PDF завершённых сетов. Выбор сохраняется при переходе между страницами.</p>':'')+
+      (showFiles?'<p class="sub">Итоговые PDF защищены до проверки восстановления из архива. Наличие файла в Telegram или совпадение имени в R2 не гарантирует восстановление.</p>':'')+
       (data.localFilesError?'<p role="alert">Локальные файлы пока недоступны.</p>':'')+
       (partial?'<p role="status">⚠ Сканирование неполное. Показан найденный минимум.</p>':'')+
       (groups.length?'<div class="storage-kpis storage-local-kpis">'+groupCards+'</div>':'')+
@@ -429,6 +462,34 @@
     const action=el.dataset.action;
     try{
       if(action==='refresh'){await render();return;}
+      if(action==='menu-order-details'){
+        const details=await get('/orders/menu/'+encodeURIComponent(el.dataset.id));
+        showDialog(menuOrderDetails(details));return;
+      }
+      if(action==='menu-order-retry'||action==='menu-order-resend'){
+        const retry=action==='menu-order-retry';
+        const id=encodeURIComponent(el.dataset.id);
+        const confirmText=retry
+          ?'Продолжить сборку этого сета? Готовые материалы используются повторно. Недостающие могут потребовать расхода ИИ.'
+          :'Отправить сохранённые PDF в личный Telegram клиента? Если предыдущая отправка не подтверждена, сначала проверьте её.';
+        if(el.disabled||!window.confirm(confirmText))return;
+        el.disabled=true;
+        try{
+          const result=await write('/orders/menu/'+id+'/action','POST',{
+            action:retry?'retry':'resend',confirmation:retry?'ПОВТОРИТЬ':'ОТПРАВИТЬ',
+          });
+          toast(result.result==='queued'?'Сет в очереди':result.result==='sent'?'Оба PDF отправлены':'PDF отправлены, журнал ещё не подтверждён');
+          const body=document.querySelector('#dialog-body');
+          if(document.querySelector('#dialog').open)body.innerHTML=menuOrderDetails(await get('/orders/menu/'+id));
+        }catch(error){
+          toast(error.message,true);
+          const body=document.querySelector('#dialog-body');
+          if(document.querySelector('#dialog').open){
+            try{body.innerHTML=menuOrderDetails(await get('/orders/menu/'+id));}catch{}
+          }
+        }
+        return;
+      }
       if(action==='legend-detail'){const owner=el.dataset.owner,story=el.dataset.story;const result=await get('/little-legend/delivery-queue/'+owner+'/'+story);showDialog(`<h2>Диагностика книги #${esc(story)}</h2><p>Состояние журнала: ${esc(result.effect_status||'нет')}</p><p>Состояние книги: ${esc(result.manifest_status||'нет')}</p><p>Решение: ${esc(result.action)}</p><p>Telegram message ID: ${esc(result.telegram_message_id||'нет')}</p><p class="sub">Восстановление не отправляет PDF повторно. Для неопределённых операций требуется ручная проверка.</p><div class="form-footer"><button class="primary" data-action="legend-repair" data-owner="${esc(owner)}" data-story="${esc(story)}" ${result.action==='repair_projection'?'':'disabled'}>Восстановить подтверждённый статус</button></div>`);return;}
       if(action==='legend-repair'){if(!window.confirm('Восстановить только подтверждённый статус? PDF не будет отправлен повторно.'))return;const result=await write('/little-legend/delivery-queue/'+el.dataset.owner+'/'+el.dataset.story+'/repair','POST',{});closeDialog();toast('Результат сверки: '+result.action);await render();return;}
       if(action==='storage-remove-connection'){

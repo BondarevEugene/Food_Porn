@@ -17,11 +17,14 @@ from __future__ import annotations
 import colorsys
 import textwrap
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from app.database.models import FileKind, ItemCategory, Language, Menu
@@ -102,6 +105,7 @@ def menu_render_snapshot(menu: Menu) -> SimpleNamespace:
         cover_photo_path=menu.cover_photo_path,
         spread_photo_path=menu.spread_photo_path,
         meal_period=menu.meal_period,
+        output_format=getattr(menu, "output_format", None),
         visual_style=scene.visual_theme if scene else getattr(menu, "visual_style", "dark"),
         design_seed=getattr(menu, "design_seed", menu.id),
         design_preset=scene.art_direction if scene else getattr(menu, "design_preset", None),
@@ -213,10 +217,17 @@ class BookletRenderer:
         directory = self.output_root / str(menu.id)
         directory.mkdir(parents=True, exist_ok=True)
 
+        output_format = getattr(menu, "output_format", None)
+        if output_format == "mobile":
+            return self._render_mobile(menu, directory)
+
         outside = self._new_page()
         inside = self._new_page()
         self._draw_outside(outside, menu)
         self._draw_inside(inside, menu)
+        if output_format == "a4":
+            return self._render_home(menu, directory, outside, inside)
+
         self._draw_print_marks(outside)
         self._draw_print_marks(inside)
 
@@ -232,6 +243,136 @@ class BookletRenderer:
 
         pdf_path = directory / f"food_porn_menu_{menu.id}_A3_print.pdf"
         self._write_pdf(pdf_path, outside_print, inside_print, menu.id)
+        return RenderedFiles(outside_preview, inside_preview, pdf_path)
+
+    @staticmethod
+    def _pdf_jpeg(image: Image.Image, *, quality: int) -> ImageReader:
+        buffer = BytesIO()
+        image.save(buffer, "JPEG", quality=quality, subsampling=0)
+        buffer.seek(0)
+        return ImageReader(buffer)
+
+    def _render_home(self, menu: Menu, directory: Path, outside: Image.Image, inside: Image.Image) -> RenderedFiles:
+        """Four portrait pages with an ordinary printer's safe white margin."""
+        x0, y0 = self.bleed, self.bleed
+        x1, x2, y1 = x0 + self.panel_w, x0 + self.trim_w, y0 + self.trim_h
+        panels = (
+            (outside, (x1, y0, x2, y1)),  # Front cover
+            (inside, (x0, y0, x1, y1)),
+            (inside, (x1, y0, x2, y1)),
+            (outside, (x0, y0, x1, y1)),  # Dedication / back cover
+        )
+        pdf_path = directory / f"food_porn_menu_{menu.id}_A4_home.pdf"
+        pdf = canvas.Canvas(str(pdf_path), pagesize=A4, pageCompression=1)
+        pdf.setTitle(f"Food_Porn Menu {menu.id} — A4 Home")
+        w, h = A4
+        margin = 7 * mm
+        for artwork, box in panels:
+            with artwork.crop(box) as panel:
+                pdf.drawImage(
+                    self._pdf_jpeg(panel, quality=91), margin, margin,
+                    width=w - 2 * margin, height=h - 2 * margin,
+                    preserveAspectRatio=True, anchor="c",
+                )
+            pdf.showPage()
+        pdf.save()
+        outside_preview = directory / "preview_outside.jpg"
+        inside_preview = directory / "preview_inside.jpg"
+        with outside.crop(panels[0][1]) as cover:
+            self._save_preview(cover, outside_preview)
+        with inside.crop(panels[1][1]) as spread:
+            self._save_preview(spread, inside_preview)
+        return RenderedFiles(outside_preview, inside_preview, pdf_path)
+
+    def _mobile_pages(self, menu: Menu):
+        width, height, margin = 1080, 1920, 64
+        center = width // 2
+        lang = str(getattr(menu.customer.language, "value", menu.customer.language))
+        heading = self._font(15, serif=True, bold=True)
+        body = self._font(11, serif=True)
+        small = self._font(9)
+        prices = self._printed_prices(menu)
+        title = self._menu_title(menu)
+        x0, x1 = margin, width - margin
+
+        def new_page(label: str) -> tuple[Image.Image, ImageDraw.ImageDraw]:
+            page = Image.new("RGB", (width, height), self.PANEL)
+            draw = ImageDraw.Draw(page)
+            draw.rectangle((18, 18, width - 18, height - 18), outline=self.GOLD, width=2)
+            self._fit_text(draw, label, (x0, 64, x1, 215), heading, self.GOLD, max_lines=2, align="center")
+            draw.line((x0, 219, x1, 219), fill=self.GOLD, width=2)
+            return page, draw
+
+        def portrait(page: Image.Image, path: str, y: int, max_height: int) -> None:
+            # Extend the scene naturally into spare space without cropping.
+            self._paste_scene_background(
+                page, Path(path), (20, y, width - 20, y + max_height),
+                (42, y + 55, width - 42, y + max_height - 90),
+            )
+
+        cover, draw = new_page(title)
+        portrait(cover, menu.cover_photo_path, 242, 1060)
+        greeting, first, second, farewell = _cover_dedication(menu.meal_period, lang)
+        for line, top, font in (
+            (greeting, 1340, heading), (first, 1440, body),
+            (second, 1600, body), (farewell, 1770, body),
+        ):
+            self._fit_text(draw, line, (x0, top, x1, top + 135), font, self.CREAM, max_lines=3, align="center")
+        yield cover
+
+        captions = {
+            "ru": ("Блюда", "Напитки"), "uk": ("Страви", "Напої"), "en": ("Dishes", "Drinks"),
+        }.get(lang, ("Блюда", "Напитки"))
+        items = sorted((i for i in menu.items if i.title != "—"), key=lambda i: (i.position, i.id))
+        for is_drink, label in enumerate(captions):
+            section = [i for i in items if (i.category == ItemCategory.DRINK) == bool(is_drink)]
+            for start in range(0, len(section), 2):
+                page, draw = new_page(label)
+                pair = section[start:start + 2]
+                for row, item in enumerate(pair):
+                    if len(pair) == 1:
+                        top, photo_height, photo_width = 345, 965, width - 2 * margin
+                    else:
+                        top, photo_height, photo_width = 258 + 805 * row, 530, width - 2 * margin
+                    with self._editorial_dish_image(Path(item.image_path), photo_width, photo_height) as food:
+                        image_y = top + (photo_height - food.height) // 2
+                        page.paste(food, (center - food.width // 2, image_y))
+                        caption_y = image_y + food.height + 18
+                    price_y = self._fit_text(
+                        draw, display_dish_title(item.title), (x0, caption_y, x1, top + photo_height + 180),
+                        body, self.CREAM, max_lines=3, align="center",
+                    ) + 10
+                    payment = prices.get(item.id, "")
+                    if payment:
+                        self._fit_text(
+                            draw, payment, (x0, price_y, x1, price_y + 84),
+                            small, self.GOLD, max_lines=2, align="center",
+                        )
+                yield page
+
+        rule_title, rules, note = RULES.get(lang, RULES["ru"])
+        last, draw = new_page(rule_title.capitalize())
+        portrait(last, menu.spread_photo_path, 242, 1090)
+        for index, line in enumerate((*rules, note)):
+            y = 1360 + 100 * index
+            self._fit_text(draw, line, (x0, y, x1, y + 95), small, self.CREAM, max_lines=2, align="center")
+        yield last
+
+    def _render_mobile(self, menu: Menu, directory: Path) -> RenderedFiles:
+        """Compose a tall, reflowed PDF from the saved scenes and dish photos."""
+        pdf_path = directory / f"food_porn_menu_{menu.id}_mobile.pdf"
+        size = (360, 640)  # 9:16; three source pixels per PDF point
+        pdf = canvas.Canvas(str(pdf_path), pagesize=size, pageCompression=1)
+        pdf.setTitle(f"Food_Porn Menu {menu.id} — Mobile")
+        outside_preview = directory / "preview_outside.jpg"
+        inside_preview = directory / "preview_inside.jpg"
+        for index, page in enumerate(self._mobile_pages(menu)):
+            with page:
+                if index < 2:
+                    self._save_preview(page, outside_preview if index == 0 else inside_preview)
+                pdf.drawImage(self._pdf_jpeg(page, quality=89), 0, 0, width=size[0], height=size[1])
+                pdf.showPage()
+        pdf.save()
         return RenderedFiles(outside_preview, inside_preview, pdf_path)
 
     def _new_page(self) -> Image.Image:
@@ -1092,7 +1233,7 @@ class BookletRenderer:
                 return ImageFont.truetype(str(candidate), size=size)
         return ImageFont.load_default(size=size)
 
-    def _fit_text(self, draw: ImageDraw.ImageDraw, text: str, box: tuple[int, int, int, int], font: ImageFont.ImageFont, fill: tuple[int, int, int], max_lines: int = 2, *, align: str = "left") -> None:
+    def _fit_text(self, draw: ImageDraw.ImageDraw, text: str, box: tuple[int, int, int, int], font: ImageFont.ImageFont, fill: tuple[int, int, int], max_lines: int = 2, *, align: str = "left") -> int:
         x1, y1, x2, y2 = box
         words = text.split()
         lines: list[str] = []
@@ -1121,6 +1262,7 @@ class BookletRenderer:
             else:
                 draw.text((x1, y1), line, font=font, fill=fill)
             y1 += line_height
+        return y1
 
     def _center_text(self, draw: ImageDraw.ImageDraw, text: str, center_x: int, y: int, font: ImageFont.ImageFont, fill: tuple[int, int, int]) -> None:
         bbox = draw.textbbox((0, 0), text, font=font)

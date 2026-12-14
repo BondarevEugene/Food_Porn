@@ -55,3 +55,8 @@
 .storage-local-flag{display:inline-flex;align-items:center;gap:8px;min-height:44px;width:fit-content;cursor:pointer}
 .storage-local-flag input{width:20px;height:20px;accent-color:#9ccead}
 .storage-delete-preview{max-height:30vh;overflow:auto;overflow-wrap:anywhere;padding-left:20px}
+
+.menu-order-steps{display:grid;gap:.4rem;margin:1rem 0}
+.menu-order-steps dt{font-weight:700;margin-top:.6rem}
+.menu-order-steps dd{margin:0;overflow-wrap:anywhere}
+.menu-order-steps small{display:block;opacity:.8;margin-top:.25rem}

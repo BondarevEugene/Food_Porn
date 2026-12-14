@@ -51,6 +51,7 @@ async def test_consent_is_explicit_stale_buttons_fail_and_approval_queues_once(t
         repo = MenuRepository(s)
         m = await repo.create(c, meal_period="breakfast", visual_style="light")
         mid = m.id
+        await repo.set_premium_preferences(mid, output_format="a4")
         await repo.set_photos(mid, cover="c.jpg", spread="s.jpg",
                               cover_file_id="c1", spread_file_id="s1")
         await repo.add_item(menu_id=mid, category=ItemCategory.MAIN, position=1, title="Омлет")
@@ -63,7 +64,10 @@ async def test_consent_is_explicit_stale_buttons_fail_and_approval_queues_once(t
         await handlers.confirm_generation(callback, action, state, factory, pipeline)
 
     async def request():
-        await click(handlers.MenuAction(action="generate", menu_id=mid))
+        async with factory() as session:
+            m = await MenuRepository(session).get(mid, full=True)
+            signature = handlers._review_signature(m)
+        await click(handlers.MenuAction(action="approve_order", menu_id=mid, category=signature))
         notice = callback.message.answer.await_args
         assert "OpenAI" in notice.args[0]
         return handlers.MenuAction.unpack(notice.kwargs["reply_markup"].inline_keyboard[0][0].callback_data)

@@ -30,10 +30,16 @@ from app.database.models import (
     AppSetting,
     Base,
     Customer,
+    FileKind,
+    GeneratedFile,
+    GenerationStatus,
+    ItemCategory,
     Language,
     Menu,
+    MenuItem,
     MenuStatus,
     WallpaperOrder,
+    WayForPayPayment,
 )
 from app.miniapp import api, auth
 from app.services.admin_access import crm_url, has_admin_access
@@ -796,7 +802,7 @@ async def test_local_storage_files_are_owner_only(crm, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_local_print_delete_requires_owner_confirmation_and_finished_menu(crm, tmp_path):
+async def test_local_print_delete_protects_completed_menu_without_verified_archive(crm, tmp_path):
     await seed(crm)
     crm.settings.storage_root = tmp_path / "volume"
     for identifier in (1, 4):
@@ -809,43 +815,41 @@ async def test_local_print_delete_requires_owner_confirmation_and_finished_menu(
     recipe.write_bytes(b"recipe")
     endpoint = "/crm/api/storage/local"
     inventory = (await crm.client.get(endpoint, headers=signed())).json()
-    revs = {row["path"]: row["delete_revision"] for row in inventory["items"]}
-    assert revs[exact]
-    assert revs["generated/4/food_porn_menu_4_A3_print.pdf"] is None
-    assert revs["generated/1/recipes.pdf"] is None
+    assert inventory["archive"] == {"status": "restore_unverified", "verified_files": 0}
+    rows = {row["path"]: row for row in inventory["items"]}
+    assert rows[exact]["archive_status"] == "restore_unverified"
+    assert rows[exact]["delete_revision"] is None
+    assert rows["generated/4/food_porn_menu_4_A3_print.pdf"]["delete_revision"] is None
+    assert rows["generated/1/recipes.pdf"]["delete_revision"] is None
+    direct_rev = router.local_storage.inventory(crm.settings.storage_root, search=exact)["items"][0]["delete_revision"]
+    assert direct_rev
 
-    payload = {"path": exact, "revision": revs[exact], "confirmation": "УДАЛИТЬ"}
+    payload = {"path": exact, "revision": direct_rev, "confirmation": "УДАЛИТЬ"}
     url = endpoint + "/delete"
     assert (await crm.client.post(url, json=payload)).status_code == 401
     assert (await crm.client.post(url, json=payload, headers=signed(51, username="VipPerson"))).status_code == 403
     assert (await crm.client.post(url, json={**payload, "confirmation": ""}, headers=signed())).status_code == 422
     assert (await crm.client.post(url, json={**payload, "path": "generated/1/recipes.pdf"},
                                   headers=signed())).status_code == 423
-    assert (await crm.client.post(url, json={**payload, "path": "generated/4/food_porn_menu_4_A3_print.pdf"},
-                                  headers=signed())).status_code == 423
-    assert (await crm.client.post(url, json={**payload, "revision": "0" * 64},
-                                  headers=signed())).status_code == 409
-    assert pdf.is_file()
     result = await crm.client.post(url, json=payload, headers=signed())
-    assert result.status_code == 200
-    assert result.json() == {"deleted": 1, "reclaimed_bytes": 8}
-    assert not pdf.exists()
+    assert result.status_code == 423
+    assert "из архива не проверено" in result.json()["detail"]
+    assert pdf.read_bytes() == b"test PDF"
     assert recipe.read_bytes() == b"recipe"
-    assert (await crm.client.post(url, json=payload, headers=signed())).status_code == 409
     async with crm.factory() as session:
         menu = await session.get(Menu, 1)
         assert menu.is_paid and menu.status == MenuStatus.COMPLETED
         rows = list(await session.scalars(select(Audit).where(Audit.action == "storage.local.delete_print")))
-        assert len(rows) == 1 and rows[0].details == {"menu_id": 1}
+        assert rows == []
 
 
 @pytest.mark.asyncio
-async def test_bulk_local_print_delete_reports_stale_and_preserves_protected_files(crm, tmp_path):
+async def test_bulk_local_delete_protects_all_unverified_formats(crm, tmp_path):
     await seed(crm)
     crm.settings.storage_root = tmp_path / "volume"
     files = {}
-    for number in (1, 2, 3, 4):
-        key = f"generated/{number}/food_porn_menu_{number}_A3_print.pdf"
+    for number, fmt in enumerate(("A3_print", "A4_home", "mobile"), start=1):
+        key = f"generated/{number}/food_porn_menu_{number}_{fmt}.pdf"
         full = crm.settings.storage_root / key
         full.parent.mkdir(parents=True)
         full.write_bytes(b"PDF proof")
@@ -853,8 +857,9 @@ async def test_bulk_local_print_delete_reports_stale_and_preserves_protected_fil
     base = "/crm/api/storage/local"
     endpoint = base + "/delete-bulk"
     inventory = await crm.client.get(base, headers=signed())
-    versions = {item["path"]: item["delete_revision"] for item in inventory.json()["items"]}
-    targets = [{"path": key, "revision": versions[key] or "9" * 64} for key, _ in files.values()]
+    assert all(item["archive_status"] == "restore_unverified" and item["delete_revision"] is None
+               for item in inventory.json()["items"])
+    targets = [{"path": key, "revision": "9" * 64} for key, _ in files.values()]
     payload = {"files": targets, "confirmation": "УДАЛИТЬ"}
     assert (await crm.client.post(endpoint, json=payload)).status_code == 401
     assert (await crm.client.post(endpoint, json=payload, headers=signed(51, username="VipPerson"))).status_code == 403
@@ -865,17 +870,158 @@ async def test_bulk_local_print_delete_reports_stale_and_preserves_protected_fil
                                   headers=signed())).status_code == 422
     rejected = [targets[0], {"path": "uploads/1/photo.jpg", "revision": "9" * 64}]
     assert (await crm.client.post(endpoint, json={**payload, "files": rejected}, headers=signed())).status_code == 423
-    assert all(full.is_file() for _, full in files.values())
 
-    files[3][1].write_bytes(b"New version of menu")
     response = await crm.client.post(endpoint, json=payload, headers=signed())
     assert response.status_code == 200
     result = response.json()
-    assert result["deleted"] == 2 and result["reclaimed_bytes"] == 18
-    assert [row["path"] for row in result["skipped"]] == [files[3][0], files[4][0]]
-    assert not files[1][1].exists() and not files[2][1].exists()
-    assert files[3][1].read_bytes() == b"New version of menu"
-    assert files[4][1].is_file()
+    assert result["deleted"] == 0 and result["reclaimed_bytes"] == 0
+    assert [row["path"] for row in result["skipped"]] == [key for key, _ in files.values()]
+    assert all(full.read_bytes() == b"PDF proof" for _, full in files.values())
+
+
+async def menu_order_assets(crm, tmp_path, number, *, outside=False):
+    crm.settings.storage_root = tmp_path / "volume"
+    root = tmp_path / "outside" if outside else crm.settings.generated_dir / str(number)
+    root.mkdir(parents=True)
+    names = ("menu.pdf", "recipes.pdf")
     async with crm.factory() as session:
-        rows = list(await session.scalars(select(Audit).where(Audit.action == "storage.local.delete_print")))
-        assert {row.details["menu_id"] for row in rows} == {1, 2}
+        for file_kind, name in zip((FileKind.PRINT_PDF, FileKind.RECIPE_SHEET), names, strict=True):
+            file = root / name
+            file.write_bytes(b"%PDF-" + b"X" * 1024)
+            session.add(GeneratedFile(menu_id=number, kind=file_kind, path=str(file)))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_crm_menu_resend_only_verified_existing_files(crm, tmp_path, monkeypatch):
+    await seed(crm)
+    await menu_order_assets(crm, tmp_path, 1)
+    bot = SimpleNamespace(send_media_group=AsyncMock(return_value=[]))
+    pipeline = SimpleNamespace(retry=AsyncMock(return_value=True))
+    monkeypatch.setattr(main.app.state, "bot", bot, raising=False)
+    monkeypatch.setattr(main.app.state, "pipeline", pipeline, raising=False)
+    route = "/crm/api/orders/menu/1"
+    data = {"action": "resend", "confirmation": "ОТПРАВИТЬ"}
+    vip = signed(51, username="VipPerson")
+    assert (await crm.client.get(route)).status_code == 401
+    assert (await crm.client.get(route, headers=vip)).status_code == 403
+    assert (await crm.client.post(route+"/action", headers=vip, json=data)).status_code == 403
+    assert (await crm.client.get("/crm/api/orders/menu/999", headers=signed())).status_code == 404
+    details = (await crm.client.get(route, headers=signed())).json()
+    assert details["payment"]["kind"] == "cash"
+    assert details["production"]["status"] == "completed"
+    assert details["delivery"]["status"] == "unverified"
+    assert details["actions"] == {"resend": True, "retry": False}
+    assert "storage_root" not in str(details) and str(tmp_path) not in str(details)
+    blocked = await crm.client.post(route+"/action", headers=signed(), json={**data, "chat_id": 42})
+    assert blocked.status_code == 422
+    assert (await crm.client.post(route+"/action", headers=signed(), json={
+        **data, "confirmation": "ПОВТОРИТЬ",
+    })).status_code == 422
+    assert bot.send_media_group.await_count == 0
+
+    result = await crm.client.post(route+"/action", headers=signed(), json=data)
+    assert result.status_code == 200 and result.json()["result"] == "sent"
+    sent = bot.send_media_group.await_args.kwargs
+    assert sent["chat_id"] == 10 and len(sent["media"]) == 2
+    assert [document.media.path.name for document in sent["media"]] == ["menu.pdf", "recipes.pdf"]
+    assert (await crm.client.post(route+"/action", headers=signed(), json=data)).status_code == 409
+    bot.send_media_group.assert_awaited_once()
+    pipeline.retry.assert_not_awaited()
+    details = (await crm.client.get(route, headers=signed())).json()
+    assert details["delivery"]["status"] == "sent"
+    assert details["delivery"]["confirmed_at"]
+
+
+@pytest.mark.asyncio
+async def test_crm_menu_resend_rejects_files_outside_order_storage(crm, tmp_path, monkeypatch):
+    await seed(crm)
+    await menu_order_assets(crm, tmp_path, 1, outside=True)
+    bot = SimpleNamespace(send_media_group=AsyncMock())
+    monkeypatch.setattr(main.app.state, "bot", bot, raising=False)
+    response = await crm.client.post("/crm/api/orders/menu/1/action", headers=signed(),
+                                     json={"action": "resend", "confirmation": "ОТПРАВИТЬ"})
+    assert response.status_code == 409
+    bot.send_media_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_crm_menu_retry_keeps_order_and_rejects_active_leases(crm, monkeypatch):
+    await seed(crm)
+    async with crm.factory() as session:
+        menu = await session.get(Menu, 4)
+        menu.status = MenuStatus.FAILED
+        menu.cover_photo_path = "/not-accessed/cover.jpg"
+        menu.spread_photo_path = "/not-accessed/spread.jpg"
+        menu.processing_lease_until = datetime.now(UTC) + router.menu_operations.ACTION_COOLDOWN
+        session.add(MenuItem(menu_id=4, generation_status=GenerationStatus.PENDING,
+                             category=ItemCategory.MAIN, position=1, title="Блюдо"))
+        await session.commit()
+
+    pipeline = SimpleNamespace(retry=AsyncMock(return_value=True))
+    bot = SimpleNamespace(send_media_group=AsyncMock())
+    monkeypatch.setattr(main.app.state, "bot", bot, raising=False)
+    monkeypatch.setattr(main.app.state, "pipeline", pipeline, raising=False)
+    route = "/crm/api/orders/menu/4"
+    payload = {"action": "retry", "confirmation": "ПОВТОРИТЬ"}
+    assert (await crm.client.post(route+"/action", headers=signed(), json=payload)).status_code == 409
+    pipeline.retry.assert_not_awaited()
+    async with crm.factory() as session:
+        menu = await session.get(Menu, 4)
+        menu.processing_lease_until = None
+        await session.commit()
+    details = (await crm.client.get(route, headers=signed())).json()
+    assert details["production"]["stage"] == "images"
+    assert details["actions"] == {"retry": True, "resend": False}
+    response = await crm.client.post(route+"/action", headers=signed(), json=payload)
+    assert response.json() == {"result": "queued"}
+    pipeline.retry.assert_awaited_once_with(4, 10)
+    assert (await crm.client.post(route+"/action", headers=signed(), json=payload)).status_code == 409
+    assert pipeline.retry.await_count == 1
+    bot.send_media_group.assert_not_awaited()
+    async with crm.factory() as session:
+        menu = await session.get(Menu, 4)
+        assert not menu.is_paid and menu.payment_id is None and menu.status == MenuStatus.QUEUED
+
+
+@pytest.mark.asyncio
+async def test_crm_menu_resend_never_duplicates_pending_wayforpay_delivery(crm, tmp_path, monkeypatch):
+    await seed(crm)
+    await menu_order_assets(crm, tmp_path, 1)
+    bot = SimpleNamespace(send_media_group=AsyncMock())
+    monkeypatch.setattr(main.app.state, "bot", bot, raising=False)
+    async with crm.factory() as session:
+        menu = await session.get(Menu, 1)
+        menu.payment_system, menu.payment_id, menu.status = "wayforpay", "menu-1", MenuStatus.PAID
+        session.add(WayForPayPayment(
+            telegram_user_id=10, product="menu", reference_id="1", order_reference=menu.payment_id,
+            checkout_token="sample", amount=Decimal("100"), currency="UAH", description="synthetic set",
+            status="approved", test_mode=False, grants_entitlement=True, delivery_due_at=datetime.now(UTC),
+        ))
+        await session.commit()
+    route = "/crm/api/orders/menu/1"
+    details = (await crm.client.get(route, headers=signed())).json()
+    assert details["delivery"]["status"] == "scheduled"
+    assert details["actions"]["resend"] is False
+    response = await crm.client.post(route+"/action", headers=signed(),
+                                     json={"action": "resend", "confirmation": "ОТПРАВИТЬ"})
+    assert response.status_code == 409
+    bot.send_media_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_crm_menu_timeout_requires_telegram_check_and_no_automatic_resend(crm, tmp_path, monkeypatch):
+    await seed(crm)
+    await menu_order_assets(crm, tmp_path, 1)
+    bot = SimpleNamespace(send_media_group=AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr(main.app.state, "bot", bot, raising=False)
+    route = "/crm/api/orders/menu/1"
+    payload = {"action": "resend", "confirmation": "ОТПРАВИТЬ"}
+    response = await crm.client.post(route+"/action", headers=signed(), json=payload)
+    assert response.status_code == 502
+    details = (await crm.client.get(route, headers=signed())).json()
+    assert details["delivery"]["status"] == "check_telegram"
+    assert details["delivery"]["confirmed_at"] is None
+    assert details["actions"]["resend"] is False
+    assert (await crm.client.post(route+"/action", headers=signed(), json=payload)).status_code == 409
+    bot.send_media_group.assert_awaited_once()

@@ -111,6 +111,7 @@ class Menu(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(50), default="draft", nullable=False)
     meal_period: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     visual_style: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    output_format: Mapped[str | None] = mapped_column(String(12), nullable=True)
     selection_mode: Mapped[str] = mapped_column(String(12), default="manual", nullable=False)
     selected_cuisine: Mapped[str | None] = mapped_column(String(30), nullable=True)
     servings: Mapped[int] = mapped_column(Integer, default=2, nullable=False)

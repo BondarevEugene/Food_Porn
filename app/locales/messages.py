@@ -16,7 +16,7 @@ from app.database.models import Language
 
 MESSAGES: dict[str, dict[str, str]] = {
     "uk": {
-        "welcome": "Вітаємо у Food_Porn — сервісі створення персонального меню формату A3. Як до вас звертатися?",
+        "welcome": "Вітаємо у Food_Porn — сервісі створення персональних меню. Як до вас звертатися?",
         "welcome_back": "Раді бачити вас знову, {name}! Що зробимо?",
         "ask_phone": "Натисніть кнопку нижче, щоб безпечно поділитися номером телефону.",
         "share_phone": "📱 Поділитися номером",
@@ -45,7 +45,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "restart_photos": "🖼 Замінити фото",
         "queued": "Замовлення прийнято. Генерація зображень і макета може тривати кілька хвилин. Я надішлю результат сюди.",
         "already_queued": "Це меню вже створюється.",
-        "render_done": "Готово! Нижче два прев’ю та PDF A3 для друку.",
+        "render_done": "Готово! Нижче два прев’ю та PDF у вибраному форматі.",
         "render_failed": "Генерацію зупинено: одне із зображень не створено. Порожній PDF не сформовано. Натисніть кнопку нижче, щоб повторити лише відсутні зображення.",
         "quota_exhausted": "На балансі OpenAI API немає кредитів. Генерацію зупинено після першої відмови — зайві запити не надсилаються. Поповніть API-баланс і натисніть «Повторити генерацію».",
         "retry_generation": "🔄 Повторити генерацію",
@@ -71,7 +71,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "classic_author": "Jane Austen · Pride and Prejudice",
     },
     "ru": {
-        "welcome": "Добро пожаловать в Food_Porn — сервис персональных меню формата A3. Как к вам обращаться?",
+        "welcome": "Добро пожаловать в Food_Porn — сервис персональных меню. Как к вам обращаться?",
         "welcome_back": "Рады видеть вас снова, {name}! Что сделаем?",
         "ask_phone": "Нажмите кнопку ниже, чтобы безопасно поделиться номером телефона.",
         "share_phone": "📱 Поделиться номером",
@@ -100,7 +100,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "restart_photos": "🖼 Заменить фото",
         "queued": "Заказ принят. Генерация изображений и макета может занять несколько минут. Я пришлю результат сюда.",
         "already_queued": "Это меню уже создаётся.",
-        "render_done": "Готово! Ниже два превью и PDF A3 для печати.",
+        "render_done": "Готово! Ниже два превью и PDF в выбранном формате.",
         "render_failed": "Генерация остановлена: одно из изображений не создано. Пустой PDF не сформирован. Нажмите кнопку ниже, чтобы повторить только отсутствующие изображения.",
         "quota_exhausted": "На балансе OpenAI API нет кредитов. Генерация остановлена после первого отказа — лишние запросы не отправляются. Пополните API-баланс и нажмите «Повторить генерацию».",
         "retry_generation": "🔄 Повторить генерацию",
@@ -126,7 +126,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "classic_author": "Jane Austen · Pride and Prejudice",
     },
     "en": {
-        "welcome": "Welcome to Food_Porn — a service for personalized A3 menus. What is your name?",
+        "welcome": "Welcome to Food_Porn — a service for personalized menus. What is your name?",
         "welcome_back": "Welcome back, {name}! What shall we make?",
         "ask_phone": "Tap the button below to securely share your phone number.",
         "share_phone": "📱 Share phone number",
@@ -155,7 +155,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "restart_photos": "🖼 Replace photos",
         "queued": "Order accepted. Creating the images and layout may take several minutes. I will send the result here.",
         "already_queued": "This menu is already being created.",
-        "render_done": "Done! Here are two previews and the print-ready A3 PDF.",
+        "render_done": "Done! Here are two previews and the PDF in your selected format.",
         "render_failed": "Generation stopped because an image is missing. No empty PDF was produced. Use the button below to retry only the missing images.",
         "quota_exhausted": "The OpenAI API project has no credits. Generation stopped after the first refusal, so no extra requests were sent. Add API credit and tap Retry generation.",
         "retry_generation": "🔄 Retry generation",

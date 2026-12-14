@@ -20,7 +20,7 @@ def test_menu_lux_has_one_primary_action_per_step():
         (_menu(), "bulk_items"),
         (_menu(dishes=2), "req_cover"),
         (_menu(dishes=2, cover=True), "req_spread"),
-        (_menu(dishes=2, cover=True, spread=True), "generate"),
+        (_menu(dishes=2, cover=True, spread=True), "review_order"),
     ]:
         buttons = build_dashboard_kb(menu).inline_keyboard
         assert len(buttons) <= 4
