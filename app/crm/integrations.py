@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -228,7 +229,10 @@ async def fetch_report(provider: str, config: dict, credentials: dict, days: int
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             if provider == "meta":
-                return await fetch_meta(client, config, credentials, days)
+                from app.crm.instagram_ads import fetch_instagram
+
+                async with asyncio.timeout(25):
+                    return await fetch_instagram(client, config, credentials, days)
             return await fetch_google(client, config, credentials, days)
-    except httpx.HTTPError as exc:
-        raise ProviderError("Рекламный API недоступен. Повторите синхронизацию позже.") from exc
+    except (TimeoutError, httpx.HTTPError) as exc:
+        raise ProviderError("Рекламный API не ответил вовремя. Попробуйте меньший период.") from exc

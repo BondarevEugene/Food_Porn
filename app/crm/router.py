@@ -889,6 +889,32 @@ async def update_advertising_draft(code: str, payload: AdDraftDetails, identity:
     return {"saved": True}
 
 
+class InstagramAdBinding(Payload):
+    ad_id: str = Field(pattern=r"^[0-9]{4,30}$")
+
+
+@router.put("/api/ads/drafts/{code}/instagram")
+async def bind_instagram_ad(code: str, payload: InstagramAdBinding, identity: Identity):
+    require_owner(identity)
+    if not ad_drafts.CODE.fullmatch(code):
+        raise HTTPException(404, "Ссылка не найдена")
+    async with async_session_maker() as session:
+        row = await session.get(AdDraft, code, with_for_update=True)
+        if row is None or row.channel != "instagram" or row.product not in ("menu", "kids_menu"):
+            raise HTTPException(404, "Нужна ссылка Instagram для меню")
+        if row.meta_ad_id == payload.ad_id:
+            return {"saved": True}
+        if row.archived or row.meta_ad_id is not None:
+            raise HTTPException(409, "Связь уже зафиксирована. Для другого объявления создайте новую ссылку.")
+        row.meta_ad_id = payload.ad_id
+        service.audit(session, identity["actor"], "ads.instagram_linked", {"code": code, "ad_id": payload.ad_id})
+        try:
+            await session.commit()
+        except IntegrityError as exc:
+            raise HTTPException(409, "У объявления уже есть отдельная ссылка") from exc
+    return {"saved": True}
+
+
 @router.post("/api/ads/drafts/{code}/archive")
 async def archive_advertising_draft(code: str, identity: Identity):
     require_owner(identity)

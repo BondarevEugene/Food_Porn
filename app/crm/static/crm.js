@@ -121,9 +121,9 @@
   function finance(data){const [stats,expenses,ledger,calendar]=data;const ai=stats.ai_costs||{};const actions=`${state.owner?'<button class="secondary" data-action="openai-sync">⇄ Сверить OpenAI</button>':''}<button class="primary" data-action="expense">+ Добавить расход</button>`;return heading('Коммерческие оплаты, расходы и журнал ledger.',actions)+calendarSelector()+calendarSummary(calendar)+`<div class="cards">${card('Выручка UAH',num(stats.revenue_uah)+'<span class="unit">UAH</span>','По дате подтверждённой оплаты',true)}${card('Все расходы',num(stats.expenses_total_uah||0)+'<span class="unit">UAH</span>',`${num(ai.operations||0)} AI-операций`)}${card('Учётный результат UAH',num(stats.balance_uah)+'<span class="unit">UAH</span>','Выручка минус ручные и AI-расходы')}${card('OpenAI',num(ai.effective_uah||0)+'<span class="unit">UAH</span>',ai.source==='openai_actual'?'Фактический счёт OpenAI':'Локальная оценка')}</div><div class="note">OpenAI: локальная детализация ${num(ai.estimated_usd||0)} USD / ${num(ai.estimated_uah||0)} UAH; фактически импортировано ${num(ai.actual_usd||0)} USD / ${num(ai.actual_uah||0)} UAH. В итог включается фактическая сумма, а до синхронизации — локальная оценка. ${Object.entries(stats.expenses).filter(([currency])=>currency!=='UAH').map(([currency,value])=>`Ручные расходы ${currency}: ${num(value)}.`).join(' ')}</div><section class="panel"><div class="panel-head"><div><h2>Ручные расходы</h2><p>Аннулирование сохраняет исходную запись и причину</p></div></div>${table(['Дата','Категория / описание','Сумма','Состояние'],expenses.items.map(row=>`<tr><td>${date(row.date)}</td><td class="wrap">${esc(row.description)}<small>${esc(row.category)} · ${esc(row.created_by)}</small></td><td>${num(row.amount)} ${esc(row.currency)}</td><td>${row.voided?'<span class="badge red">Аннулирован</span><small>'+esc(row.void_reason)+'</small>':`<button class="button small danger" data-action="void" data-id="${esc(row.id)}">Аннулировать</button>`}</td></tr>`))}${pager(expenses)}</section><section class="panel"><div class="panel-head"><div><h2>Ledger · последние транзакции</h2><p>Пополнение, удержание, списание и возврат удержания</p></div></div>${ledger.available?`<div class="panel-body stats-inline">Баланс: <b>${num(ledger.balance_minor)} мин. ед.</b> Удержано: <b>${num(ledger.held_minor)} мин. ед.</b><span>В модели ledger валюта не зафиксирована.</span></div>`+table(['Дата','Клиент / ссылка','Тип','Минимальные единицы'],ledger.items.map(row=>`<tr><td>${date(row.date)}</td><td>${esc(row.owner)}<small>${esc(row.reference)}</small></td><td>${esc(row.type)}</td><td>${num(row.amount_minor)}</td></tr>`)):`<div class="empty">Ledger-таблицы пока не созданы. Заказы и учёт расходов работают независимо.</div>`}</section>`;}
   const configFields={meta:[['ad_account_id','Ad Account ID','123456789'],['pixel_id','Pixel ID · необязательно',''],['api_version','Версия Graph API','v24.0']],google_ads:[['customer_id','Customer ID','1234567890'],['login_customer_id','Manager ID · необязательно',''],['client_id','OAuth Client ID',''],['api_version','Версия Google Ads API','v25']]};
   const secretFields={meta:[['access_token','Access Token']],google_ads:[['client_secret','OAuth Client Secret'],['refresh_token','OAuth Refresh Token'],['developer_token','Developer Token · необязательно']]};
-  function advertisingReports(data){return `<div class="note">Синхронизация читает статистику кампаний. Создание рекламы и изменение бюджетов здесь не выполняются. Рекламные расходы не переносятся в журнал автоматически.</div><div class="integration-grid">${['meta','google_ads'].map(provider=>{const item=data.items.find(row=>row.provider===provider)||{config:{},status:'not_configured',enabled:false};const report=item.report;return `<section class="panel"><div class="panel-body"><div class="integration-title"><div class="provider-heading"><span class="provider-icon">${provider==='meta'?'∞':'G'}</span><div><h2>${provider==='meta'?'Meta Ads':'Google Ads'}</h2><p class="sub">${provider==='meta'?'Facebook / Instagram':'Поиск и рекламная сеть'}</p></div></div>${badge(item.status)}</div><form data-form="integration" data-provider="${provider}"><div class="form-grid">${configFields[provider].map(([key,label,placeholder])=>`<div><label>${label}</label><input name="${key}" value="${esc(item.config[key]||(['api_version'].includes(key)?placeholder:''))}" placeholder="${placeholder}" ${!state.owner?'disabled':''}></div>`).join('')}${secretFields[provider].map(([key,label])=>`<div class="full"><label>${label}</label><input type="password" autocomplete="new-password" name="${key}" placeholder="${item.credentials_saved?'Ключ сохранён · оставьте пустым, чтобы сохранить':'Введите ключ'}" ${!state.owner?'disabled':''}></div>`).join('')}<label class="check full"><input type="checkbox" name="enabled" ${item.enabled?'checked':''} ${!state.owner?'disabled':''}>Интеграция включена</label></div>${state.owner?'<div class="form-footer"><button class="primary" type="submit">Сохранить</button><button class="secondary" type="button" data-action="sync" data-provider="'+provider+'">Проверить и синхронизировать</button></div>':'<p class="sub">API-ключами управляет владелец из ADMIN_TELEGRAM_IDS.</p>'}</form>${item.last_error?'<div class="note warning" style="margin-top:18px">'+esc(item.last_error)+'</div>':''}<p class="field-help" style="margin-top:14px">Последняя проверка: ${item.last_checked_at?esc(new Date(item.last_checked_at).toLocaleString('ru-RU')):'не выполнялась'}. Ключи зашифрованы и не возвращаются в браузер.</p>${report?`<div class="stats-inline"><span>${esc(report.account)}</span><span>${esc(report.since)} — ${esc(report.until)}</span><span>Расход: <b>${num(report.campaigns.reduce((sum,row)=>sum+Number(row.spend),0))} ${esc(report.currency)}</b></span></div>${report.truncated?'<div class="note warning">Отчёт ограничен первыми 5000 кампаниями.</div>':''}${table(['Кампания','Расход','Клики / показы','Конверсии'],report.campaigns.map(row=>`<tr><td class="wrap">${esc(row.name)}<small>${esc(row.id)}</small></td><td>${num(row.spend)} ${esc(row.currency)}</td><td>${num(row.clicks)} / ${num(row.impressions)}</td><td>${num(row.conversions)}</td></tr>`))}`:''}</div></section>`;}).join('')}</div>`;}
+  function advertisingReports(data,providers=['meta','google_ads']){return `<div class="note">Синхронизация читает статистику кампаний. Создание рекламы и изменение бюджетов здесь не выполняются. Рекламные расходы не переносятся в журнал автоматически.</div><div class="integration-grid">${providers.map(provider=>{const item=data.items.find(row=>row.provider===provider)||{config:{},status:'not_configured',enabled:false};const report=item.report?.scope==='instagram'?null:item.report;return `<section class="panel"><div class="panel-body"><div class="integration-title"><div class="provider-heading"><span class="provider-icon">${provider==='meta'?'∞':'G'}</span><div><h2>${provider==='meta'?'Подключить Instagram Ads':'Google Ads'}</h2><p class="sub">${provider==='meta'?'Рекламный кабинет Meta · только чтение':'Поиск и рекламная сеть'}</p></div></div>${badge(item.status)}</div><form data-form="integration" data-provider="${provider}"><div class="form-grid">${configFields[provider].map(([key,label,placeholder])=>`<div><label>${label}</label><input name="${key}" value="${esc(item.config[key]||(['api_version'].includes(key)?placeholder:''))}" placeholder="${placeholder}" ${!state.owner?'disabled':''}></div>`).join('')}${secretFields[provider].map(([key,label])=>`<div class="full"><label>${label}</label><input type="password" autocomplete="new-password" name="${key}" placeholder="${item.credentials_saved?'Ключ сохранён · оставьте пустым, чтобы сохранить':'Введите ключ'}" ${!state.owner?'disabled':''}></div>`).join('')}<label class="check full"><input type="checkbox" name="enabled" ${item.enabled?'checked':''} ${!state.owner?'disabled':''}>Интеграция включена</label></div>${state.owner?'<div class="form-footer"><button class="primary" type="submit">Сохранить</button><button class="secondary" type="button" data-action="sync" data-provider="'+provider+'">Проверить и синхронизировать</button></div>':'<p class="sub">API-ключами управляет владелец из ADMIN_TELEGRAM_IDS.</p>'}</form>${item.last_error?'<div class="note warning" style="margin-top:18px">'+esc(item.last_error)+'</div>':''}<p class="field-help" style="margin-top:14px">Последняя проверка: ${item.last_checked_at?esc(new Date(item.last_checked_at).toLocaleString('ru-RU')):'не выполнялась'}. Ключи зашифрованы и не возвращаются в браузер.</p>${report?`<div class="stats-inline"><span>${esc(report.account)}</span><span>${esc(report.since)} — ${esc(report.until)}</span><span>Расход: <b>${num(report.campaigns.reduce((sum,row)=>sum+Number(row.spend),0))} ${esc(report.currency)}</b></span></div>${report.truncated?'<div class="note warning">Отчёт ограничен первыми 5000 кампаниями.</div>':''}${table(['Кампания','Расход','Клики / показы','Конверсии'],report.campaigns.map(row=>`<tr><td class="wrap">${esc(row.name)}<small>${esc(row.id)}</small></td><td>${num(row.spend)} ${esc(row.currency)}</td><td>${num(row.clicks)} / ${num(row.impressions)}</td><td>${num(row.conversions)}</td></tr>`))}`:''}</div></section>`;}).join('')}</div>`;}
   const adProducts={menu:'Подарочное меню',kids_menu:'Детское меню',gift:'Карта желаний',video:'Видеоистория',little_legend:'Персональная сказка'};
-  const adChannels={telegram:'Telegram',instagram:'Instagram',facebook:'Facebook',google:'Google',other:'Другая площадка'};
+  const adChannels={instagram:'Instagram',telegram:'Telegram',facebook:'Facebook',google:'Google',other:'Другая площадка'};
   const adChoice=(labels)=>Object.entries(labels).map(([key,label])=>'<option value="'+esc(key)+'">'+esc(label)+'</option>').join('');
   function adDraftForm(row=null){
     const editing=!!row,value=key=>esc(row?.[key]??'');
@@ -141,12 +141,23 @@
       '<textarea id="ad-note" name="note" maxlength="800" placeholder="Например: показать готовое меню «Школа магии»">'+value('note')+'</textarea></div></div>'+
       '<div class="form-footer"><button class="primary" type="submit">'+(editing?'Сохранить изменения':'Сохранить и получить ссылку')+'</button></div></form>';
   }
-  function adDraftCard(row){
+  function adDraftCard(row, importedAd){
+    const instagramMenu=row.channel==='instagram'&&['menu','kids_menu'].includes(row.product);
+    const binding=instagramMenu?(row.meta_ad_id
+      ?'<p>Объявление Meta: <b>'+esc(importedAd?.name||row.meta_ad_id)+'</b> · ID '+esc(row.meta_ad_id)+'</p>'
+      :row.archived?'':'<details class="ads-bind"><summary>Связать с объявлением Instagram</summary>'+
+        '<form data-form="ig-bind" data-code="'+esc(row.code)+'">'+
+        '<label>Идентификатор объявления из Ads Manager<input name="ad_id" inputmode="numeric" required pattern="[0-9]{4,30}" maxlength="30"></label>'+
+        '<p class="field-help">Укажи ID объявления, не кампании. В это объявление нужно вставить именно эту ссылку. Связь сохраняется один раз.</p>'+
+        '<button class="secondary" type="submit">Связать объявление</button></form></details>'):'';
+
     return '<article class="ad-draft-card"><div class="ad-draft-head"><div><h3>'+esc(row.title)+'</h3>'+
       '<p>'+esc(adProducts[row.product]||row.product)+' · '+esc(adChannels[row.channel]||row.channel)+'</p></div>'+
       '<span class="badge">'+(row.archived?'В архиве':'Черновик')+'</span></div>'+
       '<p><strong>'+esc(num(row.unique_starts))+'</strong> уникальных стартов по ссылке · '+
       (row.budget_uah===null?'без планового бюджета':esc(num(row.budget_uah))+' грн/день по плану')+'</p>'+
+      (instagramMenu?'<p>Подтверждено: <b>'+num(row.approved_orders||0)+'</b> · С оплатой: <b>'+num(row.paid_orders||0)+'</b> · за всё время</p>':'')+
+      binding+
       (row.audience?'<p>Кому: '+esc(row.audience)+'</p>':'')+
       (row.note?'<p class="ad-note">'+esc(row.note)+'</p>':'')+
       (row.link?'<label class="ad-link-label">Ссылка в Telegram<input readonly value="'+esc(row.link)+
@@ -155,24 +166,53 @@
         '<button class="secondary" type="button" data-action="ad-edit" data-code="'+esc(row.code)+'">Редактировать</button>'+
         '<button class="secondary" type="button" data-action="ad-archive" data-code="'+esc(row.code)+'">В архив</button></div>':'')+'</article>';
   }
+  const igPlacements={feed:'Лента',stream:'Лента',story:'Stories',reels:'Reels',explore:'Интересное',explore_home:'Главная «Интересное»',profile_feed:'Лента профиля',profile_reels:'Reels в профиле',search:'Поиск'};
+  function instagramReport(report,linked){
+    if(!report||report.scope!=='instagram')return '<p class="sub">Отчёта Instagram ещё нет. Подключи кабинет и нажми «Проверить и синхронизировать».</p>';
+    const money=value=>esc(num(value))+' '+esc(report.currency);
+    const ads=report.ads||[];
+    const cells=(row)=>'<td>'+money(row.spend)+'</td><td>'+num(row.impressions)+'</td><td>'+num(row.link_clicks)+'</td>';
+    return '<div class="cards">'+card('Расход в Instagram',money(report.spend),'Только данные Meta')+
+      card('Показы',num(report.impressions),'Instagram')+card('Клики по ссылке',num(report.link_clicks),'По данным Meta')+'</div>'+
+      '<p class="field-help">'+esc(report.account)+' · '+esc(report.since)+' — '+esc(report.until)+' · '+esc(report.timezone)+'</p>'+
+      (report.truncated?'<p class="note warning">Отчёт неполный. Выбери более короткий период и обнови данные.</p>':'')+
+      (ads.length?table(['Объявление и места','Расход','Показы','Клики по ссылке','Telegram · за всё время'],ads.slice(0,100).map(ad=>{
+        const draft=linked.get(ad.id);
+        const tg=draft?num(draft.unique_starts)+' стартов · '+num(draft.approved_orders)+' подтверждено · '+num(draft.paid_orders)+' с оплатой':'Не связано';
+        return '<tr><td class="wrap"><b>'+esc(ad.name||ad.id)+'</b><small>'+esc(ad.campaign_name)+' / '+esc(ad.adset_name)+' · ID '+esc(ad.id)+'</small>'+
+          '<details><summary>Разбивка по местам</summary>'+
+          ad.placements.map(p=>'<small>'+esc(igPlacements[p.position]||p.position)+' · '+money(p.spend)+' · '+num(p.impressions)+' показов · '+num(p.link_clicks)+' кликов</small>').join('')+
+          '</details></td>'+cells(ad)+'<td>'+esc(tg)+'</td></tr>';
+      })):'<p>Meta не вернула показов в Instagram за этот период. Это не ошибка подключения.</p>')+
+      (ads.length>100?'<p class="field-help">Показаны первые 100 объявлений по расходу. Итоги относятся ко всему загруженному отчёту.</p>':'');
+  }
   function advertising(data){
     const drafts=data.drafts?.items||[];
-    return heading('Начните с одного продукта и одной ссылки. Подготовка не запускает рекламу.')+
-      '<div class="ads-guide"><article><b>1. Выберите один продукт</b><p>Например, детское меню. Покажите готовый пример, а не все продукты сразу.</p></article>'+
-      '<article><b>2. Возьмите отдельную ссылку</b><p>Для первого теста можно просто добавить ссылку в свой пост или сторис, без платной рекламы.</p></article>'+
-      '<article><b>3. Посмотрите результат</b><p>Mini CRM считает людей, которые запустили бота по ссылке, а не клики, заявки или покупки.</p></article></div>'+
-      '<section class="panel"><div class="panel-body"><h2>Подготовить первый тест</h2><p class="sub">Сохранится только черновик. Ссылка откроет обычное приветствие бота.</p>'+
-      (data.draftsError?'<p role="alert">Черновики временно недоступны. Отчёты и настройки кабинетов по-прежнему доступны, если загружены.</p>':adDraftForm())+
+    const meta=data.integrations.items.find(i=>i.provider==='meta');
+    const ads=new Map((meta?.report?.ads||[]).map(ad=>[ad.id,ad]));
+    const linked=new Map(drafts.filter(row=>row.meta_ad_id).map(row=>[row.meta_ad_id,row]));
+    return heading('Instagram Ads: показы, расходы и заказы из Telegram в одном месте.')+
+      '<section class="panel"><div class="panel-body"><h2>Отчёт по Instagram</h2>'+
+      '<p class="sub">Meta считает показы и клики. Mini CRM считает старты и заказы по отдельной ссылке объявления.</p>'+
+      '<div class="actions">'+period()+'<span class="sub">Период отчёта Meta</span>'+
+      (meta?.enabled?'<button class="secondary" data-action="sync" data-provider="meta">Обновить отчёт</button>':'')+'</div>'+
+      (meta?.last_error?'<p role="alert" class="note warning">'+esc(meta.last_error)+(meta.report?' Показан последний успешный отчёт.':'')+'</p>':'')+
+      instagramReport(meta?.report,linked)+'</div></section>'+
+      (data.integrationsError?'<p role="alert">Не удалось загрузить настройки кабинета.</p>':
+        '<details class="panel ads-advanced" '+(!meta?.enabled?'open':'')+'><summary>Настройки подключения Instagram</summary>'+
+        '<div class="panel-body"><p>Понадобятся ID рекламного кабинета Meta и токен с правом чтения. Не присылай токен в чат.</p>'+
+        '<p><a href="https://adsmanager.facebook.com/" target="_blank" rel="noopener noreferrer">Открыть Ads Manager</a></p>'+
+        advertisingReports(data.integrations,['meta'])+'</div></details>')+
+      '<section class="panel"><div class="panel-body"><h2>Ссылка для объявления или сторис</h2>'+
+      '<p class="sub">Одна ссылка на объявление. Свяжи её с ID объявления и добавь в него как адрес перехода.</p>'+
+      (data.draftsError?'<p role="alert">Ссылки временно недоступны.</p>':adDraftForm())+
       '</div></section>'+
       '<section class="panel"><div class="panel-body"><h2>Черновики и ссылки</h2>'+
       (data.drafts&&!data.drafts.bot_ready?'<p role="status">Бот пока не сообщил имя. Ссылки появятся после подключения рабочего бота.</p>':'')+
-      (!data.draftsError?'<div class="ad-draft-list">'+(drafts.length?drafts.map(adDraftCard).join(''):'<p>Пока нет черновиков. Заполните три поля выше, чтобы получить первую ссылку.</p>')+'</div>':'')+
-      '<p class="field-help">Повторные старты по той же ссылке не увеличивают счётчик. Для сравнения площадок создавайте по черновику на каждую.</p></div></section>'+
-      '<details class="panel ads-advanced" '+(state.adsAdvanced?'open':'')+'><summary>Настройки для специалиста · Meta и Google Ads</summary>'+
-      '<div class="panel-body"><p class="sub">Не нужны для первого теста. Здесь подключаются готовые рекламные кабинеты только для чтения отчётов.</p>'+
-      '<div class="actions" style="margin:.75rem 0">'+period()+'<span class="sub">Период следующей синхронизации</span></div>'+
-      (data.integrationsError?'<p role="alert">Не удалось загрузить настройки кабинетов.</p>':advertisingReports(data.integrations))+
-      '</div></details>';
+      (!data.draftsError?'<div class="ad-draft-list">'+(drafts.length?drafts.map(row=>adDraftCard(row,ads.get(row.meta_ad_id))).join(''):'<p>Пока нет ссылок.</p>')+'</div>':'')+
+      '<p class="field-help">Для меню учитывается последняя подходящая ссылка Instagram за 7 дней до подтверждения заказа. Оплата: WayForPay или Stars, без VIP. Одна ссылка, использованная в нескольких местах, не позволяет разделить заказы по этим местам.</p></div></section>'+
+      (data.integrationsError?'':'<details class="panel ads-advanced" '+(state.adsAdvanced?'open':'')+'><summary>Дополнительно · Google Ads</summary>'+
+        '<div class="panel-body">'+advertisingReports(data.integrations,['google_ads'])+'</div></details>');
   }
   function settings(data){const labels={menu_price_uah:'Меню · UAH',menu_price_stars:'Меню · Telegram Stars',gift_price_stars:'Подарок · Telegram Stars',video_economy_price_uah:'Видео Эконом · UAH',video_cinematic_price_uah:'Видео Кино · UAH',video_premium_price_uah:'Видео Премиум · UAH',usd_exchange_rate:'Курс USD → UAH',price_electronic_uah:'Электронный подарок · базовая цена UAH',price_print_uah:'Печать · базовая цена UAH'};const names={portmone:'Portmone',smtp:'Email / SMTP',openai:'OpenAI',openai_costs:'OpenAI Costs',encryption:'Шифрование'};return heading('Рабочие цены, доступ и состояние сервисов.')+`<div class="cards">${Object.entries(data.services).map(([key,ready])=>card(names[key]||key,ready?'✓':'—',ready?'Настройки присутствуют':'Не настроено')).join('')}</div><div class="panels"><section class="panel"><div class="panel-head"><div><h2>Цены и расчёт</h2><p>Изменения применяются к новым счетам</p></div></div><div class="panel-body"><form data-form="settings"><div class="form-grid">${Object.entries(labels).map(([key,label])=>`<div><label>${label}</label><input name="${key}" type="number" min="${key.includes('stars')?0:key==='usd_exchange_rate'||key.startsWith('video_')?.01:1}" max="${key==='usd_exchange_rate'?10000:100000}" step="${key.includes('stars')||key.startsWith('price_')?1:.01}" value="${esc(data.values[key])}" required></div>`).join('')}</div><div class="note" style="margin-top:18px">В Mini App цена карты желаний в UAH рассчитывается по измеренной стоимости API + 5%. Базовые цены относятся к традиционному сценарию подарка. Stars = 0 отключает коммерческую выдачу новых счетов данного продукта.</div><button class="primary" type="submit">Сохранить цены</button></form></div></section><section class="panel"><div class="panel-head"><div><h2>VIP и доступ к CRM</h2><p>Telegram usernames · регистр не важен</p></div></div><div class="panel-body"><div class="note warning">Пользователи этого списка получают бесплатную генерацию и доступ к CRM. Управление списком и рекламными ключами доступно владельцам по числовому ID.</div><form data-form="vip"><label>Логины через запятую</label><textarea name="names" ${!state.owner?'disabled':''}>${esc(data.vip.join(', '))}</textarea>${state.owner?'<div class="form-footer"><button class="primary">Сохранить VIP</button></div>':''}</form><p class="field-help" style="margin-top:18px">Владельцы ADMIN_TELEGRAM_IDS: ${esc(data.owner_ids.join(', ')||'не заданы')}. Изменяются в .env.</p></div></section></div>`;}
   function audit(data){return heading('Кто и когда изменил настройки, расходы и доступ.')+`<section class="panel">${table(['Время','Пользователь','Действие','Детали'],data.items.map(row=>`<tr><td>${esc(new Date(row.date).toLocaleString('ru-RU'))}</td><td>${esc(row.actor)}</td><td>${esc(row.action)}</td><td class="details">${esc(JSON.stringify(row.details))}</td></tr>`))}${pager(data)}</section>`;}
@@ -777,6 +817,11 @@
         const entries=[...(state.data?.connectionList||[]),data];
         await write('/storage/connections','PUT',{connections:entries});
         toast('Подключение сохранено');await render();return;
+      }
+      if(type==='ig-bind'){
+        if(!window.confirm('Связать эту ссылку с объявлением '+data.ad_id+'? Позже изменить связь нельзя.'))return;
+        await write('/ads/drafts/'+encodeURIComponent(form.dataset.code)+'/instagram','PUT',{ad_id:data.ad_id});
+        toast('Связь сохранена. Теперь вставь ссылку в объявление.');await render();return;
       }
       if(type==='ad-draft'){
         const code=form.dataset.code;

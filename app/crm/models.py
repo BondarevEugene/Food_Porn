@@ -6,7 +6,19 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Numeric, String, Text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -61,6 +73,7 @@ class AdDraft(CRMBase):
     title: Mapped[str] = mapped_column(String(100))
     product: Mapped[str] = mapped_column(String(24))
     channel: Mapped[str] = mapped_column(String(24))
+    meta_ad_id: Mapped[str | None] = mapped_column(String(30), unique=True, index=True)
     audience: Mapped[str] = mapped_column(String(160), default="")
     budget_uah: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     note: Mapped[str] = mapped_column(String(800), default="")
@@ -72,14 +85,28 @@ class AdDraft(CRMBase):
 
 class AdStart(CRMBase):
     __tablename__ = "crm_ad_starts"
+    __table_args__ = (Index("ix_crm_ad_starts_lookup", "lookup_hash", "last_started_at"),)
 
     code: Mapped[str] = mapped_column(
         String(24), ForeignKey("crm_ad_drafts.code", ondelete="CASCADE"), primary_key=True,
     )
     visitor_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    lookup_hash: Mapped[str | None] = mapped_column(String(64))
+    last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC),
     )
+
+
+class AdMenuAttribution(CRMBase):
+    __tablename__ = "crm_ad_menu_attributions"
+
+    # The production migration adds the FK across the two metadata registries.
+    menu_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(
+        ForeignKey("crm_ad_drafts.code", ondelete="CASCADE"), index=True,
+    )
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class CustomerNote(CRMBase):
