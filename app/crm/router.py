@@ -9,13 +9,14 @@ import secrets
 import shutil
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from html import escape
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
 from aiogram.types import FSInputFile, InputMediaDocument
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
@@ -100,19 +101,46 @@ class IntegrationUpdate(Payload):
     clear_credentials: bool = False
 
 
-@router.get("/entry/{ticket}", include_in_schema=False)
-async def crm_telegram_entry(ticket: str, request: Request):
-    """Consume a private-chat login ticket and establish a signed CRM session.
+_ENTRY_HEADERS = {
+    "Cache-Control": "no-store, private",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow",
+    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'self'; style-src 'unsafe-inline'",
+}
 
-    Telegram WebApp initData remains the first option. This path is a fallback
-    for Telegram clients with empty initData; it grants no access without a
-    one-time ticket issued to a numeric allowlisted Telegram user.
-    """
+
+def _crm_entry_page(message: str, *, confirm: bool = False) -> HTMLResponse:
+    # The form deliberately posts to the current URL without echoing the ticket.
+    # Link previews may GET the page but must not spend the one-use ticket.
+    button = '<form method="post"><button type="submit">Войти в Mini CRM</button></form>' if confirm else ""
+    return HTMLResponse(
+        '<!doctype html><html lang="ru"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Mini CRM</title><style>'
+        'body{font:18px system-ui;margin:0;padding:24px;background:#15191d;color:#f2f4f6}'
+        'main{max-width:420px;margin:8vh auto}button{font:inherit;padding:14px 22px;'
+        'border:0;border-radius:12px;background:#c4eddb;color:#15251d}'
+        '</style><main><h1>Mini CRM</h1>'
+        f'<p>{escape(message)}</p>{button}</main></html>',
+        status_code=200 if confirm else 401,
+        headers=_ENTRY_HEADERS,
+    )
+
+
+@router.get("/entry/{ticket}", include_in_schema=False)
+async def crm_telegram_entry_confirmation():
+    """Show the same inert confirmation page for any ticket."""
+    return _crm_entry_page("Подтвердите вход по ссылке из Telegram.", confirm=True)
+
+
+@router.post("/entry/{ticket}", include_in_schema=False)
+async def crm_telegram_entry(ticket: str, request: Request):
+    """Establish a signed CRM session after explicit confirmation."""
     telegram_id = await consume_crm_login_ticket(async_session_maker, ticket)
     if telegram_id is None:
         if _crm_session_identity(request, get_settings()) is not None:
-            return RedirectResponse("/crm", status_code=303, headers={"Cache-Control": "no-store"})
-        raise HTTPException(401, "Ссылка устарела. Откройте Mini CRM заново через /admin.")
+            return RedirectResponse("/crm", status_code=303, headers=_ENTRY_HEADERS)
+        return _crm_entry_page("Ссылка устарела. Вернитесь в бот и откройте Mini CRM заново через /admin.")
     request.session.pop("admin_authenticated", None)
     request.session.pop("admin_login_at", None)
     request.session["crm_telegram_id"] = telegram_id
