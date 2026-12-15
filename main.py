@@ -40,6 +40,7 @@ from app.miniapp.api import router as miniapp_router
 from app.services.emergency_storage import prune_before
 from app.services.factory_alerts import FactoryAlertNotifier
 from app.services.factory_monitor import FactoryStorageMonitor
+from app.services.fleet_heartbeat import FleetHeartbeat
 from app.services.openai_costs import OpenAICostSynchronizer
 from app.services.scheduled_delivery import ScheduledDeliveryWorker
 from app.services.video_retention import VideoRetentionWorker
@@ -235,7 +236,8 @@ async def stop_services(
 
 
 async def run_services(
-    server: uvicorn.Server, listener: socket.socket, bot: Bot, dispatcher: Dispatcher
+    server: uvicorn.Server, listener: socket.socket, bot: Bot, dispatcher: Dispatcher,
+    *, fleet: FleetHeartbeat | None = None,
 ) -> None:
     stop_event = asyncio.Event()
     poll_task = None
@@ -256,6 +258,9 @@ async def run_services(
                 name="foodporn-telegram",
             )
             stop_task = asyncio.create_task(stop_event.wait(), name="foodporn-shutdown")
+            fleet_task = (
+                asyncio.create_task(fleet.run(bot), name="foodporn-fleet") if fleet else None
+            )
             try:
                 logger.info("Web server ready; Telegram polling starting")
                 done, _ = await asyncio.wait(
@@ -270,6 +275,9 @@ async def run_services(
                             raise RuntimeError(f"Service {task.get_name()} stopped unexpectedly")
             finally:
                 stop_task.cancel()
+                if fleet_task is not None:
+                    fleet_task.cancel()
+                    await asyncio.gather(fleet_task, return_exceptions=True)
                 await asyncio.gather(stop_task, return_exceptions=True)
         finally:
             logger.info("Stopping Telegram polling and web server...")
@@ -367,7 +375,7 @@ async def main() -> None:
         )
         logger.info("Mini App: http://localhost:%s/miniapp | Admin: /admin", web_port)
         try:
-            await run_services(server, listener, bot, dispatcher)
+            await run_services(server, listener, bot, dispatcher, fleet=FleetHeartbeat.from_settings(settings))
         except Exception:
             notifier = FactoryAlertNotifier(
                 lambda uid, message: bot.send_message(uid, message),

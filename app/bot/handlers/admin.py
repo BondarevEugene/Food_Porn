@@ -265,6 +265,7 @@ async def summary_text() -> str:
     )
 
 
+@router.message(F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? fleet_crm$"))
 @router.message(F.text.in_({"/admin", "👑 Админка", "✦ Mini CRM"}))
 async def admin_panel_command(message: Message, state: FSMContext):
     await state.clear()
