@@ -735,9 +735,22 @@ async def test_secure_telegram_crm_link_authenticates_without_initdata(crm):
     assert await login_tickets.issue_crm_login_url(crm.factory, 12) is None
     path = "/" + url.split("/", 3)[3]
 
-    # Telegram WebView does not need to supply initData if this signed
-    # one-time link was issued inside its private bot conversation.
-    entry = await crm.client.get(path, follow_redirects=False)
+    # Preview GETs on a separate session cannot spend a fresh ticket or log in.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app),
+        base_url="http://test", trust_env=False,
+    ) as preview:
+        for _ in range(2):
+            page = await preview.get(path, follow_redirects=False)
+            assert page.status_code == 200
+            assert '<form method="post">' in page.text
+            assert "Войти в Mini CRM" in page.text
+            assert url.rsplit("/", 1)[1] not in page.text
+            assert page.headers["referrer-policy"] == "no-referrer"
+            assert "set-cookie" not in page.headers
+        assert (await preview.get("/crm/api/session")).status_code == 401
+
+    entry = await crm.client.post(path, follow_redirects=False)
     assert entry.status_code == 303
     assert entry.headers["location"] == "/crm"
     assert entry.headers["referrer-policy"] == "no-referrer"
@@ -749,7 +762,7 @@ async def test_secure_telegram_crm_link_authenticates_without_initdata(crm):
         transport=httpx.ASGITransport(app=main.app),
         base_url="http://test", trust_env=False,
     ) as fresh:
-        assert (await fresh.get(path, follow_redirects=False)).status_code == 401
+        assert (await fresh.post(path, follow_redirects=False)).status_code == 401
         assert (await fresh.get("/crm/api/session")).status_code == 401
 
 
@@ -758,7 +771,7 @@ async def test_secure_telegram_crm_ticket_vip_scope_and_revocation(crm):
     crm.settings.crm_vip_telegram_ids = (12,)
     url = await login_tickets.issue_crm_login_url(crm.factory, 12)
     assert url is not None
-    assert (await crm.client.get("/" + url.split("/", 3)[3], follow_redirects=False)).status_code == 303
+    assert (await crm.client.post("/" + url.split("/", 3)[3], follow_redirects=False)).status_code == 303
     assert (await crm.client.get("/crm/api/dashboard")).status_code == 200
     assert (await crm.client.get("/crm/api/customers")).status_code == 403
     crm.settings.crm_vip_telegram_ids = ()
@@ -779,9 +792,9 @@ async def test_secure_telegram_crm_ticket_expiration(crm, monkeypatch):
             update(CRMLoginTicket).values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
         )
         await session.commit()
-    assert (await crm.client.get(
-        "/" + url.split("/", 3)[3], follow_redirects=False,
-    )).status_code == 401
+    response = await crm.client.post("/" + url.split("/", 3)[3], follow_redirects=False)
+    assert response.status_code == 401
+    assert "Ссылка устарела" in response.text
 
 
 @pytest.mark.asyncio
