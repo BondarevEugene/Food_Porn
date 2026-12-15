@@ -129,6 +129,9 @@ class Settings(BaseSettings):
     # WayForPay hosted card checkout. In sandbox mode the application may use
     # the public test merchant from the official WayForPay documentation.
     public_base_url: str = ""
+    omni_fleet_crm_url: str = ""
+    omni_fleet_bot_key: str = "food_porn"
+    omni_fleet_ingest_secret: SecretStr = SecretStr("")
     wayforpay_merchant_account: str = ""
     wayforpay_merchant_secret_key: SecretStr = SecretStr("")
     wayforpay_merchant_domain: str = ""
