@@ -852,6 +852,8 @@ async def settings(identity: Identity):
 
 @router.patch("/api/settings")
 async def save_settings(payload: SettingsUpdate, identity: Identity):
+    if set(payload.values) & {"portrait_revision_standard", "portrait_revision_vip"}:
+        require_owner(identity)
     try:
         async with async_session_maker() as session:
             await service.save_settings(session, payload.values, identity["actor"])
