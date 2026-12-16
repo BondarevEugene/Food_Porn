@@ -26,6 +26,7 @@ from app.config import get_settings
 from app.crm import (
     ad_drafts,
     expense_policy,
+    finance_plans,
     integrations,
     local_storage,
     menu_operations,
@@ -483,6 +484,40 @@ class BalanceCheckpoint(Payload):
     date: date
     warning: Decimal = Field(gt=0, le=10000000, decimal_places=2)
     critical: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+
+
+class FinancePlan(Payload):
+    id: UUID
+    name: str = Field(min_length=1, max_length=120)
+    category: str = Field(min_length=1, max_length=30)
+    amount: Decimal = Field(gt=0, le=10000000, decimal_places=2)
+    currency: Literal["UAH", "USD", "EUR"] = "UAH"
+    start: date
+    end: date | None = None
+    repeat: Literal["once", "monthly", "quarterly", "yearly"] = "monthly"
+    active: bool = True
+
+
+@router.get("/api/finance/budget")
+async def finance_budget(identity: Identity, year: Annotated[int, Query(ge=2000, le=2100)]):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await finance_plans.budget_report(session, year)
+
+
+@router.put("/api/finance/plans")
+async def update_finance_plan(payload: FinancePlan, identity: Identity):
+    require_owner(identity)
+    if payload.end and payload.end < payload.start:
+        raise HTTPException(422, "Дата окончания раньше начала")
+    async with async_session_maker() as session:
+        if not any(row["key"] == payload.category for row in await expense_policy.categories(session)):
+            raise HTTPException(422, "Неизвестная категория")
+        entry = payload.model_dump(mode="json")
+        await finance_plans.save_plan(session, entry)
+        service.audit(session, identity["actor"], "finance.plan", entry)
+        await session.commit()
+    return {"ok": True}
 
 
 @router.get("/api/finance/profitability")
