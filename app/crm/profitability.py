@@ -10,6 +10,8 @@ from app.crm.finance_periods import closed_period
 from app.crm.models import Expense
 from app.crm.service import calendar_bounds, calendar_finance, money, order_queries
 from app.database.models import AIGenerationLog
+from app.little_legend.order_quotes import order_quotes
+from app.little_legend.payment_entitlement import receipts
 
 ZERO = Decimal(0)
 
@@ -56,6 +58,22 @@ async def monthly_profitability(session, year: int):
         )).all()
         by_cost = {key or "unallocated": (Decimal(cost or 0), count) for key, cost, count in direct}
         by_paid = {key: (count, Decimal(amount or 0)) for key, count, amount in paid}
+        verified = (await session.execute(
+            select(func.count(), func.sum(receipts.c.amount_minor))
+            .select_from(receipts.join(order_quotes, receipts.c.quote_id == order_quotes.c.id))
+            .where(
+                receipts.c.verified_at >= begin, receipts.c.verified_at < end,
+                receipts.c.provider == "wayforpay", receipts.c.currency == "UAH",
+                receipts.c.owner_id == order_quotes.c.owner_id,
+                receipts.c.amount_minor == order_quotes.c.price_minor,
+                order_quotes.c.currency == "UAH", order_quotes.c.edition == "digital",
+            )
+        )).one()
+        legend_revenue = Decimal(verified[1] or 0) / 100
+        by_paid["little_legend"] = (int(verified[0]), legend_revenue)
+        account["revenue_by_product"]["little_legend"] = money(legend_revenue)
+        account["revenue_uah"] = money(Decimal(account["revenue_uah"]) + legend_revenue)
+        account["balance_uah"] = money(Decimal(account["revenue_uah"]) - Decimal(account["expenses_total_uah"]))
         allocated = {}
         category_totals = {}
         manual_rows = (await session.execute(
@@ -78,16 +96,16 @@ async def monthly_profitability(session, year: int):
             full_cost = cost + overhead
             products.append({
                 "product": key, "paid_orders": count, "tracked_orders": generated,
-                "revenue_uah": money(revenue) if key in ("menu", "gift") else None,
+                "revenue_uah": money(revenue) if key in ("menu", "gift", "little_legend") else None,
                 "direct_ai_uah": money(cost),
                 "allocated_expenses_uah": money(overhead),
                 "full_tracked_cost_uah": money(full_cost),
                 "full_cost_per_tracked_order_uah": money(full_cost / generated) if generated else None,
-                "result_after_allocated_expenses_uah": money(revenue - full_cost) if key in ("menu", "gift") else None,
-                "margin_after_allocated_expenses_pct": percent(revenue - full_cost, revenue) if key in ("menu", "gift") else None,
+                "result_after_allocated_expenses_uah": money(revenue - full_cost) if key in ("menu", "gift", "little_legend") else None,
+                "margin_after_allocated_expenses_pct": percent(revenue - full_cost, revenue) if key in ("menu", "gift", "little_legend") else None,
                 "ai_per_tracked_order_uah": money(cost / generated) if generated else None,
-                "contribution_uah": money(revenue - cost) if key in ("menu", "gift") else None,
-                "contribution_margin_pct": percent(revenue - cost, revenue) if key in ("menu", "gift") else None,
+                "contribution_uah": money(revenue - cost) if key in ("menu", "gift", "little_legend") else None,
+                "contribution_margin_pct": percent(revenue - cost, revenue) if key in ("menu", "gift", "little_legend") else None,
             })
         revenue = Decimal(account["revenue_uah"])
         cost = Decimal(account["expenses_total_uah"])
@@ -112,6 +130,6 @@ async def monthly_profitability(session, year: int):
         "totals": {key: money(value) for key, value in totals.items()},
         "margin_pct": percent(totals["profit"], totals["revenue"]),
         "return_on_cost_pct": percent(totals["profit"], totals["cost"]),
-        "coverage": "menu and gift cash revenue; other product revenue not reconciled",
+        "coverage": "menu and gift cash revenue plus verified Little Legend UAH receipts; closed snapshots retain original coverage",
         "basis": "payment date and expense date UTC; direct AI by generation date",
     }
