@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
-from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, option_keyboard
+from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_text, option_keyboard
 from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
@@ -1719,17 +1719,18 @@ async def history_callback(
 
 @router.callback_query(F.data.startswith("pl:"))
 async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline):
+    language = callback.from_user.language_code or "ru"
     if not isinstance(callback.message, Message) or callback.message.chat.type != "private":
         await callback.answer()
         return
     if not pipeline.settings.menu_personal_look_enabled:
-        await callback.answer("Personal Look недоступен", show_alert=True)
+        await callback.answer(look_text(language, "Personal Look недоступен", "Personal Look недоступний", "Personal Look is unavailable"), show_alert=True)
         return
     try:
         _, raw_id, role, action, *args = callback.data.split(":")
         menu_id = int(raw_id)
         if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve"):
-            await callback.answer("Действие пока недоступно", show_alert=True)
+            await callback.answer(look_text(language, "Действие пока недоступно", "Дія поки недоступна", "Action unavailable"), show_alert=True)
             return
         async with async_session_maker() as session:
             customer = await session.scalar(select(Customer).where(
@@ -1737,11 +1738,12 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
             ))
             if customer is None:
                 raise ValueError("Customer unavailable")
+            language = customer.language
             store = PortraitReviewStore(session)
             if action == "approve":
                 await store.approve(menu_id, customer.id)
                 await session.commit()
-                await callback.answer("Портреты утверждены")
+                await callback.answer(look_text(language, "Портреты утверждены", "Портрети затверджено", "Portraits approved"))
                 await pipeline.submit(menu_id, callback.from_user.id)
                 return
             if action == "generate":
@@ -1756,7 +1758,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
                 prompt = portrait_prompt(menu.meal_period or "dinner", menu.menu_mood or "romantic", cover=role == "cover")
                 customer_id = customer.id
                 await session.commit()
-                await callback.answer("Создаём новый образ")
+                await callback.answer(look_text(language, "Создаём новый образ", "Створюємо новий образ", "Creating a new look"))
                 service = PortraitRevisionService(
                     pipeline.session_factory, pipeline.image_service, pipeline.settings.uploads_dir,
                 )
@@ -1767,14 +1769,14 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
                     )
                 except Exception:
                     logger.exception("Personal Look revision failed")
-                    await callback.message.answer("Не удалось создать новый образ. Предыдущие варианты сохранены.")
+                    await callback.message.answer(look_text(language, "Не удалось создать новый образ. Предыдущие варианты сохранены.", "Не вдалося створити новий образ. Попередні варіанти збережено.", "Could not create a new look. Previous versions are saved."))
                     return
                 review = await store.read(menu_id, customer_id)
                 index = review.variants[role].index(review.selected[role])
                 await session.commit()
                 await callback.message.answer_photo(
                     FSInputFile(review.selected[role]),
-                    reply_markup=gallery_keyboard(menu_id, role, review, index),
+                    reply_markup=gallery_keyboard(menu_id, role, review, index, language),
                 )
                 return
             if action in ("settings", "option", "set", "confirm"):
@@ -1795,12 +1797,12 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
                 choices, remaining = await store.change(menu_id, customer.id, configure)
                 await session.commit()
                 if action == "option":
-                    keyboard = option_keyboard(menu_id, role, int(args[0]))
+                    keyboard = option_keyboard(menu_id, role, int(args[0]), language)
                 else:
-                    keyboard = appearance_keyboard(menu_id, role, choices)
+                    keyboard = appearance_keyboard(menu_id, role, choices, language)
                 await callback.answer()
                 await callback.message.answer(
-                    f"Настройки образа · Осталось попыток: {remaining}",
+                    look_text(language, "Настройки образа · Осталось попыток", "Налаштування образу · Залишилося спроб", "Look settings · Attempts remaining") + f": {remaining}",
                     reply_markup=keyboard,
                 )
                 return
@@ -1809,7 +1811,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
                 review = await store.choose(menu_id, customer.id, role, index)
             else:
                 review = await store.read(menu_id, customer.id)
-            keyboard = gallery_keyboard(menu_id, role, review, index)
+            keyboard = gallery_keyboard(menu_id, role, review, index, language)
             path = Path(review.variants[role][index]).resolve()
             folder = (get_settings().uploads_dir / str(menu_id)).resolve()
             if not path.is_relative_to(folder) or not path.is_file():
@@ -1822,7 +1824,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
             reply_markup=keyboard,
         )
     except (ValueError, IndexError, KeyError):
-        await callback.answer("Портрет недоступен", show_alert=True)
+        await callback.answer(look_text(language, "Портрет недоступен", "Портрет недоступний", "Portrait unavailable"), show_alert=True)
 
 
 @router.callback_query(F.data.startswith("menu:"))
