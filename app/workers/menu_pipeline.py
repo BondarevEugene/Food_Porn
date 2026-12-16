@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
-from app.bot.portrait_review_ui import gallery_keyboard, look_text
+from app.bot.portrait_review_ui import gallery_keyboard, look_label, look_text
 from app.config import Settings
 from app.database.models import (
     Customer,
@@ -73,6 +73,7 @@ from app.services.menu_recipe_cache import split_recipe_work
 from app.services.menu_reprint import editorial_scene_path
 from app.services.payment import PaymentService
 from app.services.portmone_sandbox import send_portmone_sandbox_offer
+from app.services.portrait_appearance import automatic_appearance, build_appearance_prompt
 from app.services.portrait_review_store import PortraitReviewStore
 from app.services.prompt_builder import PromptBuilder
 from app.services.recipe_generator import MenuRecipesUnavailable, RecipeGeneratorService
@@ -268,6 +269,7 @@ class MenuPipeline:
                             ]),
                         )
                         return
+                automatic_choices = {}
                 portrait_paths = {}
                 if not theme and menu_scene_enabled(self.settings, menu):
                     for role in ROLES:
@@ -278,9 +280,13 @@ class MenuPipeline:
                         ) if editorial else portrait_prompt(
                             menu.meal_period or "dinner", menu.menu_mood or "romantic", cover=role == "cover",
                         )
+                        if portrait_mode == "auto":
+                            choices = automatic_appearance(menu.meal_period, menu.menu_mood, role)
+                            automatic_choices[role] = choices
+                            prompt += "\n" + build_appearance_prompt(choices)
                         folder = self.settings.uploads_dir / str(menu.id)
                         destination = (editorial_scene_path(source, prompt, folder, role)
-                                       if editorial else folder / f"portrait_studio_{role}.jpg")
+                                       if editorial or portrait_mode == "auto" else folder / f"portrait_studio_{role}.jpg")
                         try:
                             output = await self.image_service.edit_portrait(
                                 source, prompt, destination,
@@ -317,6 +323,13 @@ class MenuPipeline:
                     portrait_paths = {role: Path(path) for role, path in review.selected.items()}
                     if not all(path.is_file() for path in portrait_paths.values()):
                         raise MenuPortraitUnavailable("Approved portrait unavailable")
+                if automatic_choices:
+                    lines = [look_text(language, "✨ Ваш образ создан", "✨ Ваш образ створено", "✨ Your look is ready")]
+                    for role, choices in automatic_choices.items():
+                        lines.append(look_text(language, "Обложка", "Обкладинка", "Cover") if role == "cover" else look_text(language, "Разворот", "Розворот", "Inside spread"))
+                        lines.extend(f"✓ {look_label(key, language)}: {look_label(value, language)}" for key, value in choices.items())
+                    lines.append(look_text(language, "Параметры художественного задания. Продолжаем создание меню.", "Параметри художнього завдання. Продовжуємо створення меню.", "Art direction parameters. Continuing your menu."))
+                    await self.bot.send_message(customer_telegram_id, "\n".join(lines))
                 # Шаг 1: Генерация изображений блюд с защитой от дублирования
                 dishes_total = sum(1 for item in menu.items if item.title != "—")
                 dishes_done = 0
