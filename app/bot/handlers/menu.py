@@ -1729,7 +1729,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
     try:
         _, raw_id, role, action, *args = callback.data.split(":")
         menu_id = int(raw_id)
-        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve", "group", "presets", "preset", "reset"):
+        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve", "group", "presets", "preset", "reset", "mode"):
             await callback.answer(look_text(language, "Действие пока недоступно", "Дія поки недоступна", "Action unavailable"), show_alert=True)
             return
         async with async_session_maker() as session:
@@ -1740,6 +1740,13 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
                 raise ValueError("Customer unavailable")
             language = customer.language
             store = PortraitReviewStore(session)
+            if action == "mode":
+                await store.set_mode(menu_id, customer.id, args[0])
+                await session.commit()
+                await callback.answer()
+                await callback.message.edit_reply_markup(reply_markup=None)
+                await pipeline.submit(menu_id, callback.from_user.id)
+                return
             if action == "approve":
                 await store.approve(menu_id, customer.id)
                 await session.commit()
