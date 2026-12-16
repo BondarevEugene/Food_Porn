@@ -2,7 +2,7 @@
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from app.services.portrait_appearance import OPTIONS
+from app.services.portrait_appearance import OPTIONS, PRESETS
 from app.services.portrait_review import ROLES, PortraitReview
 
 
@@ -104,15 +104,15 @@ def gallery_keyboard(menu_id: int, role: str, review: PortraitReview, index: int
                 text=look_text(language, "🎨 Настроить образ", "🎨 Налаштувати образ", "🎨 Customize look"), callback_data=f"{prefix}:settings",
             )])
             rows.append([InlineKeyboardButton(
-                text=look_text(language, "Создать новый вариант", "Створити новий варіант", "Create new version"), callback_data=f"{prefix}:confirm",
+                text=look_text(language, "Создать новый вариант", "Створити новий варіант", "Create new version"), callback_data=f"{prefix}:presets",
             )])
-        rows.append([InlineKeyboardButton(
-            text=look_text(language, "Утвердить оба портрета", "Затвердити обидва портрети", "Approve both portraits"), callback_data=f"{prefix}:approve",
+        rows.insert(0, [InlineKeyboardButton(
+            text=look_text(language, "✓ Всё нравится — продолжить", "✓ Все подобається — продовжити", "✓ Looks good — continue"), callback_data=f"{prefix}:approve",
         )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], language="ru"):
+def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], language="ru", group=None):
     if role not in ROLES:
         raise ValueError("Unknown role")
     prefix = f"pl:{menu_id}:{role}"
@@ -122,7 +122,14 @@ def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], langua
             callback_data=f"{prefix}:option:{index}",
         )]
         for index, key in enumerate(OPTIONS)
+        if group is not None and key in GROUPS[group][1]
     ]
+    if group is None:
+        rows = [[InlineKeyboardButton(text=look_text(language, *label), callback_data=f"{prefix}:group:{i}")] for i, (label, keys) in enumerate(GROUPS)]
+        rows.append([InlineKeyboardButton(text=look_text(language, "Готовые образы", "Готові образи", "Ready-made looks"), callback_data=f"{prefix}:presets")])
+        rows.append([InlineKeyboardButton(text=look_text(language, "Сбросить настройки", "Скинути налаштування", "Reset settings"), callback_data=f"{prefix}:reset")])
+    else:
+        rows.append([InlineKeyboardButton(text=look_text(language, "Все настройки", "Усі налаштування", "All settings"), callback_data=f"{prefix}:settings")])
     rows.append([InlineKeyboardButton(text=look_text(language, "Создать новый вариант · 1 попытка", "Створити новий варіант · 1 спроба", "Create new version · 1 attempt"), callback_data=f"{prefix}:generate")])
     rows.append([InlineKeyboardButton(text=look_text(language, "Назад в галерею", "Назад до галереї", "Back to gallery"), callback_data=f"{prefix}:view:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -137,5 +144,20 @@ def option_keyboard(menu_id: int, role: str, category: int, language="ru"):
         [InlineKeyboardButton(text=look_label(value, language), callback_data=f"{prefix}:set:{category}:{index}")]
         for index, value in enumerate(OPTIONS[key])
     ]
+    rows.append([InlineKeyboardButton(text=look_text(language, "Назад", "Назад", "Back"), callback_data=f"{prefix}:settings")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+GROUPS = (
+    (("💄 Макияж и лицо", "💄 Макіяж та обличчя", "💄 Makeup and face"), ("makeup", "lipstick", "eyes", "retouch")),
+    (("💇 Причёска", "💇 Зачіска", "💇 Hairstyle"), ("hair",)),
+    (("👗 Одежда и аксессуары", "👗 Одяг та аксесуари", "👗 Clothing and accessories"), ("wardrobe", "color", "accessories")),
+    (("📸 Поза и атмосфера", "📸 Поза та атмосфера", "📸 Pose and atmosphere"), ("expression", "pose", "lighting")),
+)
+
+
+def preset_keyboard(menu_id, role, language="ru"):
+    prefix = f"pl:{menu_id}:{role}"
+    rows = [[InlineKeyboardButton(text=look_label(key, language), callback_data=f"{prefix}:preset:{key}")] for key in PRESETS]
     rows.append([InlineKeyboardButton(text=look_text(language, "Назад", "Назад", "Back"), callback_data=f"{prefix}:settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
