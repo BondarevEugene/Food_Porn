@@ -326,7 +326,13 @@ async def main() -> None:
         resources.push_async_callback(close_resource, "factory storage monitor", storage_monitor.stop)
         await storage_monitor.start()
 
-        cost_sync = OpenAICostSynchronizer(settings, database.session_factory)
+        financial_notifier = FactoryAlertNotifier(
+            lambda uid, message: bot.send_message(uid, message),
+            settings.admin_telegram_ids,
+        )
+        cost_sync = OpenAICostSynchronizer(
+            settings, database.session_factory, notifier=financial_notifier,
+        )
         resources.push_async_callback(close_resource, "OpenAI cost synchronizer", cost_sync.stop)
         await cost_sync.start()
         scheduled_delivery = ScheduledDeliveryWorker(database.session_factory)
