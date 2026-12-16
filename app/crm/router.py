@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.crm import (
     ad_drafts,
+    expense_policy,
     integrations,
     local_storage,
     menu_operations,
@@ -87,7 +88,10 @@ class NoteUpdate(Payload):
 class ExpenseCreate(Payload):
     amount: Decimal = Field(gt=0, le=10000000, max_digits=12, decimal_places=2)
     currency: Literal["UAH", "USD", "EUR"] = "UAH"
-    category: Literal["ads", "api", "printing", "delivery", "hosting", "other"]
+    category: str = Field(min_length=1, max_length=30, pattern=r"^[a-z0-9_]+$")
+    product: Literal["all", "menu", "gift", "little_legend"] = "all"
+    allocation: Literal["none", "revenue", "orders", "equal", "manual"] = "none"
+    weights: dict[str, Decimal] = Field(default_factory=dict)
     description: str = Field(min_length=1, max_length=500)
     occurred_on: date
     request_id: UUID
@@ -787,6 +791,39 @@ def expense_dict(row):
     }
 
 
+class ExpenseCategory(Payload):
+    key: str = Field(min_length=1, max_length=30, pattern=r"^[a-z0-9_]+$")
+    name: str = Field(min_length=1, max_length=100)
+    active: bool = True
+    parent: str | None = Field(default=None, max_length=30)
+
+
+@router.get("/api/expense-categories")
+async def expense_categories(identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await expense_policy.categories(session)
+
+
+@router.put("/api/expense-categories")
+async def save_expense_category(payload: ExpenseCategory, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        rows = await expense_policy.categories(session)
+        if payload.parent and (payload.parent == payload.key or not any(
+            row["key"] == payload.parent and not row.get("parent") for row in rows
+        )):
+            raise HTTPException(422, "Недопустимая родительская категория")
+        if payload.parent and any(row.get("parent") == payload.key for row in rows):
+            raise HTTPException(422, "Категория уже содержит подкатегории")
+        rows = [row for row in rows if row["key"] != payload.key]
+        rows.append(payload.model_dump())
+        await expense_policy.put_json(session, expense_policy.CATEGORY_KEY, rows)
+        service.audit(session, identity["actor"], "expense.category", payload.model_dump())
+        await session.commit()
+    return {"ok": True}
+
+
 @router.get("/api/expenses")
 async def expenses(identity: Identity, days: Days = 30, page: Page = 1):
     begin, end = service.date_range(days)
@@ -807,7 +844,7 @@ async def expenses(identity: Identity, days: Days = 30, page: Page = 1):
             .all()
         )
         return {
-            "items": [expense_dict(row) for row in rows],
+            "items": [{**expense_dict(row), **await expense_policy.metadata(session, row.id)} for row in rows],
             "total": total or 0,
             "page": page,
             "limit": 30,
@@ -818,16 +855,25 @@ async def expenses(identity: Identity, days: Days = 30, page: Page = 1):
 async def add_expense(payload: ExpenseCreate, identity: Identity):
     if payload.occurred_on > datetime.now(UTC).date():
         raise HTTPException(422, "Расход не может иметь будущую дату")
-    values = payload.model_dump(exclude={"request_id"})
+    values = payload.model_dump(exclude={"request_id", "product", "allocation", "weights"})
+    meta = payload.model_dump(mode="json", include={"product", "allocation", "weights"})
+    if set(payload.weights) - set(expense_policy.PRODUCTS) or any(not v.is_finite() or v < 0 for v in payload.weights.values()):
+        raise HTTPException(422, "Недопустимые доли распределения")
+    if payload.product == "all" and payload.allocation == "manual" and not sum(payload.weights.values()):
+        raise HTTPException(422, "Укажите доли распределения")
     async with async_session_maker() as session:
         existing = await session.scalar(
             select(Expense).where(Expense.request_id == str(payload.request_id))
         )
         if not existing:
+            if not any(item["key"] == payload.category and item["active"] for item in await expense_policy.categories(session)):
+                raise HTTPException(422, "Категория недоступна")
             row = Expense(
                 **values, request_id=str(payload.request_id), created_by=identity["actor"]
             )
             session.add(row)
+            await session.flush()
+            await expense_policy.put_json(session, f"finance:expense:{row.id}", meta)
             service.audit(
                 session,
                 identity["actor"],
