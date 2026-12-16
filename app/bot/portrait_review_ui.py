@@ -111,7 +111,7 @@ def gallery_keyboard(menu_id: int, role: str, review: PortraitReview, index: int
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], language="ru", group=None):
+def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], language="ru", group=None, *, initial=False):
     if role not in ROLES:
         raise ValueError("Unknown role")
     prefix = f"pl:{menu_id}:{role}"
@@ -136,7 +136,8 @@ def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], langua
     else:
         other = "spread" if role == "cover" else "cover"
         rows.append([InlineKeyboardButton(text=look_text(language, "↔ Другой образ", "↔ Інший образ", "↔ Other portrait"), callback_data=f"pl:{menu_id}:{other}:settings"), InlineKeyboardButton(text=look_text(language, "📋 Копировать из другого", "📋 Копіювати з іншого", "📋 Copy from other"), callback_data=f"{prefix}:copy")])
-    rows.append([InlineKeyboardButton(text=look_text(language, "Назад в галерею", "Назад до галереї", "Back to gallery"), callback_data=f"{prefix}:view:0")])
+    if not initial:
+        rows.append([InlineKeyboardButton(text=look_text(language, "Назад в галерею", "Назад до галереї", "Back to gallery"), callback_data=f"{prefix}:view:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -169,10 +170,14 @@ def preset_keyboard(menu_id, role, language="ru"):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def summary_keyboard(menu_id, role, remaining, language="ru"):
+def summary_keyboard(menu_id, role, remaining, language="ru", *, initial=False):
     prefix = f"pl:{menu_id}:{role}"
     rows = []
-    if remaining == -1 or remaining > 0:
+    if initial:
+        rows.append([InlineKeyboardButton(text=look_text(language, "✓ Утвердить параметры", "✓ Затвердити параметри", "✓ Confirm preferences"), callback_data=f"{prefix}:initial")])
+    elif remaining == -1 or remaining > 0:
         rows.append([InlineKeyboardButton(text=look_text(language, "✨ Создать образ · 1 попытка", "✨ Створити образ · 1 спроба", "✨ Create look · 1 attempt"), callback_data=f"{prefix}:generate")])
-    rows.append([InlineKeyboardButton(text=look_text(language, "☰ Все параметры", "☰ Усі параметри", "☰ All settings"), callback_data=f"{prefix}:settings"), InlineKeyboardButton(text=look_text(language, "🖼 Галерея", "🖼 Галерея", "🖼 Gallery"), callback_data=f"{prefix}:view:0")])
+    rows.append([InlineKeyboardButton(text=look_text(language, "☰ Все параметры", "☰ Усі параметри", "☰ All settings"), callback_data=f"{prefix}:settings")])
+    if not initial:
+        rows.append([InlineKeyboardButton(text=look_text(language, "🖼 Галерея", "🖼 Галерея", "🖼 Gallery"), callback_data=f"{prefix}:view:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
