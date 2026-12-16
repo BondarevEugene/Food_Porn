@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
+from app.bot.portrait_review_ui import gallery_keyboard
 from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
@@ -81,6 +82,7 @@ from app.services.menu_wizard import (
     meal_label,
     parse_menu_plan,
 )
+from app.services.portrait_review_store import PortraitReviewStore
 from app.services.storage import InvalidImageError, PhotoTransferUnavailable, StorageService
 from app.workers.menu_pipeline import MenuPipeline
 
@@ -1728,3 +1730,42 @@ async def unknown_menu_callback(callback: CallbackQuery) -> None:
         "или /history и выберите актуальный заказ.",
         show_alert=True,
     )
+
+
+@router.callback_query(F.data.startswith("pl:"))
+async def personal_look_gallery(callback: CallbackQuery):
+    if callback.message is None or callback.from_user is None:
+        await callback.answer()
+        return
+    try:
+        _, raw_id, role, action, *args = callback.data.split(":")
+        menu_id = int(raw_id)
+        if role not in ("cover", "spread") or action not in ("view", "select"):
+            await callback.answer("Действие пока недоступно", show_alert=True)
+            return
+        index = int(args[0])
+        async with async_session_maker() as session:
+            customer = await session.scalar(select(Customer).where(
+                Customer.telegram_user_id == callback.from_user.id
+            ))
+            if customer is None:
+                raise ValueError("Customer unavailable")
+            store = PortraitReviewStore(session)
+            if action == "select":
+                review = await store.choose(menu_id, customer.id, role, index)
+            else:
+                review = await store.read(menu_id, customer.id)
+            keyboard = gallery_keyboard(menu_id, role, review, index)
+            path = Path(review.variants[role][index]).resolve()
+            folder = (get_settings().uploads_dir / str(menu_id)).resolve()
+            if not path.is_relative_to(folder) or not path.is_file():
+                raise ValueError("Portrait unavailable")
+            await session.commit()
+        await callback.answer()
+        await callback.message.answer_photo(
+            FSInputFile(path),
+            caption=f"Personal Look · {index + 1}/{len(review.variants[role])}",
+            reply_markup=keyboard,
+        )
+    except (ValueError, IndexError, KeyError):
+        await callback.answer("Портрет недоступен", show_alert=True)
