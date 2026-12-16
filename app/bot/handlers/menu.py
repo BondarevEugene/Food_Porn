@@ -1739,7 +1739,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
     try:
         _, raw_id, role, action, *args = callback.data.split(":")
         menu_id = int(raw_id)
-        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve", "group", "presets", "preset", "reset", "mode", "note"):
+        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve", "group", "presets", "preset", "reset", "mode", "note", "copy"):
             await callback.answer(look_text(language, "Действие пока недоступно", "Дія поки недоступна", "Action unavailable"), show_alert=True)
             return
         async with async_session_maker() as session:
@@ -1806,11 +1806,17 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                     reply_markup=gallery_keyboard(menu_id, role, review, index, language),
                 )
                 return
-            if action in ("settings", "option", "set", "confirm", "group", "presets", "preset", "reset"):
+            if action in ("settings", "option", "set", "confirm", "group", "presets", "preset", "reset", "copy"):
                 def configure(review, payload):
                     if review.approved or review.pending_role:
                         raise ValueError("Review locked")
                     choices = payload.setdefault("appearance", {}).setdefault(role, {})
+                    if action == "copy":
+                        other = "spread" if role == "cover" else "cover"
+                        choices.clear()
+                        choices.update(payload["appearance"].get(other, {}))
+                        notes = payload.setdefault("notes", {})
+                        notes[role] = notes.get(other, "")
                     if action == "reset":
                         choices.clear()
                         payload.setdefault("notes", {}).pop(role, None)
@@ -1825,7 +1831,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                         if not 0 <= value < len(OPTIONS[key]):
                             raise ValueError("Unknown option")
                         choices[key] = OPTIONS[key][value]
-                    return dict(choices), review.included_revisions - review.revisions_used
+                    return dict(choices), -1 if review.included_revisions == -1 else review.remaining
 
                 choices, remaining = await store.change(menu_id, customer.id, configure)
                 note = await store.change(menu_id, customer.id, lambda review, payload: payload.get("notes", {}).get(role, ""))
@@ -1857,7 +1863,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                     title += f" / {group_index + 1}/4 · {look_text(language, *GROUPS[group_index][0])}"
                     if action == "option":
                         title += f" / {look_label(tuple(OPTIONS)[int(args[0])], language)}"
-                body = title + f"\n\n✓ {len(choices)}/{len(OPTIONS)} · " + look_text(language, "Осталось попыток", "Залишилося спроб", "Attempts remaining") + f": {remaining}"
+                body = title + f"\n\n✓ {len(choices)}/{len(OPTIONS)} · " + look_text(language, "Осталось попыток", "Залишилося спроб", "Attempts remaining") + f": {'∞' if remaining == -1 else remaining}"
                 if action == "confirm":
                     body += "\n\n" + "\n".join(f"{'✓' if key in choices else '○'} {look_label(key, language)}: {look_label(choices[key], language) if key in choices else look_text(language, 'Автоматически', 'Автоматично', 'Automatic')}" for key in OPTIONS)
                     if note:
