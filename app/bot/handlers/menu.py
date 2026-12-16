@@ -92,6 +92,7 @@ from app.services.menu_portrait_guard import (
 from app.services.menu_premium import portrait_prompt
 from app.services.menu_recipe_cache import split_recipe_work
 from app.services.menu_reprint import reprint_paid_menu
+from app.services.menu_studio import MenuStudio
 from app.services.menu_wizard import (
     display_dish_title,
     is_cocoa_drink,
@@ -1782,6 +1783,8 @@ async def send_history(
         builder.button(text=btn_text, callback_data=MenuAction(action="view", menu_id=m.id))
 
     builder.adjust(1)
+    builder.row(InlineKeyboardButton(text="♡ Избранное / Favorites", callback_data="studio:favorites:list"))
+    builder.row(InlineKeyboardButton(text="✦ Мои образы / My looks", callback_data="studio:looks:list"))
     builder.row(InlineKeyboardButton(text="🏠 В начало", callback_data="back_to_products"))
 
     await message.answer(
@@ -1797,6 +1800,64 @@ async def history_command(
         session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     await send_history(message, session_factory)
+
+
+@router.callback_query(F.data.startswith("studio:"))
+async def studio_library(
+    callback: CallbackQuery,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат.", show_alert=True)
+        return
+    try:
+        _, kind, action, *args = callback.data.split(":")
+        async with session_factory() as session:
+            studio = MenuStudio(session)
+            customer = await studio.owner(callback.from_user.id)
+            language = customer.language
+            if action in ("save", "remove"):
+                await studio.change(customer, kind, int(args[0]), action == "save")
+                await callback.answer(look_text(language, "Коллекция обновлена", "Колекцію оновлено", "Collection updated"))
+                return
+            if action == "show" and kind == "looks":
+                menu_id = int(args[0])
+                _, _, ids = await studio.entries(customer, kind)
+                if menu_id not in ids:
+                    raise ValueError("Not saved")
+                paths = await studio.portraits(customer, menu_id)
+                if not paths:
+                    raise ValueError("Files unavailable")
+                await callback.answer()
+                for path in paths:
+                    await callback.bot.send_photo(callback.from_user.id, FSInputFile(path))
+                return
+            if action != "list":
+                raise ValueError("Unknown action")
+            _, _, ids = await studio.entries(customer, kind)
+            keyboard = InlineKeyboardBuilder()
+            for menu_id in ids[:20]:
+                try:
+                    await studio.order(customer, menu_id)
+                except ValueError:
+                    continue
+                target = f"menu:view:{menu_id}:" if kind == "favorites" else f"studio:looks:show:{menu_id}"
+                keyboard.row(
+                    InlineKeyboardButton(text=f"#{menu_id}", callback_data=target),
+                    InlineKeyboardButton(text="✕", callback_data=f"studio:{kind}:remove:{menu_id}"),
+                )
+            keyboard.row(InlineKeyboardButton(
+                text=look_text(language, "Назад", "Назад", "Back"), callback_data="home_orders",
+            ))
+            title = (
+                look_text(language, "♡ Избранные меню", "♡ Обрані меню", "♡ Favorite menus")
+                if kind == "favorites" else
+                look_text(language, "✦ Мои образы", "✦ Мої образи", "✦ My looks")
+            )
+        await callback.answer()
+        await callback.message.answer(title, reply_markup=keyboard.as_markup())
+    except (ValueError, IndexError):
+        await callback.answer("Материалы недоступны / Materials unavailable", show_alert=True)
 
 
 @router.callback_query(F.data == "home_orders")
