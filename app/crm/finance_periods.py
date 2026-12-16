@@ -1,7 +1,7 @@
 """Administrative month snapshots and explicit break-even assumptions."""
 
 import json
-from decimal import Decimal, ROUND_CEILING
+from decimal import ROUND_CEILING, Decimal
 
 from app.crm.expense_policy import put_json
 from app.database.models import AppSetting
