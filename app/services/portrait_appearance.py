@@ -36,3 +36,22 @@ def build_appearance_prompt(choices: dict[str, str], note: str = "") -> str:
         "Keep the face visible and maintain the menu art direction. "
         "Use tasteful clothing and do not alter body shape."
     )
+
+
+def automatic_appearance(meal: str, mood: str, role: str) -> dict[str, str]:
+    """Deterministic art direction, shared with the customer summary."""
+    evening = meal == "dinner"
+    festive = mood in ("festive", "sensual")
+    return {
+        "makeup": "evening" if evening and festive else "natural",
+        "lipstick": "red" if festive else "nude",
+        "eyes": "defined" if festive else "soft",
+        "hair": "original",
+        "wardrobe": "theme",
+        "color": "theme",
+        "accessories": "minimal",
+        "expression": "soft_smile",
+        "pose": "standing" if role == "cover" else ("holding_glass" if evening else "cooking"),
+        "lighting": "candlelight" if evening else "daylight",
+        "retouch": "minimal",
+    }
