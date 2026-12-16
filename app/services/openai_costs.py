@@ -130,7 +130,7 @@ class OpenAICostSynchronizer:
                 if not getattr(self.settings, "openai_project_id", "") and report["status"] in {"warning", "critical"}:
                     await self.notifier.notify(
                         "openai:balance:" + report["status"],
-                        f"⚠️ OpenAI: расчётный остаток ${report[\x22estimated_usd\x22]:.2f}. "
+                        f"⚠️ OpenAI: расчётный остаток ${report['estimated_usd']:.2f}. "
                         "Проверьте фактический баланс в OpenAI → Billing.",
                     )
             except Exception:
