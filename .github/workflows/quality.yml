@@ -50,7 +50,8 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        # Docker Official Image via Amazon ECR Public, independent of Docker Hub auth.
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: food_porn
           POSTGRES_PASSWORD: food_porn
