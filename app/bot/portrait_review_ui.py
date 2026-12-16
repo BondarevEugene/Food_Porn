@@ -5,7 +5,6 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from app.services.portrait_appearance import OPTIONS, PRESETS
 from app.services.portrait_review import ROLES, PortraitReview
 
-
 LABELS = {
     "makeup": ("Макияж", "Макіяж", "Makeup"),
     "lipstick": ("Помада", "Помада", "Lipstick"),
