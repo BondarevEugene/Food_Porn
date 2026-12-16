@@ -45,7 +45,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
-from app.bot.portrait_review_ui import GROUPS, appearance_keyboard, gallery_keyboard, look_text, option_keyboard, preset_keyboard
+from app.bot.portrait_review_ui import (
+    GROUPS,
+    appearance_keyboard,
+    gallery_keyboard,
+    look_text,
+    option_keyboard,
+    preset_keyboard,
+)
 from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
