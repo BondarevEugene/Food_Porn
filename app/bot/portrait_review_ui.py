@@ -98,7 +98,7 @@ def gallery_keyboard(menu_id: int, role: str, review: PortraitReview, index: int
             text=look_text(language, "✓ Выбран", "✓ Обрано", "✓ Selected") if selected else look_text(language, "Выбрать этот образ", "Обрати цей образ", "Select this look"),
             callback_data=f"{prefix}:select:{index}",
         )])
-        if review.revisions_used < review.included_revisions:
+        if review.can_revise:
             rows.append([InlineKeyboardButton(
                 text=look_text(language, "🎨 Настроить образ", "🎨 Налаштувати образ", "🎨 Customize look"), callback_data=f"{prefix}:settings",
             )])
@@ -125,12 +125,17 @@ def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], langua
     ]
     if group is None:
         rows = [[InlineKeyboardButton(text=f"{'✓' if all(k in choices for k in keys) else '◐' if any(k in choices for k in keys) else '○'} {look_text(language, *label)} · {sum(k in choices for k in keys)}/{len(keys)}", callback_data=f"{prefix}:group:{i}")] for i, (label, keys) in enumerate(GROUPS)]
-        rows.append([InlineKeyboardButton(text=look_text(language, "Готовые образы", "Готові образи", "Ready-made looks"), callback_data=f"{prefix}:presets")])
+        rows.append([InlineKeyboardButton(text=look_text(language, "✨ Проверить мой образ", "✨ Перевірити мій образ", "✨ Review my look"), callback_data=f"{prefix}:confirm")])
+        rows.append([InlineKeyboardButton(text=look_text(language, "🎭 Готовые образы", "🎭 Готові образи", "🎭 Ready-made looks"), callback_data=f"{prefix}:presets")])
         rows.append([InlineKeyboardButton(text=look_text(language, "✍️ Дополнительные пожелания", "✍️ Додаткові побажання", "✍️ Additional preferences"), callback_data=f"{prefix}:note")])
         rows.append([InlineKeyboardButton(text=look_text(language, "Сбросить настройки", "Скинути налаштування", "Reset settings"), callback_data=f"{prefix}:reset")])
     else:
         rows.append([InlineKeyboardButton(text=look_text(language, "Все настройки", "Усі налаштування", "All settings"), callback_data=f"{prefix}:settings")])
-    rows.append([InlineKeyboardButton(text=look_text(language, "✓ Проверить мой образ", "✓ Перевірити мій образ", "✓ Review my look"), callback_data=f"{prefix}:confirm")])
+    if group is not None:
+        rows.append([InlineKeyboardButton(text=look_text(language, "✓ Проверить мой образ", "✓ Перевірити мій образ", "✓ Review my look"), callback_data=f"{prefix}:confirm")])
+    else:
+        other = "spread" if role == "cover" else "cover"
+        rows.append([InlineKeyboardButton(text=look_text(language, "↔ Другой образ", "↔ Інший образ", "↔ Other portrait"), callback_data=f"pl:{menu_id}:{other}:settings"), InlineKeyboardButton(text=look_text(language, "📋 Копировать из другого", "📋 Копіювати з іншого", "📋 Copy from other"), callback_data=f"{prefix}:copy")])
     rows.append([InlineKeyboardButton(text=look_text(language, "Назад в галерею", "Назад до галереї", "Back to gallery"), callback_data=f"{prefix}:view:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -167,7 +172,7 @@ def preset_keyboard(menu_id, role, language="ru"):
 def summary_keyboard(menu_id, role, remaining, language="ru"):
     prefix = f"pl:{menu_id}:{role}"
     rows = []
-    if remaining > 0:
+    if remaining == -1 or remaining > 0:
         rows.append([InlineKeyboardButton(text=look_text(language, "✨ Создать образ · 1 попытка", "✨ Створити образ · 1 спроба", "✨ Create look · 1 attempt"), callback_data=f"{prefix}:generate")])
     rows.append([InlineKeyboardButton(text=look_text(language, "☰ Все параметры", "☰ Усі параметри", "☰ All settings"), callback_data=f"{prefix}:settings"), InlineKeyboardButton(text=look_text(language, "🖼 Галерея", "🖼 Галерея", "🖼 Gallery"), callback_data=f"{prefix}:view:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
