@@ -24,6 +24,7 @@ from html import escape as escape_title
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramNetworkError
 from aiogram.filters import Command, CommandObject
@@ -49,9 +50,11 @@ from app.bot.portrait_review_ui import (
     GROUPS,
     appearance_keyboard,
     gallery_keyboard,
+    look_label,
     look_text,
     option_keyboard,
     preset_keyboard,
+    summary_keyboard,
 )
 from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_approved_menu
@@ -1826,9 +1829,12 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                     return dict(choices), review.included_revisions - review.revisions_used
 
                 choices, remaining = await store.change(menu_id, customer.id, configure)
+                note = await store.change(menu_id, customer.id, lambda review, payload: payload.get("notes", {}).get(role, ""))
                 await session.commit()
-                if action == "option":
-                    keyboard = option_keyboard(menu_id, role, int(args[0]), language)
+                if action == "confirm":
+                    keyboard = summary_keyboard(menu_id, role, remaining, language)
+                elif action == "option":
+                    keyboard = option_keyboard(menu_id, role, int(args[0]), language, choices)
                 elif action == "presets":
                     keyboard = preset_keyboard(menu_id, role, language)
                 elif action == "group":
@@ -1844,10 +1850,24 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                     keyboard = appearance_keyboard(menu_id, role, choices, language)
                 await callback.answer()
                 send_settings = callback.message.edit_text if callback.message.text else callback.message.answer
-                await send_settings(
-                    look_text(language, "Настройки образа · Осталось попыток", "Налаштування образу · Залишилося спроб", "Look settings · Attempts remaining") + f": {remaining}",
-                    reply_markup=keyboard,
-                )
+                title = look_text(language, "Студия образа", "Студія образу", "Look studio")
+                part = look_text(language, "Обложка", "Обкладинка", "Cover") if role == "cover" else look_text(language, "Разворот", "Розворот", "Inside spread")
+                title += f" / {part}"
+                if action in ("group", "set", "option"):
+                    group_index = int(args[0]) if action == "group" else next(i for i, (_, keys) in enumerate(GROUPS) if tuple(OPTIONS)[int(args[0])] in keys)
+                    title += f" / {group_index + 1}/4 · {look_text(language, *GROUPS[group_index][0])}"
+                    if action == "option":
+                        title += f" / {look_label(tuple(OPTIONS)[int(args[0])], language)}"
+                body = title + f"\n\n✓ {len(choices)}/{len(OPTIONS)} · " + look_text(language, "Осталось попыток", "Залишилося спроб", "Attempts remaining") + f": {remaining}"
+                if action == "confirm":
+                    body += "\n\n" + "\n".join(f"{'✓' if key in choices else '○'} {look_label(key, language)}: {look_label(choices[key], language) if key in choices else look_text(language, 'Автоматически', 'Автоматично', 'Automatic')}" for key in OPTIONS)
+                    if note:
+                        body += "\n\n" + look_text(language, "Пожелания: ", "Побажання: ", "Preferences: ") + note
+                try:
+                    await send_settings(body, reply_markup=keyboard, parse_mode=None)
+                except TelegramBadRequest as exc:
+                    if "message is not modified" not in str(exc):
+                        raise
                 return
             index = int(args[0])
             if action == "select":
