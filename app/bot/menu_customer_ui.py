@@ -28,6 +28,7 @@ def completed_order_keyboard(menu_id: int, language="ru") -> InlineKeyboardMarku
         [button("download_menu", "📖 Меню PDF", "📖 Меню PDF", "📖 Menu PDF")],
         [button("download_recipes", "🍳 Рецепты", "🍳 Рецепти", "🍳 Recipes"),
          button("shopping_list", "🛒 Покупки", "🛒 Покупки", "🛒 Shopping")],
+        [button("repeat_order", "🔁 Повторить меню", "🔁 Повторити меню", "🔁 Repeat menu")],
         [button("resend", "📦 Получить оба PDF", "📦 Отримати обидва PDF", "📦 Get both PDFs")],
         [InlineKeyboardButton(
             text=look_text(language, "📚 Мои заказы", "📚 Мої замовлення", "📚 My orders"),
