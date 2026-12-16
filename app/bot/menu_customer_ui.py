@@ -6,7 +6,7 @@ from app.bot.portrait_review_ui import look_text
 
 
 def completed_order_text(menu_id: int, count: int, language="ru") -> str:
-    title = look_text(language, "Ваше меню готово", "Ваше меню готове", "Your menu is ready")
+    title = look_text(language, "Меню создано — ваш комплект готов", "Ваше меню готове", "Your menu is ready")
     dishes = look_text(language, "Блюд и напитков", "Страв і напоїв", "Dishes and drinks")
     note = look_text(
         language,
