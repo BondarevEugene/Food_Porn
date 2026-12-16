@@ -100,3 +100,21 @@ class PortraitReviewStore:
         return await self.change(
             menu_id, customer_id, lambda review, payload: review.approve()
         )
+
+    async def mode(self, menu_id: int, customer_id: int):
+        _, row = await self._locked(menu_id, customer_id)
+        if row is None:
+            return None
+        payload = json.loads(row.value)
+        return payload.get("mode") or ("manual" if any(payload["review"]["variants"].values()) else None)
+
+    async def set_mode(self, menu_id: int, customer_id: int, mode: str):
+        if mode not in ("auto", "manual"):
+            raise ValueError("Unknown portrait mode")
+
+        def operation(review, payload):
+            if payload.get("mode") or any(review.variants.values()):
+                raise ValueError("Portrait mode already selected")
+            payload["mode"] = mode
+
+        await self.change(menu_id, customer_id, operation)
