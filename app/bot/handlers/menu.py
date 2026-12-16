@@ -69,7 +69,11 @@ from app.services.kids_menu import (
     kids_text,
     kids_theme,
 )
-from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_document, paid_menu_documents
+from app.services.menu_delivery import (
+    MenuDeliveryUnavailable,
+    paid_menu_document,
+    paid_menu_documents,
+)
 from app.services.menu_editorial import TREATMENTS
 from app.services.menu_format import FORMAT_LABELS, MENU_FORMATS
 from app.services.menu_photo_consent import (
