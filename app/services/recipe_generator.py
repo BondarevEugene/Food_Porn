@@ -36,6 +36,7 @@ class MenuRecipesUnavailable(RuntimeError):
     def __init__(self, missing: list[str], partial: dict[str, Any]) -> None:
         super().__init__(f"Recipe unavailable for dish: {missing[0]}")
         self.partial = partial
+        self.missing = list(missing)
 
 
 def _title_key(title: str) -> str:
@@ -45,6 +46,9 @@ def _title_key(title: str) -> str:
 def _valid_details(raw: Any, titles: list[str]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
+    # Stable request IDs avoid translated or rewritten dish names in provider output.
+    if isinstance(raw.get("recipes"), dict) and any(f"dish_{i}" in raw["recipes"] for i in range(len(titles))):
+        raw = {title: raw["recipes"].get(f"dish_{i}") for i, title in enumerate(titles)}
     keys: dict[str, list[str]] = {}
     for title in raw:
         keys.setdefault(_title_key(title), []).append(title)
@@ -59,6 +63,8 @@ def _valid_details(raw: Any, titles: list[str]) -> dict[str, Any]:
             continue
         ingredients = data.get("ingredients")
         recipe = data.get("recipe")
+        if isinstance(recipe, list) and recipe and all(isinstance(step, str) and step.strip() for step in recipe):
+            recipe = "\n".join(f"{index}. {step.strip()}" for index, step in enumerate(recipe, 1))
         if (
             not isinstance(ingredients, list)
             or not ingredients
@@ -68,6 +74,7 @@ def _valid_details(raw: Any, titles: list[str]) -> dict[str, Any]:
         ):
             continue
         item = dict(data)
+        item["recipe"] = recipe
         for field in ("equipment", "allergens", "substitutions", "shopping_items"):
             if not isinstance(item.get(field), list):
                 item[field] = []
@@ -109,6 +116,8 @@ class RecipeGeneratorService:
             raw = None
         result.update(_valid_details(raw, titles))
         missing = [title for title in titles if title not in result]
+        if missing:
+            logger.warning("Recipe batch validation incomplete: requested=%s valid=%s missing=%s", len(titles), len(result), len(missing))
         if missing and raw is not None:
             try:
                 retry = await self._request_batch(missing, language, user_id, order_id, repair=True)
@@ -136,7 +145,7 @@ class RecipeGeneratorService:
         prompt = (
             f"You are a professional chef and recipe developer.\n"
             f"Language code: {language}.\n"
-            f"Given this list of dishes: {json.dumps(dishes, ensure_ascii=False)}.\n\n"
+            f"Given this mapping of stable dish IDs to names: {json.dumps({f'dish_{i}': title for i, title in enumerate(dishes)}, ensure_ascii=False)}. Each entry is a separate recipe.\n\n"
             f"For each dish, provide:\n"
             f"1. 'ingredients': display-ready strings with precise quantities for exactly 2 servings.\n"
             f"2. 'shopping_items': objects with name, amount (number), unit, aisle "
@@ -146,18 +155,18 @@ class RecipeGeneratorService:
             f"use 0 cook_minutes for uncooked dishes.\n"
             f"5. 'servings': 2, 'difficulty': easy|medium|advanced, 'equipment': string list, "
             f"'allergens': string list, 'substitutions': practical string list.\n\n"
-            f"Return ONLY valid JSON format where keys are exact dish names from the list, like this:\n"
-            f'{{\n    "Dish Name": {{\n        "ingredients": ["Potato — 500 g"],\n'
+            f"Return ONLY a JSON object with a recipes object keyed by the exact stable IDs (dish_0, dish_1, etc.). Never translate, combine or rename IDs. Example:\n"
+            f'{{"recipes": {{\n    "dish_0": {{\n        "ingredients": ["Potato — 500 g"],\n'
             f'        "shopping_items": [{{"name":"Potato","amount":500,"unit":"g","aisle":"produce","pantry":false}}],\n'
             f'        "recipe": "1. Prepare...\\n2. Cook...", "prep_minutes": 20, "cook_minutes": 30,\n'
             f'        "servings": 2, "difficulty": "medium", "equipment": ["pan"],\n'
-            f'        "allergens": [], "substitutions": []\n    }}\n}}'
+            f'        "allergens": [], "substitutions": []\n    }}\n}}}}'
         )
 
         if repair:
             prompt += (
                 "\nRepair batch: these are the only missing dishes. Include every listed dish "
-                "and copy each provided key verbatim; do not rename or translate keys."
+                "and copy each stable ID verbatim; do not rename or translate keys."
             )
         response = await self.client.chat.completions.create(
             model=self.model,
