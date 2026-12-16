@@ -52,7 +52,8 @@ def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str]):
         )]
         for index, key in enumerate(OPTIONS)
     ]
-    rows.append([InlineKeyboardButton(text="Готово", callback_data=f"{prefix}:confirm")])
+    rows.append([InlineKeyboardButton(text="Создать новый вариант · 1 попытка", callback_data=f"{prefix}:generate")])
+    rows.append([InlineKeyboardButton(text="Назад в галерею", callback_data=f"{prefix}:view:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
