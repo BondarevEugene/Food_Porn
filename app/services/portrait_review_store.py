@@ -69,3 +69,34 @@ class PortraitReviewStore:
             payload.pop("reservation", None)
 
         await self.change(menu_id, customer_id, operation)
+
+    async def initialize(self, menu_id: int, customer_id: int,
+                         portraits: dict[str, str], *, limit: int = 2):
+        def operation(review, payload):
+            for role, variant in portraits.items():
+                if not review.variants[role]:
+                    review.record(role, variant)
+            return review
+
+        return await self.change(menu_id, customer_id, operation, limit=limit)
+
+    async def read(self, menu_id: int, customer_id: int):
+        _, row = await self._locked(menu_id, customer_id)
+        if row is None:
+            raise ValueError("Gallery unavailable")
+        return PortraitReview(**json.loads(row.value)["review"])
+
+    async def choose(self, menu_id: int, customer_id: int, role: str, index: int):
+        def operation(review, payload):
+            variants = review.variants.get(role, [])
+            if not 0 <= index < len(variants):
+                raise ValueError("Unknown variant")
+            review.select(role, variants[index])
+            return review
+
+        return await self.change(menu_id, customer_id, operation)
+
+    async def approve(self, menu_id: int, customer_id: int):
+        return await self.change(
+            menu_id, customer_id, lambda review, payload: review.approve()
+        )
