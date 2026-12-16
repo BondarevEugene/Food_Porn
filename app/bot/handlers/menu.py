@@ -597,6 +597,12 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     ):
         builder.button(text="📩 Получить готовые файлы",
                        callback_data=MenuAction(action="resend", menu_id=menu.id))
+    if (menu.status == MenuStatus.DRAFT and not is_kids
+            and not menu.cover_photo_path and not menu.spread_photo_path):
+        builder.button(
+            text="✦ Использовать мои образы",
+            callback_data=MenuAction(action="reuse_looks", menu_id=menu.id),
+        )
     builder.button(text="⚙️ Изменить или дополнить",
                    callback_data=MenuAction(action="menu_more", menu_id=menu.id))
     builder.button(text="ℹ️ Что нужно для генерации",
@@ -1801,6 +1807,57 @@ async def history_command(
         session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     await send_history(message, session_factory)
+
+
+@router.callback_query(MenuAction.filter(F.action.in_({"reuse_looks", "reuse_confirm"})))
+async def reuse_saved_looks(
+    callback: CallbackQuery,
+    callback_data: MenuAction,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат.", show_alert=True)
+        return
+    try:
+        async with session_factory() as session:
+            studio = MenuStudio(session)
+            customer = await studio.owner(callback.from_user.id)
+            language = customer.language
+            draft = await MenuRepository(session).get(callback_data.menu_id, full=True)
+            if (not _owned_by(draft, callback.from_user.id) or draft.status != MenuStatus.DRAFT
+                    or draft.is_paid or kids_theme(draft) or draft.cover_photo_path or draft.spread_photo_path):
+                raise ValueError("Draft unavailable")
+            if callback_data.action == "reuse_confirm":
+                await studio.reuse_looks(customer, int(callback_data.category or "0"), draft.id)
+                draft = await MenuRepository(session).get(callback_data.menu_id, full=True)
+                body = format_premium_dashboard(draft)
+                keyboard = build_dashboard_kb(draft)
+            else:
+                _, _, ids = await studio.entries(customer, "looks")
+                builder = InlineKeyboardBuilder()
+                for source_id in ids[:20]:
+                    try:
+                        if len(await studio.portraits(customer, source_id)) != 2:
+                            continue
+                    except ValueError:
+                        continue
+                    builder.row(InlineKeyboardButton(
+                        text=f"✓ #{source_id}", callback_data=MenuAction(
+                            action="reuse_confirm", menu_id=draft.id, category=str(source_id),
+                        ).pack(),
+                    ))
+                builder.row(InlineKeyboardButton(text="Назад / Back", callback_data=f"menu:view:{draft.id}:"))
+                keyboard = builder.as_markup()
+                body = look_text(
+                    language,
+                    "Выберите два ранее одобренных образа. Для новой генерации потребуется отдельное согласие.",
+                    "Оберіть два раніше схвалені образи. Для нової генерації потрібна окрема згода.",
+                    "Choose two previously approved looks. New generation requires separate consent.",
+                )
+        await callback.answer()
+        await callback.message.answer(body, reply_markup=keyboard, parse_mode="HTML")
+    except (ValueError, OSError):
+        await callback.answer("Образы недоступны / Looks unavailable", show_alert=True)
 
 
 @router.callback_query(MenuAction.filter(F.action.in_({"recipe_library", "rate_order", "rate_value"})))
