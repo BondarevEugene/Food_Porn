@@ -24,9 +24,8 @@ from html import escape as escape_title
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aiogram.exceptions import TelegramBadRequest
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.filters import Command, CommandObject
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
