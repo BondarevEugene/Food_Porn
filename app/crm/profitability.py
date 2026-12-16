@@ -6,6 +6,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 
 from app.crm.expense_policy import allocate, metadata
+from app.crm.finance_periods import closed_period
 from app.crm.models import Expense
 from app.crm.service import calendar_bounds, calendar_finance, money, order_queries
 from app.database.models import AIGenerationLog
@@ -26,6 +27,21 @@ async def monthly_profitability(session, year: int):
         begin, end = calendar_bounds("month", year, month)
         if begin > now:
             break
+        snapshot = await closed_period(session, year, month)
+        if snapshot:
+            record = dict(snapshot["report"])
+            for name, field in (("revenue", "revenue_uah"), ("cost", "expenses_total_uah"),
+                                ("profit", "balance_uah")):
+                totals[name] += Decimal(record[field])
+            record.update({
+                "closed": True, "closed_at": snapshot["closed_at"],
+                "cumulative_revenue_uah": money(totals["revenue"]),
+                "cumulative_cost_uah": money(totals["cost"]),
+                "cumulative_profit_uah": money(totals["profit"]),
+                "cumulative_margin_pct": percent(totals["profit"], totals["revenue"]),
+            })
+            months.append(record)
+            continue
         account = await calendar_finance(session, "month", year, month)
         direct = (await session.execute(
             select(AIGenerationLog.product_type, func.sum(AIGenerationLog.cost_uah),
@@ -80,7 +96,7 @@ async def monthly_profitability(session, year: int):
         totals["cost"] += cost
         totals["profit"] += profit
         months.append({
-            **account, "month": month, "products": products,
+            **account, "month": month, "products": products, "closed": False,
             "manual_expenses_by_category": {key: money(value) for key, value in category_totals.items()},
             "unallocated_expenses_uah": money(allocated.get("unallocated", ZERO)),
             "margin_pct": percent(profit, revenue),
