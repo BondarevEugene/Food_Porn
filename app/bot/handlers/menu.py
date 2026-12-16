@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
-from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_text, option_keyboard
+from app.bot.portrait_review_ui import GROUPS, appearance_keyboard, gallery_keyboard, look_text, option_keyboard, preset_keyboard
 from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
@@ -83,7 +83,7 @@ from app.services.menu_wizard import (
     meal_label,
     parse_menu_plan,
 )
-from app.services.portrait_appearance import OPTIONS
+from app.services.portrait_appearance import OPTIONS, PRESETS
 from app.services.portrait_review_store import PortraitReviewStore
 from app.services.portrait_revision import PortraitRevisionService
 from app.services.storage import InvalidImageError, PhotoTransferUnavailable, StorageService
@@ -1729,7 +1729,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
     try:
         _, raw_id, role, action, *args = callback.data.split(":")
         menu_id = int(raw_id)
-        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve"):
+        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve", "group", "presets", "preset", "reset"):
             await callback.answer(look_text(language, "Действие пока недоступно", "Дія поки недоступна", "Action unavailable"), show_alert=True)
             return
         async with async_session_maker() as session:
@@ -1779,11 +1779,16 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
                     reply_markup=gallery_keyboard(menu_id, role, review, index, language),
                 )
                 return
-            if action in ("settings", "option", "set", "confirm"):
+            if action in ("settings", "option", "set", "confirm", "group", "presets", "preset", "reset"):
                 def configure(review, payload):
                     if review.approved or review.pending_role:
                         raise ValueError("Review locked")
                     choices = payload.setdefault("appearance", {}).setdefault(role, {})
+                    if action == "reset":
+                        choices.clear()
+                    if action == "preset":
+                        choices.clear()
+                        choices.update(PRESETS[args[0]])
                     if action == "set":
                         category, value = map(int, args)
                         if not 0 <= category < len(OPTIONS):
@@ -1798,10 +1803,22 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline)
                 await session.commit()
                 if action == "option":
                     keyboard = option_keyboard(menu_id, role, int(args[0]), language)
+                elif action == "presets":
+                    keyboard = preset_keyboard(menu_id, role, language)
+                elif action == "group":
+                    group = int(args[0])
+                    if not 0 <= group < len(GROUPS):
+                        raise ValueError("Unknown group")
+                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group)
+                elif action == "set":
+                    key = tuple(OPTIONS)[int(args[0])]
+                    group = next(i for i, (_, keys) in enumerate(GROUPS) if key in keys)
+                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group)
                 else:
                     keyboard = appearance_keyboard(menu_id, role, choices, language)
                 await callback.answer()
-                await callback.message.answer(
+                send_settings = callback.message.edit_text if callback.message.text else callback.message.answer
+                await send_settings(
                     look_text(language, "Настройки образа · Осталось попыток", "Налаштування образу · Залишилося спроб", "Look settings · Attempts remaining") + f": {remaining}",
                     reply_markup=keyboard,
                 )
