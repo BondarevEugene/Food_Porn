@@ -28,6 +28,14 @@ def completed_order_keyboard(menu_id: int, language="ru") -> InlineKeyboardMarku
         [button("download_menu", "📖 Меню PDF", "📖 Меню PDF", "📖 Menu PDF")],
         [button("download_recipes", "🍳 Рецепты", "🍳 Рецепти", "🍳 Recipes"),
          button("shopping_list", "🛒 Покупки", "🛒 Покупки", "🛒 Shopping")],
+        [InlineKeyboardButton(
+            text=look_text(language, "♡ В избранное", "♡ До обраного", "♡ Save favorite"),
+            callback_data=f"studio:favorites:save:{menu_id}",
+        ), InlineKeyboardButton(
+            text=look_text(language, "✦ Сохранить образы", "✦ Зберегти образи", "✦ Save looks"),
+            callback_data=f"studio:looks:save:{menu_id}",
+        )],
+        [button("repeat_order", "🔁 Повторить меню", "🔁 Повторити меню", "🔁 Repeat menu")],
         [button("resend", "📦 Получить оба PDF", "📦 Отримати обидва PDF", "📦 Get both PDFs")],
         [InlineKeyboardButton(
             text=look_text(language, "📚 Мои заказы", "📚 Мої замовлення", "📚 My orders"),

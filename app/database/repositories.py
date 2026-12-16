@@ -153,6 +153,43 @@ class MenuRepository:
         await self.session.refresh(menu)
         return menu
 
+    async def repeat_completed(self, menu_id: int, telegram_user_id: int) -> Menu:
+        """Create a fresh draft from a paid order, without copying personal media or payment."""
+        original = await self.get(menu_id, full=True, for_update=True)
+        if (original is None or original.customer.telegram_user_id != telegram_user_id
+                or original.status != MenuStatus.COMPLETED or not original.is_paid):
+            raise ValueError("Completed order unavailable")
+        draft = Menu(
+            customer_id=original.customer_id,
+            source_channel="telegram",
+            status=MenuStatus.DRAFT,
+            meal_period=original.meal_period,
+            visual_style=original.visual_style,
+            output_format=original.output_format,
+            selection_mode=original.selection_mode,
+            selected_cuisine=original.selected_cuisine,
+            servings=original.servings,
+            menu_mood=original.menu_mood,
+            include_drinks=original.include_drinks,
+            include_dessert=original.include_dessert,
+        )
+        self.session.add(draft)
+        await self.session.flush()
+        for item in original.items:
+            self.session.add(MenuItem(
+                menu_id=draft.id,
+                category=item.category,
+                meal_slot=item.meal_slot,
+                position=item.position,
+                title=item.title,
+                generation_status=(
+                    GenerationStatus.DONE if item.title == "—" else GenerationStatus.PENDING
+                ),
+            ))
+        draft_id = draft.id
+        await self._commit()
+        return await self.get(draft_id, full=True)
+
     async def get(self, menu_id: int, *, full: bool = False, for_update: bool = False) -> Menu | None:
         statement = select(Menu).where(Menu.id == menu_id)
         if for_update:
