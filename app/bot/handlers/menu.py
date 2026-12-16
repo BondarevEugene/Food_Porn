@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
+from app.bot.menu_customer_ui import completed_order_keyboard, completed_order_text
 from app.bot.portrait_review_ui import (
     GROUPS,
     appearance_keyboard,
@@ -58,7 +59,7 @@ from app.bot.portrait_review_ui import (
 from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
-from app.database.models import Customer, ItemCategory, Menu, MenuStatus
+from app.database.models import Customer, FileKind, ItemCategory, Menu, MenuStatus
 from app.database.repositories import MenuRepository
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.kids_menu import (
@@ -68,7 +69,7 @@ from app.services.kids_menu import (
     kids_text,
     kids_theme,
 )
-from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
+from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_document, paid_menu_documents
 from app.services.menu_editorial import TREATMENTS
 from app.services.menu_format import FORMAT_LABELS, MENU_FORMATS
 from app.services.menu_photo_consent import (
@@ -85,6 +86,7 @@ from app.services.menu_portrait_guard import (
     require_menu_scene,
 )
 from app.services.menu_premium import portrait_prompt
+from app.services.menu_recipe_cache import split_recipe_work
 from app.services.menu_reprint import reprint_paid_menu
 from app.services.menu_wizard import (
     display_dish_title,
@@ -95,6 +97,7 @@ from app.services.menu_wizard import (
 from app.services.portrait_appearance import OPTIONS, PRESETS
 from app.services.portrait_review_store import PortraitReviewStore
 from app.services.portrait_revision import PortraitRevisionService
+from app.services.shopping import aggregate_shopping_list
 from app.services.storage import InvalidImageError, PhotoTransferUnavailable, StorageService
 from app.workers.menu_pipeline import MenuPipeline
 
@@ -488,6 +491,8 @@ def format_premium_dashboard(menu: Menu) -> str:
     language = getattr(getattr(menu, "customer", None), "language", "ru")
     language = getattr(language, "value", language) or "ru"
     count = sum(item.title != "—" for item in menu.items)
+    if menu.status == MenuStatus.COMPLETED and getattr(menu, "is_paid", False):
+        return completed_order_text(menu.id, count, language)
     if theme := kids_theme(menu):
         title = kids_text(language, THEMES[theme][0])
         name = getattr(menu, "kids_display_name", None)
@@ -559,6 +564,8 @@ def format_premium_dashboard(menu: Menu) -> str:
 
 def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     """Progressive disclosure: one next action, secondary options in a separate screen."""
+    if menu.status == MenuStatus.COMPLETED and getattr(menu, "is_paid", False):
+        return completed_order_keyboard(menu.id, getattr(getattr(menu, "customer", None), "language", "ru"))
     builder = InlineKeyboardBuilder()
     count = sum(item.title != "—" for item in menu.items)
     is_kids = bool(kids_theme(menu))
@@ -861,6 +868,48 @@ async def return_to_menu_dashboard(
     await callback.answer()
     await callback.message.answer(
         format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
+    )
+
+
+@router.callback_query(MenuAction.filter(F.action.in_({"download_menu", "download_recipes", "shopping_list"})))
+async def open_order_material(
+    callback: CallbackQuery,
+    callback_data: MenuAction,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Access one saved material in a private chat, never generate or bill."""
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат.", show_alert=True)
+        return
+    async with session_factory() as session:
+        menu = await MenuRepository(session).get(callback_data.menu_id, full=True)
+    if not _owned_by(menu, callback.from_user.id) or not menu.is_paid:
+        await callback.answer("Заказ недоступен.", show_alert=True)
+        return
+    language = menu.customer.language
+    try:
+        if callback_data.action == "shopping_list":
+            details, missing = split_recipe_work(menu.items)
+            if missing or not details:
+                raise MenuDeliveryUnavailable("Shopping list unavailable")
+            lines = aggregate_shopping_list(details)
+            if not lines:
+                raise MenuDeliveryUnavailable("Shopping list unavailable")
+            await callback.answer()
+            title = look_text(language, "🛒 Список покупок", "🛒 Список покупок", "🛒 Shopping list")
+            # Telegram limits text messages to 4096 characters.
+            body = title + "\n" + "\n".join(lines)
+            for offset in range(0, len(body), 3500):
+                await callback.message.answer(body[offset:offset + 3500], parse_mode=None)
+            return
+        kind = FileKind.PRINT_PDF if callback_data.action == "download_menu" else FileKind.RECIPE_SHEET
+        path = paid_menu_document(menu, kind)
+    except MenuDeliveryUnavailable:
+        await callback.answer(look_text(language, "Материал недоступен. Повторная оплата не нужна.", "Матеріал недоступний. Повторна оплата не потрібна.", "Material unavailable. No new payment required."), show_alert=True)
+        return
+    await callback.answer()
+    await callback.bot.send_document(
+        chat_id=callback.from_user.id, document=FSInputFile(path), request_timeout=180,
     )
 
 
