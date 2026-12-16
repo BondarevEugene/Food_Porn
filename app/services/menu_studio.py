@@ -1,6 +1,7 @@
 """Private customer library using existing settings storage, without copying media."""
 
 import json
+import shutil
 from pathlib import Path
 
 from sqlalchemy import select
@@ -95,3 +96,40 @@ class MenuStudio:
         else:
             row.value = str(score)
         await self.session.commit()
+
+    async def reuse_looks(self, customer, source_id, draft_id):
+        """Copy approved references into an empty owned draft, never copy consent."""
+        from app.services.kids_menu import kids_theme
+
+        _, _, ids = await self.entries(customer, "looks")
+        if source_id not in ids:
+            raise ValueError("Collection entry unavailable")
+        paths = await self.portraits(customer, source_id)
+        if len(paths) != 2:
+            raise ValueError("Both approved portraits are required")
+        draft = await self.session.scalar(
+            select(Menu).where(Menu.id == draft_id).with_for_update()
+        )
+        if (draft is None or draft.customer_id != customer.id
+                or draft.is_paid or draft.status != MenuStatus.DRAFT or kids_theme(draft)
+                or draft.cover_photo_path or draft.spread_photo_path):
+            raise ValueError("Empty adult draft required")
+        folder = (get_settings().uploads_dir / str(draft_id)).resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+        targets = []
+        try:
+            for role, source in zip(("cover", "spread"), paths, strict=True):
+                target = folder / f"reused_{role}{source.suffix.lower()}"
+                if target.exists():
+                    raise ValueError("Reference already exists")
+                shutil.copyfile(source, target)
+                targets.append(target)
+            draft.cover_photo_path, draft.spread_photo_path = map(str, targets)
+            draft.cover_telegram_file_id = None
+            draft.spread_telegram_file_id = None
+            draft.portrait_ai_consent = None
+            await self.session.commit()
+        except Exception:
+            for target in targets:
+                target.unlink(missing_ok=True)
+            raise
