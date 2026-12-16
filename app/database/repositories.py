@@ -186,8 +186,9 @@ class MenuRepository:
                     GenerationStatus.DONE if item.title == "—" else GenerationStatus.PENDING
                 ),
             ))
+        draft_id = draft.id
         await self._commit()
-        return await self.get(draft.id, full=True)
+        return await self.get(draft_id, full=True)
 
     async def get(self, menu_id: int, *, full: bool = False, for_update: bool = False) -> Menu | None:
         statement = select(Menu).where(Menu.id == menu_id)
