@@ -253,6 +253,21 @@ class MenuPipeline:
                         order_seed=getattr(menu, "design_seed", None) or menu.id,
                         treatment=treatment,
                     )
+                portrait_mode = None
+                if not theme and is_telegram and menu_scene_enabled(self.settings, menu) and getattr(self.settings, "menu_personal_look_enabled", False):
+                    async with self.session_factory() as review_session:
+                        portrait_mode = await PortraitReviewStore(review_session).mode(menu_id, menu.customer_id)
+                        await review_session.commit()
+                    if portrait_mode is None:
+                        await self.bot.send_message(
+                            customer_telegram_id,
+                            look_text(language, "Как оформим ваш образ?", "Як оформимо ваш образ?", "How shall we style your look?"),
+                            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                                [InlineKeyboardButton(text=look_text(language, "🪄 Автоматически", "🪄 Автоматично", "🪄 Automatic"), callback_data=f"pl:{menu_id}:cover:mode:auto")],
+                                [InlineKeyboardButton(text=look_text(language, "🎨 Вручную", "🎨 Вручну", "🎨 Manual"), callback_data=f"pl:{menu_id}:cover:mode:manual")],
+                            ]),
+                        )
+                        return
                 portrait_paths = {}
                 if not theme and menu_scene_enabled(self.settings, menu):
                     for role in ROLES:
@@ -282,7 +297,7 @@ class MenuPipeline:
                         portrait_paths[role] = Path(output)
                         await lease.assert_owned()
                     logger.info("Menu portrait scenes ready: menu=%s roles=%s", menu_id, ",".join(portrait_paths))
-                if portrait_paths and is_telegram and getattr(self.settings, "menu_personal_look_enabled", False):
+                if portrait_paths and portrait_mode == "manual":
                     async with self.session_factory() as review_session:
                         review = await PortraitReviewStore(review_session).initialize(
                             menu_id, menu.customer_id,
