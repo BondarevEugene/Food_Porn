@@ -875,6 +875,41 @@ async def return_to_menu_dashboard(
     )
 
 
+@router.callback_query(MenuAction.filter(F.action == "repeat_order"))
+async def repeat_completed_order(
+    callback: CallbackQuery,
+    callback_data: MenuAction,
+    state: FSMContext,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Start an independent draft only on explicit owner request."""
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат.", show_alert=True)
+        return
+    from app.services.settings_service import product_available
+
+    if not await product_available("menu", callback.from_user.id, getattr(callback.from_user, "username", None)):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
+    async with session_factory() as session:
+        try:
+            draft = await MenuRepository(session).repeat_completed(callback_data.menu_id, callback.from_user.id)
+        except ValueError:
+            await callback.answer("Заказ недоступен.", show_alert=True)
+            return
+        language = draft.customer.language
+        draft_id = draft.id
+        body = format_premium_dashboard(draft)
+        keyboard = build_dashboard_kb(draft)
+    await state.clear()
+    await state.update_data(menu_id=draft_id, ui_lang=str(language))
+    await callback.answer(look_text(language, "Новый черновик создан", "Нову чернетку створено", "New draft created"))
+    await callback.message.answer(
+        look_text(language, "Блюда и стиль скопированы. Фото и оплата не перенесены.", "Страви й стиль скопійовано. Фото та оплату не перенесено.", "Dishes and style copied. Photos and payment were not transferred.")
+    )
+    await callback.message.answer(body, reply_markup=keyboard, parse_mode="HTML")
+
+
 @router.callback_query(MenuAction.filter(F.action.in_({"download_menu", "download_recipes", "shopping_list"})))
 async def open_order_material(
     callback: CallbackQuery,
