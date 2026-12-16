@@ -76,3 +76,19 @@ async def test_missing_after_single_repair_exposes_partial_without_inventing_rec
 def test_normalized_titles_never_choose_an_ambiguous_recipe():
     raw = {"ПЛОВ": _recipe("Рис"), "плов": _recipe("Гречка")}
     assert recipe_generator._valid_details(raw, ["Плов"]) == {}
+
+
+def test_stable_ids_preserve_requested_names_and_normalize_steps():
+    raw = {"recipes": {
+        "dish_0": {"ingredients": ["Яйца — 2 шт."], "recipe": ["Взбить яйца.", "Приготовить на сковороде."]},
+        "dish_1": _recipe("Какао"),
+        "dish_2": {"ingredients": [], "recipe": "Invalid"},
+    }}
+    result = recipe_generator._valid_details(raw, ["Омлет", "Какао", "Борщ"])
+    assert list(result) == ["Омлет", "Какао"]
+    assert result["Омлет"]["recipe"] == "1. Взбить яйца.\n2. Приготовить на сковороде."
+
+
+def test_stable_ids_never_assign_unrequested_recipe():
+    raw = {"recipes": {"dish_0": _recipe("Рис"), "dish_99": _recipe("Какао")}}
+    assert list(recipe_generator._valid_details(raw, ["Плов", "Какао"])) == ["Плов"]
