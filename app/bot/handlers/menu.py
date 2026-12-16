@@ -1739,7 +1739,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
     try:
         _, raw_id, role, action, *args = callback.data.split(":")
         menu_id = int(raw_id)
-        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve", "group", "presets", "preset", "reset", "mode", "note", "copy"):
+        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve", "group", "presets", "preset", "reset", "mode", "note", "copy", "initial"):
             await callback.answer(look_text(language, "Действие пока недоступно", "Дія поки недоступна", "Action unavailable"), show_alert=True)
             return
         async with async_session_maker() as session:
@@ -1749,7 +1749,7 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
             if customer is None:
                 raise ValueError("Customer unavailable")
             language = customer.language
-            store = PortraitReviewStore(session)
+            store = PortraitReviewStore(session, username=callback.from_user.username or "")
             if action == "note":
                 review = await store.read(menu_id, customer.id)
                 if review.approved or review.pending_role:
@@ -1765,7 +1765,23 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                 await session.commit()
                 await callback.answer()
                 await callback.message.edit_reply_markup(reply_markup=None)
-                await pipeline.submit(menu_id, callback.from_user.id)
+                if args[0] == "manual":
+                    await callback.message.answer(look_text(language, "Настройте обложку, затем разворот.", "Налаштуйте обкладинку, потім розворот.", "Customize the cover, then the spread."), reply_markup=appearance_keyboard(menu_id, "cover", {}, language, initial=True))
+                else:
+                    await pipeline.submit(menu_id, callback.from_user.id)
+                return
+            if action == "initial":
+                ready = await store.confirm_initial(menu_id, customer.id, role)
+                await session.commit()
+                await callback.answer()
+                if ready:
+                    await callback.message.edit_reply_markup(reply_markup=None)
+                    await pipeline.submit(menu_id, callback.from_user.id)
+                else:
+                    other = "spread" if role == "cover" else "cover"
+                    _, appearances, _, _ = await store.initial_setup(menu_id, customer.id)
+                    await session.commit()
+                    await callback.message.answer(look_text(language, "Настройте второй образ.", "Налаштуйте другий образ.", "Customize the other portrait."), reply_markup=appearance_keyboard(menu_id, other, appearances.get(other, {}), language, initial=True))
                 return
             if action == "approve":
                 await store.approve(menu_id, customer.id)
@@ -1808,8 +1824,10 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                 return
             if action in ("settings", "option", "set", "confirm", "group", "presets", "preset", "reset", "copy"):
                 def configure(review, payload):
-                    if review.approved or review.pending_role:
+                    if review.approved or review.pending_role or (payload.get("initial_setup") == "ready" and not all(review.variants.values())):
                         raise ValueError("Review locked")
+                    if payload.get("initial_setup") == "editing" and action in ("set", "reset", "copy", "preset"):
+                        payload["initial_confirmed"] = [part for part in payload.get("initial_confirmed", []) if part != role]
                     choices = payload.setdefault("appearance", {}).setdefault(role, {})
                     if action == "copy":
                         other = "spread" if role == "cover" else "cover"
@@ -1835,9 +1853,11 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
 
                 choices, remaining = await store.change(menu_id, customer.id, configure)
                 note = await store.change(menu_id, customer.id, lambda review, payload: payload.get("notes", {}).get(role, ""))
+                initial_state, _, _, _ = await store.initial_setup(menu_id, customer.id)
+                initial = initial_state == "editing"
                 await session.commit()
                 if action == "confirm":
-                    keyboard = summary_keyboard(menu_id, role, remaining, language)
+                    keyboard = summary_keyboard(menu_id, role, remaining, language, initial=initial)
                 elif action == "option":
                     keyboard = option_keyboard(menu_id, role, int(args[0]), language, choices)
                 elif action == "presets":
@@ -1846,13 +1866,13 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                     group = int(args[0])
                     if not 0 <= group < len(GROUPS):
                         raise ValueError("Unknown group")
-                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group)
+                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group, initial=initial)
                 elif action == "set":
                     key = tuple(OPTIONS)[int(args[0])]
                     group = next(i for i, (_, keys) in enumerate(GROUPS) if key in keys)
-                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group)
+                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group, initial=initial)
                 else:
-                    keyboard = appearance_keyboard(menu_id, role, choices, language)
+                    keyboard = appearance_keyboard(menu_id, role, choices, language, initial=initial)
                 await callback.answer()
                 send_settings = callback.message.edit_text if callback.message.text else callback.message.answer
                 title = look_text(language, "Студия образа", "Студія образу", "Look studio")
@@ -1911,20 +1931,21 @@ async def receive_look_note(message: Message, state: FSMContext):
             return
 
         def save(review, payload):
-            if review.approved or review.pending_role:
+            if review.approved or review.pending_role or (payload.get("initial_setup") == "ready" and not all(review.variants.values())):
                 raise ValueError("Review locked")
+            payload["initial_confirmed"] = [part for part in payload.get("initial_confirmed", []) if part != role]
             payload.setdefault("notes", {})[role] = note
-            return dict(payload.get("appearance", {}).get(role, {}))
+            return dict(payload.get("appearance", {}).get(role, {})), payload.get("initial_setup") == "editing"
 
         try:
-            choices = await PortraitReviewStore(session).change(menu_id, customer.id, save)
+            choices, initial = await PortraitReviewStore(session, username=message.from_user.username or "").change(menu_id, customer.id, save)
             await session.commit()
         except ValueError:
             await state.clear()
             await message.answer(look_text(language, "Образ недоступен.", "Образ недоступний.", "Look unavailable."))
             return
     await state.clear()
-    await message.answer(look_text(language, "✓ Пожелания сохранены", "✓ Побажання збережено", "✓ Preferences saved"), reply_markup=appearance_keyboard(menu_id, role, choices, language))
+    await message.answer(look_text(language, "✓ Пожелания сохранены", "✓ Побажання збережено", "✓ Preferences saved"), reply_markup=appearance_keyboard(menu_id, role, choices, language, initial=initial))
 
 
 @router.callback_query(F.data.startswith("menu:"))
