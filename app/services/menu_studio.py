@@ -5,6 +5,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from app.config import get_settings
 from app.database.models import AppSetting, Customer, Menu, MenuStatus
 
 
@@ -62,11 +63,13 @@ class MenuStudio:
         if not review.get("approved"):
             return []
         selected = review.get("selected", {})
+        folder = (get_settings().uploads_dir / str(menu_id)).resolve()
         paths = []
         for role in ("cover", "spread"):
             value = selected.get(role)
-            if isinstance(value, str):
-                path = Path(value)
-                if path.is_file() and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+            if isinstance(value, str) and value in review.get("variants", {}).get(role, []):
+                path = Path(value).resolve()
+                if (path.is_relative_to(folder) and path.is_file()
+                        and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")):
                     paths.append(path)
         return paths
