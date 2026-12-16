@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
+from app.bot.menu_customer_ui import completed_order_keyboard, completed_order_text
 from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_label, look_text
 from app.config import Settings
 from app.database.models import (
@@ -426,20 +427,28 @@ class MenuPipeline:
                 menu_details = dict(cached_details)
                 if missing_titles:
                     await lease.assert_owned()
-                    failure = None
-                    try:
-                        generated_details = await self.recipe_service.generate_menu_details(
-                            missing_titles, language, user_id=customer_telegram_id, order_id=menu.id,
-                        )
-                    except MenuRecipesUnavailable as exc:
-                        generated_details, failure = exc.partial, exc
-                    await lease.assert_owned()
-                    for item in menu.items:
-                        if item.title in generated_details:
-                            await repo.save_recipe_details(item, generated_details[item.title])
-                    if failure is not None:
-                        raise failure
-                    menu_details.update(generated_details)
+                    # One bounded recovery pass, only for recipes that are still missing.
+                    # Never retry the images, renderer, invoices or delivery here.
+                    for attempt in range(2):
+                        failure = None
+                        try:
+                            generated_details = await self.recipe_service.generate_menu_details(
+                                missing_titles, language, user_id=customer_telegram_id, order_id=menu.id,
+                            )
+                        except MenuRecipesUnavailable as exc:
+                            generated_details, failure = exc.partial, exc
+                        await lease.assert_owned()
+                        for item in menu.items:
+                            if item.title in generated_details:
+                                await repo.save_recipe_details(item, generated_details[item.title])
+                        menu_details.update(generated_details)
+                        if failure is None:
+                            break
+                        missing_titles = [title for title in missing_titles if title not in generated_details]
+                        if attempt == 1 or not generated_details or not missing_titles:
+                            raise failure
+                        logger.info("Recovering missing recipes: menu=%s remaining=%s", menu_id, len(missing_titles))
+                        await lease.assert_owned()
 
                 # Шаг 3: Агрегация списка покупок
                 shopping_list = aggregate_shopping_list(menu_details)
@@ -589,6 +598,14 @@ class MenuPipeline:
                                 logger.exception("Could not create VIP WayForPay menu checkout %s", menu.id)
 
                     await repo.set_status(menu_id, MenuStatus.COMPLETED)
+                    if chat_id:
+                        try:
+                            await self.bot.send_message(
+                                chat_id, completed_order_text(menu_id, dishes_total, language),
+                                reply_markup=completed_order_keyboard(menu_id, language),
+                            )
+                        except Exception:
+                            logger.warning("Completed order card unavailable: menu=%s", menu_id)
                     logger.info(f"VIP Pipeline successfully finished for Menu ID:{menu_id}")
                     return
 
