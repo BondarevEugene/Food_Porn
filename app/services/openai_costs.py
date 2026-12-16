@@ -27,7 +27,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.crm.openai_balance import balance_report
 from app.database.models import ProviderCost
+from app.services.factory_alerts import FactoryAlertNotifier
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +42,7 @@ def _external_key(bucket: dict[str, Any], item: dict[str, Any]) -> str:
     stable = {
         "start_time": bucket.get("start_time"),
         "end_time": bucket.get("end_time"),
-        "amount": item.get("amount"),
+        "currency": str((item.get("amount") or {}).get("currency") or "usd").lower(),
         "line_item": item.get("line_item"),
         "project_id": item.get("project_id"),
         "organization_id": item.get("organization_id"),
@@ -53,8 +55,11 @@ class OpenAICostSynchronizer:
         self,
         settings: Settings,
         session_factory: async_sessionmaker[AsyncSession],
+        notifier: FactoryAlertNotifier | None = None,
     ) -> None:
         self.settings = settings
+        self.notifier = notifier
+        self._sync_lock = asyncio.Lock()
         self.session_factory = session_factory
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
@@ -99,10 +104,16 @@ class OpenAICostSynchronizer:
                 pass
 
     async def sync_once(self, *, days: int | None = None) -> int:
+        async with self._sync_lock:
+            return await self._sync_locked(days=days)
+
+    async def _sync_locked(self, *, days: int | None = None) -> int:
         if not self.configured:
             raise RuntimeError("OPENAI_ADMIN_API_KEY is not configured")
         end = datetime.now(UTC)
-        begin = end - timedelta(days=days or getattr(self.settings, "openai_cost_sync_days", 35))
+        begin = (end - timedelta(days=days or getattr(self.settings, "openai_cost_sync_days", 35))).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
         buckets = await self._fetch(begin, end)
         imported = 0
         async with self.session_factory() as session:
@@ -112,6 +123,18 @@ class OpenAICostSynchronizer:
             await session.commit()
         self.last_error = None
         self.last_synced_at = datetime.now(UTC)
+        if self.notifier:
+            try:
+                async with self.session_factory() as session:
+                    report = await balance_report(session, self)
+                if not getattr(self.settings, "openai_project_id", "") and report["status"] in {"warning", "critical"}:
+                    await self.notifier.notify(
+                        "openai:balance:" + report["status"],
+                        f"⚠️ OpenAI: расчётный остаток ${report['estimated_usd']:.2f}. "
+                        "Проверьте фактический баланс в OpenAI → Billing.",
+                    )
+            except Exception:
+                logger.exception("OpenAI financial alert failed")
         logger.info("OpenAI cost synchronization complete: %s new rows", imported)
         return imported
 
@@ -157,11 +180,23 @@ class OpenAICostSynchronizer:
     ) -> int:
         amount = item.get("amount") or {}
         value = Decimal(str(amount.get("value", "0")))
-        if value < 0:
-            return 0
         key = _external_key(bucket, item)
-        existing = await session.scalar(select(ProviderCost.id).where(ProviderCost.external_key == key))
-        if existing:
+        currency = str(amount.get("currency") or "usd").lower()
+        existing = (await session.execute(select(ProviderCost).where(
+            ProviderCost.provider == "openai",
+            ProviderCost.bucket_start == _utc_timestamp(bucket["start_time"]),
+            ProviderCost.project_id == item.get("project_id"),
+            ProviderCost.line_item == item.get("line_item"),
+            ProviderCost.currency == currency,
+        ).order_by(ProviderCost.id).with_for_update())).scalars().all()
+        matching = [row for row in existing if (row.details or {}).get("organization_id") == item.get("organization_id")]
+        if matching:
+            row = matching[0]
+            for duplicate in matching[1:]:
+                await session.delete(duplicate)
+            row.amount = value
+            row.bucket_end = _utc_timestamp(bucket["end_time"])
+            await session.flush()
             return 0
         session.add(
             ProviderCost(
