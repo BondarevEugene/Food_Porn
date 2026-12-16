@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import secrets
@@ -24,9 +25,15 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.crm import (
     ad_drafts,
+    expense_policy,
+    finance_export,
+    finance_periods,
+    finance_plans,
     integrations,
     local_storage,
     menu_operations,
+    openai_balance,
+    profitability,
     r2_book_inventory,
     r2_storage,
     service,
@@ -84,7 +91,10 @@ class NoteUpdate(Payload):
 class ExpenseCreate(Payload):
     amount: Decimal = Field(gt=0, le=10000000, max_digits=12, decimal_places=2)
     currency: Literal["UAH", "USD", "EUR"] = "UAH"
-    category: Literal["ads", "api", "printing", "delivery", "hosting", "other"]
+    category: str = Field(min_length=1, max_length=30, pattern=r"^[a-z0-9_]+$")
+    product: Literal["all", "menu", "gift", "little_legend"] = "all"
+    allocation: Literal["none", "revenue", "orders", "equal", "manual"] = "none"
+    weights: dict[str, Decimal] = Field(default_factory=dict)
     description: str = Field(min_length=1, max_length=500)
     occurred_on: date
     request_id: UUID
@@ -471,6 +481,155 @@ async def calendar_finance(
         raise HTTPException(422, str(exc)) from exc
 
 
+class BalanceCheckpoint(Payload):
+    balance: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+    date: date
+    warning: Decimal = Field(gt=0, le=10000000, decimal_places=2)
+    critical: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+
+
+class FinancePlan(Payload):
+    id: UUID
+    name: str = Field(min_length=1, max_length=120)
+    category: str = Field(min_length=1, max_length=30)
+    amount: Decimal = Field(gt=0, le=10000000, decimal_places=2)
+    currency: Literal["UAH", "USD", "EUR"] = "UAH"
+    start: date
+    end: date | None = None
+    repeat: Literal["once", "monthly", "quarterly", "yearly"] = "monthly"
+    active: bool = True
+
+
+@router.get("/api/finance/budget")
+async def finance_budget(identity: Identity, year: Annotated[int, Query(ge=2000, le=2100)]):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await finance_plans.budget_report(session, year)
+
+
+@router.put("/api/finance/plans")
+async def update_finance_plan(payload: FinancePlan, identity: Identity):
+    require_owner(identity)
+    if payload.end and payload.end < payload.start:
+        raise HTTPException(422, "Дата окончания раньше начала")
+    async with async_session_maker() as session:
+        if not any(row["key"] == payload.category for row in await expense_policy.categories(session)):
+            raise HTTPException(422, "Неизвестная категория")
+        entry = payload.model_dump(mode="json")
+        await finance_plans.save_plan(session, entry)
+        service.audit(session, identity["actor"], "finance.plan", entry)
+        await session.commit()
+    return {"ok": True}
+
+
+@router.get("/api/finance/export")
+async def export_finance(identity: Identity, year: Annotated[int, Query(ge=2000, le=2100)]):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        report = await profitability.monthly_profitability(session, year)
+        budget = await finance_plans.budget_report(session, year)
+        service.audit(session, identity["actor"], "finance.export", {"year": year})
+        await session.commit()
+    return Response(
+        finance_export.workbook_bytes(report, budget),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="foodporn_finance_{year}.xlsx"'},
+    )
+
+
+class BreakEvenInput(Payload):
+    product: Literal["menu", "gift", "little_legend"]
+    price: Decimal = Field(gt=0, le=10000000, decimal_places=2)
+    variable_cost: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+    fixed_cost: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+
+
+class PeriodUpdate(Payload):
+    year: int = Field(ge=2000, le=2100)
+    month: int = Field(ge=1, le=12)
+    closed: bool
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@router.get("/api/finance/scenarios")
+async def finance_scenarios(identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return finance_periods.scenario_report(await finance_periods.scenarios(session))
+
+
+@router.put("/api/finance/scenarios")
+async def update_finance_scenario(payload: BreakEvenInput, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        data = payload.model_dump(mode="json", exclude={"product"})
+        await finance_periods.save_scenario(session, payload.product, data)
+        service.audit(session, identity["actor"], "finance.scenario", payload.model_dump(mode="json"))
+        await session.commit()
+    return {"ok": True}
+
+
+@router.put("/api/finance/period")
+async def update_finance_period(payload: PeriodUpdate, identity: Identity):
+    require_owner(identity)
+    now = datetime.now(UTC)
+    if (payload.year, payload.month) >= (now.year, now.month):
+        raise HTTPException(422, "Закрывать можно только завершённые месяцы")
+    async with async_session_maker() as session:
+        current = await finance_periods.closed_period(session, payload.year, payload.month)
+        if bool(current) == payload.closed:
+            return {"ok": True}
+        if payload.closed:
+            report = await profitability.monthly_profitability(session, payload.year)
+            snapshot = next(row for row in report["months"] if row["month"] == payload.month)
+            await finance_periods.save_period(session, payload.year, payload.month, {
+                "report": snapshot, "actor": identity["actor"], "closed_at": now.isoformat(),
+                "reason": payload.reason,
+            })
+        else:
+            await finance_periods.save_period(session, payload.year, payload.month, None)
+        service.audit(session, identity["actor"], "finance.period", payload.model_dump(mode="json"))
+        await session.commit()
+    return {"ok": True}
+
+
+@router.get("/api/finance/lifetime")
+async def finance_lifetime(identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await profitability.lifetime_profitability(session)
+
+
+@router.get("/api/finance/profitability")
+async def finance_profitability(identity: Identity, year: Annotated[int, Query(ge=2000, le=2100)]):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await profitability.monthly_profitability(session, year)
+
+
+@router.get("/api/openai-balance")
+async def openai_balance_report(request: Request, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await openai_balance.balance_report(session, getattr(request.app.state, "openai_cost_sync", None))
+
+
+@router.put("/api/openai-balance")
+async def save_openai_balance(payload: BalanceCheckpoint, identity: Identity):
+    require_owner(identity)
+    if payload.date > datetime.now(UTC).date() or payload.critical >= payload.warning:
+        raise HTTPException(422, "Проверьте дату и пороги предупреждения")
+    async with async_session_maker() as session:
+        value = json.dumps(payload.model_dump(mode="json"))
+        row = await session.get(AppSetting, openai_balance.KEY)
+        if row is None:
+            session.add(AppSetting(key=openai_balance.KEY, value=value))
+        else:
+            row.value = value
+        await session.commit()
+    return {"ok": True}
+
+
 @router.post("/api/openai-costs/sync")
 async def sync_openai_costs(request: Request, identity: Identity, days: Days = 35):
     """Owner-only manual reconciliation with the OpenAI organization cost ledger."""
@@ -747,6 +906,39 @@ def expense_dict(row):
     }
 
 
+class ExpenseCategory(Payload):
+    key: str = Field(min_length=1, max_length=30, pattern=r"^[a-z0-9_]+$")
+    name: str = Field(min_length=1, max_length=100)
+    active: bool = True
+    parent: str | None = Field(default=None, max_length=30)
+
+
+@router.get("/api/expense-categories")
+async def expense_categories(identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await expense_policy.categories(session)
+
+
+@router.put("/api/expense-categories")
+async def save_expense_category(payload: ExpenseCategory, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        rows = await expense_policy.categories(session)
+        if payload.parent and (payload.parent == payload.key or not any(
+            row["key"] == payload.parent and not row.get("parent") for row in rows
+        )):
+            raise HTTPException(422, "Недопустимая родительская категория")
+        if payload.parent and any(row.get("parent") == payload.key for row in rows):
+            raise HTTPException(422, "Категория уже содержит подкатегории")
+        rows = [row for row in rows if row["key"] != payload.key]
+        rows.append(payload.model_dump())
+        await expense_policy.put_json(session, expense_policy.CATEGORY_KEY, rows)
+        service.audit(session, identity["actor"], "expense.category", payload.model_dump())
+        await session.commit()
+    return {"ok": True}
+
+
 @router.get("/api/expenses")
 async def expenses(identity: Identity, days: Days = 30, page: Page = 1):
     begin, end = service.date_range(days)
@@ -767,7 +959,7 @@ async def expenses(identity: Identity, days: Days = 30, page: Page = 1):
             .all()
         )
         return {
-            "items": [expense_dict(row) for row in rows],
+            "items": [{**expense_dict(row), **await expense_policy.metadata(session, row.id)} for row in rows],
             "total": total or 0,
             "page": page,
             "limit": 30,
@@ -778,16 +970,27 @@ async def expenses(identity: Identity, days: Days = 30, page: Page = 1):
 async def add_expense(payload: ExpenseCreate, identity: Identity):
     if payload.occurred_on > datetime.now(UTC).date():
         raise HTTPException(422, "Расход не может иметь будущую дату")
-    values = payload.model_dump(exclude={"request_id"})
+    values = payload.model_dump(exclude={"request_id", "product", "allocation", "weights"})
+    meta = payload.model_dump(mode="json", include={"product", "allocation", "weights"})
+    if set(payload.weights) - set(expense_policy.PRODUCTS) or any(not v.is_finite() or v < 0 for v in payload.weights.values()):
+        raise HTTPException(422, "Недопустимые доли распределения")
+    if payload.product == "all" and payload.allocation == "manual" and not sum(payload.weights.values()):
+        raise HTTPException(422, "Укажите доли распределения")
     async with async_session_maker() as session:
         existing = await session.scalar(
             select(Expense).where(Expense.request_id == str(payload.request_id))
         )
         if not existing:
+            if await finance_periods.closed_period(session, payload.occurred_on.year, payload.occurred_on.month):
+                raise HTTPException(409, "Отчётный месяц закрыт")
+            if not any(item["key"] == payload.category and item["active"] for item in await expense_policy.categories(session)):
+                raise HTTPException(422, "Категория недоступна")
             row = Expense(
                 **values, request_id=str(payload.request_id), created_by=identity["actor"]
             )
             session.add(row)
+            await session.flush()
+            await expense_policy.put_json(session, f"finance:expense:{row.id}", meta)
             service.audit(
                 session,
                 identity["actor"],
@@ -824,6 +1027,8 @@ async def void_expense(expense_id: UUID, payload: VoidExpense, identity: Identit
         if row is None:
             raise HTTPException(404)
         if not row.voided:
+            if await finance_periods.closed_period(session, row.occurred_on.year, row.occurred_on.month):
+                raise HTTPException(409, "Отчётный месяц закрыт")
             row.voided, row.void_reason = True, payload.reason
             service.audit(
                 session, identity["actor"], "expense.void", {"id": row.id, "reason": payload.reason}
