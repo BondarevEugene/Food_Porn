@@ -26,6 +26,7 @@ from app.config import get_settings
 from app.crm import (
     ad_drafts,
     expense_policy,
+    finance_export,
     finance_plans,
     integrations,
     local_storage,
@@ -518,6 +519,21 @@ async def update_finance_plan(payload: FinancePlan, identity: Identity):
         service.audit(session, identity["actor"], "finance.plan", entry)
         await session.commit()
     return {"ok": True}
+
+
+@router.get("/api/finance/export")
+async def export_finance(identity: Identity, year: Annotated[int, Query(ge=2000, le=2100)]):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        report = await profitability.monthly_profitability(session, year)
+        budget = await finance_plans.budget_report(session, year)
+        service.audit(session, identity["actor"], "finance.export", {"year": year})
+        await session.commit()
+    return Response(
+        finance_export.workbook_bytes(report, budget),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="foodporn_finance_{year}.xlsx"'},
+    )
 
 
 @router.get("/api/finance/profitability")
