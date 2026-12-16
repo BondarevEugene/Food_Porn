@@ -593,6 +593,13 @@ async def update_finance_period(payload: PeriodUpdate, identity: Identity):
     return {"ok": True}
 
 
+@router.get("/api/finance/lifetime")
+async def finance_lifetime(identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await profitability.lifetime_profitability(session)
+
+
 @router.get("/api/finance/profitability")
 async def finance_profitability(identity: Identity, year: Annotated[int, Query(ge=2000, le=2100)]):
     require_owner(identity)
