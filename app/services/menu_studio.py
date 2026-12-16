@@ -1,0 +1,72 @@
+"""Private customer library using existing settings storage, without copying media."""
+
+import json
+from pathlib import Path
+
+from sqlalchemy import select
+
+from app.database.models import AppSetting, Customer, Menu, MenuStatus
+
+
+class MenuStudio:
+    def __init__(self, session):
+        self.session = session
+
+    async def owner(self, telegram_id):
+        customer = await self.session.scalar(
+            select(Customer).where(Customer.telegram_user_id == telegram_id).with_for_update()
+        )
+        if customer is None:
+            raise ValueError("Customer unavailable")
+        return customer
+
+    async def order(self, customer, menu_id):
+        menu = await self.session.get(Menu, menu_id)
+        if (menu is None or menu.customer_id != customer.id
+                or not menu.is_paid or menu.status != MenuStatus.COMPLETED):
+            raise ValueError("Order unavailable")
+        return menu
+
+    async def entries(self, customer, kind):
+        if kind not in ("favorites", "looks"):
+            raise ValueError("Unknown library")
+        key = f"menu_studio:{kind}:{customer.id}"
+        row = await self.session.get(AppSetting, key)
+        ids = json.loads(row.value) if row else []
+        return key, row, [value for value in ids if type(value) is int]
+
+    async def change(self, customer, kind, menu_id, save):
+        key, row, ids = await self.entries(customer, kind)
+        if save:
+            await self.order(customer, menu_id)
+            if kind == "looks" and not await self.portraits(customer, menu_id):
+                raise ValueError("No approved portraits available")
+            if menu_id not in ids:
+                if len(ids) >= 100:
+                    raise ValueError("Collection limit reached")
+                ids.insert(0, menu_id)
+        else:
+            ids = [value for value in ids if value != menu_id]
+        if row is None:
+            self.session.add(AppSetting(key=key, value=json.dumps(ids)))
+        else:
+            row.value = json.dumps(ids)
+        await self.session.commit()
+
+    async def portraits(self, customer, menu_id):
+        await self.order(customer, menu_id)
+        row = await self.session.get(AppSetting, f"portrait_review:{menu_id}")
+        if row is None:
+            return []
+        review = json.loads(row.value).get("review", {})
+        if not review.get("approved"):
+            return []
+        selected = review.get("selected", {})
+        paths = []
+        for role in ("cover", "spread"):
+            value = selected.get(role)
+            if isinstance(value, str):
+                path = Path(value)
+                if path.is_file() and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                    paths.append(path)
+        return paths
