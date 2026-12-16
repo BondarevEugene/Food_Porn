@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import secrets
@@ -27,6 +28,7 @@ from app.crm import (
     integrations,
     local_storage,
     menu_operations,
+    openai_balance,
     r2_book_inventory,
     r2_storage,
     service,
@@ -469,6 +471,36 @@ async def calendar_finance(
             return await service.calendar_finance(session, period, year, index)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class BalanceCheckpoint(Payload):
+    balance: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+    date: date
+    warning: Decimal = Field(gt=0, le=10000000, decimal_places=2)
+    critical: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+
+
+@router.get("/api/openai-balance")
+async def openai_balance_report(request: Request, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await openai_balance.balance_report(session, getattr(request.app.state, "openai_cost_sync", None))
+
+
+@router.put("/api/openai-balance")
+async def save_openai_balance(payload: BalanceCheckpoint, identity: Identity):
+    require_owner(identity)
+    if payload.date > datetime.now(UTC).date() or payload.critical >= payload.warning:
+        raise HTTPException(422, "Проверьте дату и пороги предупреждения")
+    async with async_session_maker() as session:
+        value = json.dumps(payload.model_dump(mode="json"))
+        row = await session.get(AppSetting, openai_balance.KEY)
+        if row is None:
+            session.add(AppSetting(key=openai_balance.KEY, value=value))
+        else:
+            row.value = value
+        await session.commit()
+    return {"ok": True}
 
 
 @router.post("/api/openai-costs/sync")
