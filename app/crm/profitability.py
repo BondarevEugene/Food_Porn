@@ -5,6 +5,8 @@ from decimal import Decimal
 
 from sqlalchemy import func, select
 
+from app.crm.expense_policy import allocate, metadata
+from app.crm.models import Expense
 from app.crm.service import calendar_bounds, calendar_finance, money, order_queries
 from app.database.models import AIGenerationLog
 
@@ -38,14 +40,35 @@ async def monthly_profitability(session, year: int):
         )).all()
         by_cost = {key or "unallocated": (Decimal(cost or 0), count) for key, cost, count in direct}
         by_paid = {key: (count, Decimal(amount or 0)) for key, count, amount in paid}
+        allocated = {}
+        category_totals = {}
+        manual_rows = (await session.execute(
+            select(Expense).where(Expense.voided.is_(False), Expense.currency == "UAH",
+                                  Expense.occurred_on >= begin.date(), Expense.occurred_on < end.date())
+        )).scalars().all()
+        for expense in manual_rows:
+            meta = await metadata(session, expense.id)
+            category_totals[expense.category] = category_totals.get(expense.category, ZERO) + expense.amount
+            shares = allocate(expense.amount, meta.get("product", "all"), meta.get("allocation", "none"),
+                              {key: value[1] for key, value in by_paid.items()},
+                              {key: value[0] for key, value in by_paid.items()}, meta.get("weights"))
+            for key, amount in shares.items():
+                allocated[key] = allocated.get(key, ZERO) + amount
         products = []
-        for key in sorted(set(by_cost) | set(by_paid) | {"menu", "gift"}):
+        for key in sorted(set(by_cost) | set(by_paid) | set(allocated) | {"menu", "gift"}):
             cost, generated = by_cost.get(key, (ZERO, 0))
             count, revenue = by_paid.get(key, (0, ZERO))
+            overhead = allocated.get(key, ZERO)
+            full_cost = cost + overhead
             products.append({
                 "product": key, "paid_orders": count, "tracked_orders": generated,
                 "revenue_uah": money(revenue) if key in ("menu", "gift") else None,
                 "direct_ai_uah": money(cost),
+                "allocated_expenses_uah": money(overhead),
+                "full_tracked_cost_uah": money(full_cost),
+                "full_cost_per_tracked_order_uah": money(full_cost / generated) if generated else None,
+                "result_after_allocated_expenses_uah": money(revenue - full_cost) if key in ("menu", "gift") else None,
+                "margin_after_allocated_expenses_pct": percent(revenue - full_cost, revenue) if key in ("menu", "gift") else None,
                 "ai_per_tracked_order_uah": money(cost / generated) if generated else None,
                 "contribution_uah": money(revenue - cost) if key in ("menu", "gift") else None,
                 "contribution_margin_pct": percent(revenue - cost, revenue) if key in ("menu", "gift") else None,
@@ -58,6 +81,8 @@ async def monthly_profitability(session, year: int):
         totals["profit"] += profit
         months.append({
             **account, "month": month, "products": products,
+            "manual_expenses_by_category": {key: money(value) for key, value in category_totals.items()},
+            "unallocated_expenses_uah": money(allocated.get("unallocated", ZERO)),
             "margin_pct": percent(profit, revenue),
             "return_on_cost_pct": percent(profit, cost),
             "cumulative_revenue_uah": money(totals["revenue"]),
