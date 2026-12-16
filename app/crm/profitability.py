@@ -9,7 +9,7 @@ from app.crm.expense_policy import allocate, metadata
 from app.crm.finance_periods import closed_period
 from app.crm.models import Expense
 from app.crm.service import calendar_bounds, calendar_finance, money, order_queries
-from app.database.models import AIGenerationLog
+from app.database.models import AIGenerationLog, ProviderCost
 from app.little_legend.order_quotes import order_quotes
 from app.little_legend.payment_entitlement import receipts
 
@@ -133,3 +133,30 @@ async def monthly_profitability(session, year: int):
         "coverage": "menu and gift cash revenue plus verified Little Legend UAH receipts; closed snapshots retain original coverage",
         "basis": "payment date and expense date UTC; direct AI by generation date",
     }
+
+
+async def lifetime_profitability(session):
+    """Use earliest recorded activity rather than an arbitrary reporting year."""
+    orders = order_queries()
+    earliest = [
+        await session.scalar(select(func.min(column)))
+        for column in (
+            orders.c.paid_at, Expense.occurred_on, AIGenerationLog.created_at,
+            ProviderCost.bucket_start, receipts.c.verified_at,
+        )
+    ]
+    current = datetime.now(UTC).year
+    first = min((value.year for value in earliest if value is not None), default=current)
+    totals = {"revenue": ZERO, "cost": ZERO, "profit": ZERO}
+    years = []
+    for year in range(max(2000, first), current + 1):
+        report = await monthly_profitability(session, year)
+        for key in totals:
+            totals[key] += Decimal(report["totals"][key])
+        years.append({"year": year, **report["totals"],
+                      "cumulative_profit": money(totals["profit"]),
+                      "margin_pct": report["margin_pct"]})
+    return {"first_year": max(2000, first), "last_year": current, "years": years,
+            "totals": {key: money(value) for key, value in totals.items()},
+            "margin_pct": percent(totals["profit"], totals["revenue"]),
+            "return_on_cost_pct": percent(totals["profit"], totals["cost"])}
