@@ -6,7 +6,78 @@ from app.services.portrait_appearance import OPTIONS
 from app.services.portrait_review import ROLES, PortraitReview
 
 
-def gallery_keyboard(menu_id: int, role: str, review: PortraitReview, index: int):
+LABELS = {
+    "makeup": ("Макияж", "Макіяж", "Makeup"),
+    "lipstick": ("Помада", "Помада", "Lipstick"),
+    "eyes": ("Макияж глаз", "Макіяж очей", "Eye makeup"),
+    "hair": ("Причёска", "Зачіска", "Hairstyle"),
+    "wardrobe": ("Одежда", "Одяг", "Clothing"),
+    "color": ("Цвет одежды", "Колір одягу", "Clothing color"),
+    "accessories": ("Аксессуары", "Аксесуари", "Accessories"),
+    "expression": ("Выражение лица", "Вираз обличчя", "Expression"),
+    "pose": ("Поза", "Поза", "Pose"),
+    "lighting": ("Освещение", "Освітлення", "Lighting"),
+    "retouch": ("Ретушь", "Ретуш", "Retouching"),
+    "original": ("Как на фото", "Як на фото", "As in photo"),
+    "none": ("Без изменений / нет", "Без змін / немає", "None"),
+    "natural": ("Естественный", "Природний", "Natural"),
+    "nude": ("Нюд", "Нюд", "Nude"),
+    "evening": ("Вечерний", "Вечірній", "Evening"),
+    "glamour": ("Гламур", "Гламур", "Glamour"),
+    "smoky": ("Смоки айс", "Смокі айс", "Smoky eyes"),
+    "retro": ("Ретро", "Ретро", "Retro"),
+    "pink": ("Розовый", "Рожевий", "Pink"),
+    "red": ("Красный", "Червоний", "Red"),
+    "berry": ("Ягодный", "Ягідний", "Berry"),
+    "soft": ("Мягкий", "М’який", "Soft"),
+    "defined": ("Выразительный", "Виразний", "Defined"),
+    "loose": ("Распущенные волосы", "Розпущене волосся", "Loose hair"),
+    "straight": ("Прямые волосы", "Пряме волосся", "Straight hair"),
+    "waves": ("Волны", "Хвилі", "Waves"),
+    "curls": ("Локоны", "Локони", "Curls"),
+    "bun": ("Пучок", "Пучок", "Bun"),
+    "ponytail": ("Хвост", "Хвіст", "Ponytail"),
+    "theme": ("По тематике меню", "За тематикою меню", "Menu theme"),
+    "casual": ("Повседневный", "Повсякденний", "Casual"),
+    "classic": ("Классический", "Класичний", "Classic"),
+    "romantic": ("Романтический", "Романтичний", "Romantic"),
+    "business": ("Деловой", "Діловий", "Business"),
+    "white": ("Белый", "Білий", "White"),
+    "black": ("Чёрный", "Чорний", "Black"),
+    "cream": ("Кремовый", "Кремовий", "Cream"),
+    "pastel": ("Пастельный", "Пастельний", "Pastel"),
+    "emerald": ("Изумрудный", "Смарагдовий", "Emerald"),
+    "navy": ("Тёмно-синий", "Темно-синій", "Navy"),
+    "minimal": ("Минимальный", "Мінімальний", "Minimal"),
+    "elegant": ("Элегантный", "Елегантний", "Elegant"),
+    "pearls": ("Жемчуг", "Перли", "Pearls"),
+    "soft_smile": ("Лёгкая улыбка", "Легка усмішка", "Soft smile"),
+    "smile": ("Улыбка", "Усмішка", "Smile"),
+    "confident": ("Уверенное", "Впевнене", "Confident"),
+    "serene": ("Спокойное", "Спокійне", "Serene"),
+    "seated": ("Сидя", "Сидячи", "Seated"),
+    "standing": ("Стоя", "Стоячи", "Standing"),
+    "cooking": ("За приготовлением еды", "За приготуванням їжі", "Cooking"),
+    "holding_cup": ("С чашкой", "З чашкою", "Holding a cup"),
+    "holding_glass": ("С бокалом", "З келихом", "Holding a glass"),
+    "daylight": ("Дневной свет", "Денне світло", "Daylight"),
+    "golden": ("Золотистый свет", "Золотисте світло", "Golden light"),
+    "candlelight": ("Свет свечей", "Світло свічок", "Candlelight"),
+    "cinematic": ("Кинематографический", "Кінематографічний", "Cinematic"),
+    "editorial": ("Журнальная", "Журнальна", "Editorial"),
+}
+
+
+def look_text(language, ru, uk, en):
+    lang = str(getattr(language, "value", language)).lower()
+    return uk if lang in ("uk", "ua") else en if lang == "en" else ru
+
+
+def look_label(key, language):
+    return look_text(language, *LABELS[key])
+
+
+def gallery_keyboard(menu_id: int, role: str, review: PortraitReview, index: int, language="ru"):
     if role not in ROLES:
         raise ValueError("Unknown role")
     variants = review.variants[role]
@@ -20,51 +91,51 @@ def gallery_keyboard(menu_id: int, role: str, review: PortraitReview, index: int
             InlineKeyboardButton(text=f"{index + 1}/{len(variants)}", callback_data=f"{prefix}:view:{index}"),
             InlineKeyboardButton(text="▶", callback_data=f"{prefix}:view:{min(len(variants)-1, index+1)}"),
         ],
-        [InlineKeyboardButton(text="Обложка", callback_data=f"pl:{menu_id}:cover:view:0"),
-         InlineKeyboardButton(text="Разворот", callback_data=f"pl:{menu_id}:spread:view:0")],
+        [InlineKeyboardButton(text=look_text(language, "Обложка", "Обкладинка", "Cover"), callback_data=f"pl:{menu_id}:cover:view:0"),
+         InlineKeyboardButton(text=look_text(language, "Разворот", "Розворот", "Inside spread"), callback_data=f"pl:{menu_id}:spread:view:0")],
     ]
     if not review.approved and not review.pending_role:
         rows.append([InlineKeyboardButton(
-            text="✓ Выбран" if selected else "Выбрать этот образ",
+            text=look_text(language, "✓ Выбран", "✓ Обрано", "✓ Selected") if selected else look_text(language, "Выбрать этот образ", "Обрати цей образ", "Select this look"),
             callback_data=f"{prefix}:select:{index}",
         )])
         if review.revisions_used < review.included_revisions:
             rows.append([InlineKeyboardButton(
-                text="🎨 Настроить образ", callback_data=f"{prefix}:settings",
+                text=look_text(language, "🎨 Настроить образ", "🎨 Налаштувати образ", "🎨 Customize look"), callback_data=f"{prefix}:settings",
             )])
             rows.append([InlineKeyboardButton(
-                text="Создать новый вариант", callback_data=f"{prefix}:confirm",
+                text=look_text(language, "Создать новый вариант", "Створити новий варіант", "Create new version"), callback_data=f"{prefix}:confirm",
             )])
         rows.append([InlineKeyboardButton(
-            text="Утвердить оба портрета", callback_data=f"{prefix}:approve",
+            text=look_text(language, "Утвердить оба портрета", "Затвердити обидва портрети", "Approve both portraits"), callback_data=f"{prefix}:approve",
         )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str]):
+def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], language="ru"):
     if role not in ROLES:
         raise ValueError("Unknown role")
     prefix = f"pl:{menu_id}:{role}"
     rows = [
         [InlineKeyboardButton(
-            text=f"{key}: {choices.get(key, '—')}",
+            text=f"{look_label(key, language)}: {look_label(choices[key], language) if key in choices else '—'}",
             callback_data=f"{prefix}:option:{index}",
         )]
         for index, key in enumerate(OPTIONS)
     ]
-    rows.append([InlineKeyboardButton(text="Создать новый вариант · 1 попытка", callback_data=f"{prefix}:generate")])
-    rows.append([InlineKeyboardButton(text="Назад в галерею", callback_data=f"{prefix}:view:0")])
+    rows.append([InlineKeyboardButton(text=look_text(language, "Создать новый вариант · 1 попытка", "Створити новий варіант · 1 спроба", "Create new version · 1 attempt"), callback_data=f"{prefix}:generate")])
+    rows.append([InlineKeyboardButton(text=look_text(language, "Назад в галерею", "Назад до галереї", "Back to gallery"), callback_data=f"{prefix}:view:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def option_keyboard(menu_id: int, role: str, category: int):
+def option_keyboard(menu_id: int, role: str, category: int, language="ru"):
     if role not in ROLES or not 0 <= category < len(OPTIONS):
         raise ValueError("Unknown appearance category")
     key = tuple(OPTIONS)[category]
     prefix = f"pl:{menu_id}:{role}"
     rows = [
-        [InlineKeyboardButton(text=value, callback_data=f"{prefix}:set:{category}:{index}")]
+        [InlineKeyboardButton(text=look_label(value, language), callback_data=f"{prefix}:set:{category}:{index}")]
         for index, value in enumerate(OPTIONS[key])
     ]
-    rows.append([InlineKeyboardButton(text="Назад", callback_data=f"{prefix}:settings")])
+    rows.append([InlineKeyboardButton(text=look_text(language, "Назад", "Назад", "Back"), callback_data=f"{prefix}:settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
