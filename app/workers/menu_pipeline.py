@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
-from app.bot.portrait_review_ui import gallery_keyboard, look_label, look_text
+from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_label, look_text
 from app.config import Settings
 from app.database.models import (
     Customer,
@@ -255,10 +255,23 @@ class MenuPipeline:
                         treatment=treatment,
                     )
                 portrait_mode = None
+                initial_appearance, initial_notes, saved_portraits = {}, {}, {}
                 if not theme and is_telegram and menu_scene_enabled(self.settings, menu) and getattr(self.settings, "menu_personal_look_enabled", False):
                     async with self.session_factory() as review_session:
-                        portrait_mode = await PortraitReviewStore(review_session).mode(menu_id, menu.customer_id)
+                        store = PortraitReviewStore(review_session, username=username or "")
+                        portrait_mode = await store.mode(menu_id, menu.customer_id)
+                        if portrait_mode == "manual":
+                            setup, initial_appearance, initial_notes, saved_portraits = await store.initial_setup(menu_id, menu.customer_id)
+                        else:
+                            setup = None
                         await review_session.commit()
+                    if setup == "editing":
+                        await self.bot.send_message(
+                            customer_telegram_id,
+                            look_text(language, "Продолжите настройку образа", "Продовжте налаштування образу", "Continue customizing your look"),
+                            reply_markup=appearance_keyboard(menu_id, "cover", initial_appearance.get("cover", {}), language, initial=True),
+                        )
+                        return
                     if portrait_mode is None:
                         await self.bot.send_message(
                             customer_telegram_id,
@@ -274,6 +287,12 @@ class MenuPipeline:
                 if not theme and menu_scene_enabled(self.settings, menu):
                     for role in ROLES:
                         await lease.assert_owned()
+                        if portrait_mode == "manual" and role in saved_portraits:
+                            saved = Path(saved_portraits[role])
+                            if not saved.is_file():
+                                raise MenuPortraitUnavailable("Saved portrait unavailable")
+                            portrait_paths[role] = saved
+                            continue
                         source = Path(getattr(menu, f"{role}_photo_path"))
                         prompt = editorial.prompt(
                             role=role, wardrobe=scene.wardrobe if scene else "",
@@ -284,9 +303,11 @@ class MenuPipeline:
                             choices = automatic_appearance(menu.meal_period, menu.menu_mood, role)
                             automatic_choices[role] = choices
                             prompt += "\n" + build_appearance_prompt(choices)
+                        if portrait_mode == "manual" and setup == "ready":
+                            prompt += "\n" + build_appearance_prompt(initial_appearance.get(role, {}), initial_notes.get(role, ""))
                         folder = self.settings.uploads_dir / str(menu.id)
                         destination = (editorial_scene_path(source, prompt, folder, role)
-                                       if editorial or portrait_mode == "auto" else folder / f"portrait_studio_{role}.jpg")
+                                       if editorial or portrait_mode in ("auto", "manual") else folder / f"portrait_studio_{role}.jpg")
                         try:
                             output = await self.image_service.edit_portrait(
                                 source, prompt, destination,
@@ -302,6 +323,10 @@ class MenuPipeline:
                             raise
                         portrait_paths[role] = Path(output)
                         await lease.assert_owned()
+                        if portrait_mode == "manual":
+                            async with self.session_factory() as review_session:
+                                await PortraitReviewStore(review_session).initialize(menu_id, menu.customer_id, {role: str(output)})
+                                await review_session.commit()
                     logger.info("Menu portrait scenes ready: menu=%s roles=%s", menu_id, ",".join(portrait_paths))
                 if portrait_paths and portrait_mode == "manual":
                     async with self.session_factory() as review_session:
