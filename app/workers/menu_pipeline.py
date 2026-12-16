@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
+from app.bot.menu_customer_ui import completed_order_keyboard, completed_order_text
 from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_label, look_text
 from app.config import Settings
 from app.database.models import (
@@ -597,6 +598,14 @@ class MenuPipeline:
                                 logger.exception("Could not create VIP WayForPay menu checkout %s", menu.id)
 
                     await repo.set_status(menu_id, MenuStatus.COMPLETED)
+                    if chat_id:
+                        try:
+                            await self.bot.send_message(
+                                chat_id, completed_order_text(menu_id, dishes_total, language),
+                                reply_markup=completed_order_keyboard(menu_id, language),
+                            )
+                        except Exception:
+                            logger.warning("Completed order card unavailable: menu=%s", menu_id)
                     logger.info(f"VIP Pipeline successfully finished for Menu ID:{menu_id}")
                     return
 
