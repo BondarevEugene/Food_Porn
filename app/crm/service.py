@@ -26,6 +26,8 @@ from app.services.settings_service import PRODUCT_MODES, get_setting, get_vip_us
 CASH_PROVIDERS = ("mono", "portmone", "redsys", "liqpay", "wayforpay", "paypal")
 FREE_PROVIDERS = ("vip_bypass", "vip", "free")
 SETTING_RULES = {
+    "portrait_revision_standard": (Decimal("0"), Decimal("100"), True, None),
+    "portrait_revision_vip": (Decimal("0"), Decimal("100"), True, None),
     "menu_price_uah": (Decimal("1"), Decimal("100000"), False, None),
     "menu_price_stars": (Decimal("0"), Decimal("100000"), True, "menu_price_stars"),
     "gift_price_stars": (Decimal("0"), Decimal("100000"), True, "gift_price_stars"),
@@ -514,6 +516,8 @@ async def crm_settings(session) -> dict:
     for key, (_, _, _, attribute) in SETTING_RULES.items():
         default = getattr(settings, attribute) if attribute else settings.menu_price
         fallback = "" if default is None or key in CATALOG_EXTRA_KEYS | {"wayforpay_wallpaper_price_uah"} else str(default)
+        if key in {"portrait_revision_standard", "portrait_revision_vip"}:
+            fallback = "5" if key == "portrait_revision_standard" else "20"
         values[key] = await get_setting(session, key, fallback)
     return {
         "values": values,

@@ -6,13 +6,16 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from app.database.models import AppSetting, Menu
+from app.config import get_settings
+from app.database.models import AppSetting, Customer, Menu
 from app.services.portrait_review import PortraitReview
+from app.services.settings_service import get_vip_users
 
 
 class PortraitReviewStore:
-    def __init__(self, session):
+    def __init__(self, session, *, username: str | None = None):
         self.session = session
+        self.username = username
 
     async def _locked(self, menu_id: int, customer_id: int):
         menu = await self.session.scalar(
@@ -31,6 +34,28 @@ class PortraitReviewStore:
         review = PortraitReview(**payload["review"]) if row else PortraitReview(
             included_revisions=max(0, limit)
         )
+        customer = await self.session.get(Customer, customer_id)
+        if customer is not None:
+            settings = get_settings()
+            if customer.telegram_user_id in settings.admin_telegram_ids:
+                review.included_revisions = -1
+            else:
+                names = await get_vip_users(self.session, settings.default_vip_users)
+                candidate = (self.username or "").strip().lstrip("@").casefold()
+                if self.username is not None:
+                    payload["verified_username"] = candidate
+                else:
+                    candidate = payload.get("verified_username", "")
+                vip = customer.telegram_user_id in settings.free_generation_telegram_ids or (
+                    bool(candidate) and candidate in {name.strip().lstrip("@").casefold() for name in names}
+                )
+                setting_key = "portrait_revision_vip" if vip else "portrait_revision_standard"
+                setting = await self.session.get(AppSetting, setting_key)
+                default = 20 if vip else 5
+                try:
+                    review.included_revisions = min(100, max(0, int(setting.value))) if setting else default
+                except (ValueError, TypeError):
+                    review.included_revisions = default
         result = operation(review, payload)
         payload["review"] = asdict(review)
         value = json.dumps(payload, ensure_ascii=False)
@@ -84,7 +109,7 @@ class PortraitReviewStore:
         _, row = await self._locked(menu_id, customer_id)
         if row is None:
             raise ValueError("Gallery unavailable")
-        return PortraitReview(**json.loads(row.value)["review"])
+        return await self.change(menu_id, customer_id, lambda review, payload: review)
 
     async def choose(self, menu_id: int, customer_id: int, role: str, index: int):
         def operation(review, payload):
@@ -116,5 +141,36 @@ class PortraitReviewStore:
             if payload.get("mode") or any(review.variants.values()):
                 raise ValueError("Portrait mode already selected")
             payload["mode"] = mode
+            if mode == "manual":
+                payload["initial_setup"] = "editing"
 
         await self.change(menu_id, customer_id, operation)
+
+    async def initial_setup(self, menu_id: int, customer_id: int):
+        """Read the initial setup state and previously recorded portraits."""
+        def operation(review, payload):
+            return (
+                payload.get("initial_setup"),
+                dict(payload.get("appearance", {})),
+                dict(payload.get("notes", {})),
+                dict(review.selected),
+            )
+
+        return await self.change(menu_id, customer_id, operation)
+
+    async def confirm_initial(self, menu_id: int, customer_id: int, role: str):
+        """Freeze both initial prompts only after each role is confirmed."""
+        def operation(review, payload):
+            if role not in ("cover", "spread") or payload.get("initial_setup") != "editing":
+                raise ValueError("Initial setup unavailable")
+            if review.approved or review.pending_role or any(review.variants.values()):
+                raise ValueError("Initial setup unavailable")
+            confirmed = payload.setdefault("initial_confirmed", [])
+            if role not in confirmed:
+                confirmed.append(role)
+            ready = set(confirmed) == {"cover", "spread"}
+            if ready:
+                payload["initial_setup"] = "ready"
+            return ready
+
+        return await self.change(menu_id, customer_id, operation)

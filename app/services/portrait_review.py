@@ -20,12 +20,22 @@ class PortraitReview:
     pending_role: str | None = None
     approved: bool = False
 
+    @property
+    def remaining(self) -> int:
+        return max(0, self.included_revisions - self.revisions_used)
+
+    @property
+    def can_revise(self) -> bool:
+        return not self.approved and not self.pending_role and (
+            self.included_revisions == -1 or self.remaining > 0
+        )
+
     def begin_revision(self, role: str) -> None:
         if role not in ROLES or self.approved or self.pending_role is not None:
             raise ValueError("Revision unavailable")
         if not all(self.variants[part] for part in ROLES):
             raise ValueError("Initial portraits are incomplete")
-        if self.revisions_used >= self.included_revisions:
+        if self.included_revisions != -1 and self.revisions_used >= self.included_revisions:
             raise ValueError("Revision allowance exhausted")
         self.revisions_used += 1
         self.pending_role = role

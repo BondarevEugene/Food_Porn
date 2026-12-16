@@ -293,7 +293,12 @@
       <div class="panel-body"><form data-form="vip"><label>Логины через запятую</label>
       <textarea name="names" ${!state.owner?'disabled':''}>${esc(data.vip.join(', '))}</textarea>
       ${state.owner?'<div class="form-footer"><button class="primary">Сохранить VIP</button></div>':''}
-      </form></div></section>`;
+      </form></div></section>
+      <section class="panel"><div class="panel-head"><div><h2>Personal Look · Лимиты генераций</h2><p>Дополнительные попытки на заказ, первые два портрета не учитываются</p></div></div>
+      <div class="panel-body"><form data-form="portrait-limits"><div class="form-grid">
+      <label>Обычный клиент<input type="number" min="0" max="100" step="1" required name="portrait_revision_standard" value="${esc(data.values.portrait_revision_standard)}" ${!state.owner?'disabled':''}></label>
+      <label>VIP<input type="number" min="0" max="100" step="1" required name="portrait_revision_vip" value="${esc(data.values.portrait_revision_vip)}" ${!state.owner?'disabled':''}></label>
+      </div><p>Администратор: ∞ Без ограничений</p>${state.owner?'<div class="form-footer"><button class="primary">Сохранить лимиты</button></div>':''}</form></div></section>`;
   }
   function audit(data){return heading('Кто и когда изменил настройки, расходы и доступ.')+`<section class="panel">${table(['Время','Пользователь','Действие','Детали'],data.items.map(row=>`<tr><td>${esc(new Date(row.date).toLocaleString('ru-RU'))}</td><td>${esc(row.actor)}</td><td>${esc(row.action)}</td><td class="details">${esc(JSON.stringify(row.details))}</td></tr>`))}${pager(data)}</section>`;}
   const storageBytes = value => value == null ? 'Нет данных' :
@@ -960,7 +965,8 @@
         await write('/product-catalog','PATCH',{rows});toast('Продукты и цены сохранены');await render();return;
       }
       if(type==='openai-balance'){await write('/openai-balance','PUT',data);toast('Контрольный остаток сохранён');await render();return;}
-      if(type==='vip')await write('/vip','PUT',{names:data.names.split(',').map(s=>s.trim()).filter(Boolean)});
+      if(type==='portrait-limits')await write('/settings','PATCH',{values:data});
+      else if(type==='vip')await write('/vip','PUT',{names:data.names.split(',').map(s=>s.trim()).filter(Boolean)});
       else if(type==='note')await write('/customers/'+form.dataset.id+'/note','PUT',{note:data.note});
       else if(type==='finance-period'){await write('/finance/period','PUT',{...data,year:Number(data.year),month:Number(data.month),closed:data.closed==='true'});}
       else if(type==='finance-scenario'){await write('/finance/scenarios','PUT',data);}
