@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
+from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, option_keyboard
 from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
@@ -74,6 +75,7 @@ from app.services.menu_portrait_guard import (
     rejected_portrait_role,
     require_menu_scene,
 )
+from app.services.menu_premium import portrait_prompt
 from app.services.menu_reprint import reprint_paid_menu
 from app.services.menu_wizard import (
     display_dish_title,
@@ -81,6 +83,9 @@ from app.services.menu_wizard import (
     meal_label,
     parse_menu_plan,
 )
+from app.services.portrait_appearance import OPTIONS
+from app.services.portrait_review_store import PortraitReviewStore
+from app.services.portrait_revision import PortraitRevisionService
 from app.services.storage import InvalidImageError, PhotoTransferUnavailable, StorageService
 from app.workers.menu_pipeline import MenuPipeline
 
@@ -1710,6 +1715,114 @@ async def history_callback(
         telegram_user_id=callback.from_user.id,
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pl:"))
+async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline):
+    if not isinstance(callback.message, Message) or callback.message.chat.type != "private":
+        await callback.answer()
+        return
+    if not pipeline.settings.menu_personal_look_enabled:
+        await callback.answer("Personal Look недоступен", show_alert=True)
+        return
+    try:
+        _, raw_id, role, action, *args = callback.data.split(":")
+        menu_id = int(raw_id)
+        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve"):
+            await callback.answer("Действие пока недоступно", show_alert=True)
+            return
+        async with async_session_maker() as session:
+            customer = await session.scalar(select(Customer).where(
+                Customer.telegram_user_id == callback.from_user.id
+            ))
+            if customer is None:
+                raise ValueError("Customer unavailable")
+            store = PortraitReviewStore(session)
+            if action == "approve":
+                await store.approve(menu_id, customer.id)
+                await session.commit()
+                await callback.answer("Портреты утверждены")
+                await pipeline.submit(menu_id, callback.from_user.id)
+                return
+            if action == "generate":
+                menu = await session.get(Menu, menu_id)
+                if menu is None or menu.customer_id != customer.id:
+                    raise ValueError("Order unavailable")
+                choices = await store.change(
+                    menu_id, customer.id,
+                    lambda review, payload: dict(payload.get("appearance", {}).get(role, {})),
+                )
+                source = Path(getattr(menu, f"{role}_photo_path"))
+                prompt = portrait_prompt(menu.meal_period or "dinner", menu.menu_mood or "romantic", cover=role == "cover")
+                customer_id = customer.id
+                await session.commit()
+                await callback.answer("Создаём новый образ")
+                service = PortraitRevisionService(
+                    pipeline.session_factory, pipeline.image_service, pipeline.settings.uploads_dir,
+                )
+                try:
+                    await service.generate(
+                        menu_id=menu_id, customer_id=customer_id, telegram_id=callback.from_user.id,
+                        role=role, source=source, base_prompt=prompt, choices=choices,
+                    )
+                except Exception:
+                    logger.exception("Personal Look revision failed")
+                    await callback.message.answer("Не удалось создать новый образ. Предыдущие варианты сохранены.")
+                    return
+                review = await store.read(menu_id, customer_id)
+                index = review.variants[role].index(review.selected[role])
+                await session.commit()
+                await callback.message.answer_photo(
+                    FSInputFile(review.selected[role]),
+                    reply_markup=gallery_keyboard(menu_id, role, review, index),
+                )
+                return
+            if action in ("settings", "option", "set", "confirm"):
+                def configure(review, payload):
+                    if review.approved or review.pending_role:
+                        raise ValueError("Review locked")
+                    choices = payload.setdefault("appearance", {}).setdefault(role, {})
+                    if action == "set":
+                        category, value = map(int, args)
+                        if not 0 <= category < len(OPTIONS):
+                            raise ValueError("Unknown category")
+                        key = tuple(OPTIONS)[category]
+                        if not 0 <= value < len(OPTIONS[key]):
+                            raise ValueError("Unknown option")
+                        choices[key] = OPTIONS[key][value]
+                    return dict(choices), review.included_revisions - review.revisions_used
+
+                choices, remaining = await store.change(menu_id, customer.id, configure)
+                await session.commit()
+                if action == "option":
+                    keyboard = option_keyboard(menu_id, role, int(args[0]))
+                else:
+                    keyboard = appearance_keyboard(menu_id, role, choices)
+                await callback.answer()
+                await callback.message.answer(
+                    f"Настройки образа · Осталось попыток: {remaining}",
+                    reply_markup=keyboard,
+                )
+                return
+            index = int(args[0])
+            if action == "select":
+                review = await store.choose(menu_id, customer.id, role, index)
+            else:
+                review = await store.read(menu_id, customer.id)
+            keyboard = gallery_keyboard(menu_id, role, review, index)
+            path = Path(review.variants[role][index]).resolve()
+            folder = (get_settings().uploads_dir / str(menu_id)).resolve()
+            if not path.is_relative_to(folder) or not path.is_file():
+                raise ValueError("Portrait unavailable")
+            await session.commit()
+        await callback.answer()
+        await callback.message.answer_photo(
+            FSInputFile(path),
+            caption=f"Personal Look · {index + 1}/{len(review.variants[role])}",
+            reply_markup=keyboard,
+        )
+    except (ValueError, IndexError, KeyError):
+        await callback.answer("Портрет недоступен", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("menu:"))

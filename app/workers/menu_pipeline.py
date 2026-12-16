@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
+from app.bot.portrait_review_ui import gallery_keyboard
 from app.config import Settings
 from app.database.models import (
     Customer,
@@ -72,6 +73,7 @@ from app.services.menu_recipe_cache import split_recipe_work
 from app.services.menu_reprint import editorial_scene_path
 from app.services.payment import PaymentService
 from app.services.portmone_sandbox import send_portmone_sandbox_offer
+from app.services.portrait_review_store import PortraitReviewStore
 from app.services.prompt_builder import PromptBuilder
 from app.services.recipe_generator import MenuRecipesUnavailable, RecipeGeneratorService
 from app.services.settings_service import get_setting
@@ -280,6 +282,26 @@ class MenuPipeline:
                         portrait_paths[role] = Path(output)
                         await lease.assert_owned()
                     logger.info("Menu portrait scenes ready: menu=%s roles=%s", menu_id, ",".join(portrait_paths))
+                if portrait_paths and is_telegram and getattr(self.settings, "menu_personal_look_enabled", False):
+                    async with self.session_factory() as review_session:
+                        review = await PortraitReviewStore(review_session).initialize(
+                            menu_id, menu.customer_id,
+                            {role: str(path) for role, path in portrait_paths.items()},
+                        )
+                        await review_session.commit()
+                    if not review.approved:
+                        await self.bot.send_photo(
+                            customer_telegram_id, FSInputFile(review.selected["cover"]),
+                            caption="Personal Look · Выберите и утвердите оба портрета",
+                            reply_markup=gallery_keyboard(
+                                menu_id, "cover", review,
+                                review.variants["cover"].index(review.selected["cover"]),
+                            ),
+                        )
+                        return
+                    portrait_paths = {role: Path(path) for role, path in review.selected.items()}
+                    if not all(path.is_file() for path in portrait_paths.values()):
+                        raise MenuPortraitUnavailable("Approved portrait unavailable")
                 # Шаг 1: Генерация изображений блюд с защитой от дублирования
                 dishes_total = sum(1 for item in menu.items if item.title != "—")
                 dishes_done = 0

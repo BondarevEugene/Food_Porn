@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     openai_image_size: str = "1024x1024"
     openai_image_quality: str = "medium"
     menu_kids_enabled: bool = False
+    menu_personal_look_enabled: bool = False
     menu_portrait_studio_enabled: bool = False
     menu_portrait_test_order_ids: Annotated[tuple[int, ...], NoDecode] = ()
     wallpaper_image_model: str = "gpt-image-2.5-sunburst"
