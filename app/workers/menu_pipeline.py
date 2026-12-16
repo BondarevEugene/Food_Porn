@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
-from app.bot.portrait_review_ui import gallery_keyboard
+from app.bot.portrait_review_ui import gallery_keyboard, look_text
 from app.config import Settings
 from app.database.models import (
     Customer,
@@ -292,10 +292,10 @@ class MenuPipeline:
                     if not review.approved:
                         await self.bot.send_photo(
                             customer_telegram_id, FSInputFile(review.selected["cover"]),
-                            caption="Personal Look · Выберите и утвердите оба портрета",
+                            caption=look_text(language, "Выберите и утвердите оба портрета", "Оберіть і затвердьте обидва портрети", "Select and approve both portraits"),
                             reply_markup=gallery_keyboard(
                                 menu_id, "cover", review,
-                                review.variants["cover"].index(review.selected["cover"]),
+                                review.variants["cover"].index(review.selected["cover"]), language,
                             ),
                         )
                         return
