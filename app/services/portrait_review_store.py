@@ -6,7 +6,8 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from app.database.models import AppSetting, Menu
+from app.config import get_settings
+from app.database.models import AppSetting, Customer, Menu
 from app.services.portrait_review import PortraitReview
 
 
@@ -31,6 +32,18 @@ class PortraitReviewStore:
         review = PortraitReview(**payload["review"]) if row else PortraitReview(
             included_revisions=max(0, limit)
         )
+        customer = await self.session.get(Customer, customer_id)
+        if customer is not None:
+            if customer.telegram_user_id in get_settings().admin_telegram_ids:
+                review.included_revisions = -1
+            else:
+                setting_key = "portrait_revision_vip" if getattr(customer, "is_vip", False) else "portrait_revision_standard"
+                setting = await self.session.get(AppSetting, setting_key)
+                default = 20 if getattr(customer, "is_vip", False) else 5
+                try:
+                    review.included_revisions = max(0, int(setting.value)) if setting else default
+                except (ValueError, TypeError):
+                    review.included_revisions = default
         result = operation(review, payload)
         payload["review"] = asdict(review)
         value = json.dumps(payload, ensure_ascii=False)
@@ -84,7 +97,7 @@ class PortraitReviewStore:
         _, row = await self._locked(menu_id, customer_id)
         if row is None:
             raise ValueError("Gallery unavailable")
-        return PortraitReview(**json.loads(row.value)["review"])
+        return await self.change(menu_id, customer_id, lambda review, payload: review)
 
     async def choose(self, menu_id: int, customer_id: int, role: str, index: int):
         def operation(review, payload):
