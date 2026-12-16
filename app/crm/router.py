@@ -29,6 +29,7 @@ from app.crm import (
     local_storage,
     menu_operations,
     openai_balance,
+    profitability,
     r2_book_inventory,
     r2_storage,
     service,
@@ -478,6 +479,13 @@ class BalanceCheckpoint(Payload):
     date: date
     warning: Decimal = Field(gt=0, le=10000000, decimal_places=2)
     critical: Decimal = Field(ge=0, le=10000000, decimal_places=2)
+
+
+@router.get("/api/finance/profitability")
+async def finance_profitability(identity: Identity, year: Annotated[int, Query(ge=2000, le=2100)]):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await profitability.monthly_profitability(session, year)
 
 
 @router.get("/api/openai-balance")
