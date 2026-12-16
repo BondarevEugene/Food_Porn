@@ -597,12 +597,6 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     ):
         builder.button(text="📩 Получить готовые файлы",
                        callback_data=MenuAction(action="resend", menu_id=menu.id))
-    if (menu.status == MenuStatus.DRAFT and not is_kids
-            and not menu.cover_photo_path and not menu.spread_photo_path):
-        builder.button(
-            text="✦ Использовать мои образы",
-            callback_data=MenuAction(action="reuse_looks", menu_id=menu.id),
-        )
     builder.button(text="⚙️ Изменить или дополнить",
                    callback_data=MenuAction(action="menu_more", menu_id=menu.id))
     builder.button(text="ℹ️ Что нужно для генерации",
@@ -856,6 +850,12 @@ async def show_menu_edit_options(
         builder.button(
             text=text_for(str(menu.customer.language), "🎨 Змінити оформлення", "🎨 Изменить оформление", "🎨 Change look"),
             callback_data=MenuAction(action="choose_treatment", menu_id=menu.id),
+        )
+    if (menu.status == MenuStatus.DRAFT and not menu.is_paid
+            and not menu.cover_photo_path and not menu.spread_photo_path):
+        builder.button(
+            text=look_text(menu.customer.language, "✦ Использовать мои образы", "✦ Використати мої образи", "✦ Use my looks"),
+            callback_data=MenuAction(action="reuse_looks", menu_id=menu.id),
         )
     builder.button(text="⬅️ К заказу", callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id))
     builder.adjust(1)
