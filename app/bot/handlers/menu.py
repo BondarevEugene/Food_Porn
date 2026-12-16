@@ -75,6 +75,7 @@ from app.services.menu_portrait_guard import (
     rejected_portrait_role,
     require_menu_scene,
 )
+from app.services.menu_premium import portrait_prompt
 from app.services.menu_reprint import reprint_paid_menu
 from app.services.menu_wizard import (
     display_dish_title,
@@ -83,9 +84,8 @@ from app.services.menu_wizard import (
     parse_menu_plan,
 )
 from app.services.portrait_appearance import OPTIONS
-from app.services.menu_premium import portrait_prompt
-from app.services.portrait_revision import PortraitRevisionService
 from app.services.portrait_review_store import PortraitReviewStore
+from app.services.portrait_revision import PortraitRevisionService
 from app.services.storage import InvalidImageError, PhotoTransferUnavailable, StorageService
 from app.workers.menu_pipeline import MenuPipeline
 
