@@ -19,6 +19,12 @@ def estimate_balance(anchor, spent, warning, critical):
     return remaining, status
 
 
+def forecast_days(remaining, average, threshold=0):
+    if remaining is None or average <= 0:
+        return None
+    return max(Decimal(0), (Decimal(str(remaining)) - Decimal(str(threshold))) / Decimal(str(average)))
+
+
 async def balance_report(session, synchronizer=None):
     row = await session.get(AppSetting, KEY)
     config = json.loads(row.value) if row else {}
@@ -50,7 +56,12 @@ async def balance_report(session, synchronizer=None):
     critical = Decimal(str(config.get("critical", 5)))
     remaining, status = estimate_balance(config.get("balance"), since_anchor, warning, critical)
     synced = getattr(synchronizer, "last_synced_at", None)
+    average = sum((Decimal(str(x["usd"])) for x in series[-8:-1]), Decimal(0)) / 7
     return {
+        "average_completed_7d_usd": average,
+        "days_to_zero": forecast_days(remaining, average) if synced else None,
+        "days_to_critical": forecast_days(remaining, average, critical) if synced else None,
+        "forecast_basis": "7 completed UTC days; missing imported charges may distort estimate",
         "config": config, "estimated_usd": remaining, "status": status,
         "spent_since_anchor": since_anchor, "today_usd": series[-1]["usd"],
         "seven_day_usd": sum(x["usd"] for x in series[-7:]),
