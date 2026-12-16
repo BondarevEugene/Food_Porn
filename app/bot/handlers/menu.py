@@ -83,6 +83,8 @@ from app.services.menu_wizard import (
     parse_menu_plan,
 )
 from app.services.portrait_appearance import OPTIONS
+from app.services.menu_premium import portrait_prompt
+from app.services.portrait_revision import PortraitRevisionService
 from app.services.portrait_review_store import PortraitReviewStore
 from app.services.storage import InvalidImageError, PhotoTransferUnavailable, StorageService
 from app.workers.menu_pipeline import MenuPipeline
@@ -1734,14 +1736,17 @@ async def unknown_menu_callback(callback: CallbackQuery) -> None:
 
 
 @router.callback_query(F.data.startswith("pl:"))
-async def personal_look_gallery(callback: CallbackQuery):
-    if callback.message is None or callback.from_user is None:
+async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline):
+    if not isinstance(callback.message, Message) or callback.message.chat.type != "private":
         await callback.answer()
+        return
+    if not pipeline.settings.menu_personal_look_enabled:
+        await callback.answer("Personal Look недоступен", show_alert=True)
         return
     try:
         _, raw_id, role, action, *args = callback.data.split(":")
         menu_id = int(raw_id)
-        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm"):
+        if role not in ("cover", "spread") or action not in ("view", "select", "settings", "option", "set", "confirm", "generate", "approve"):
             await callback.answer("Действие пока недоступно", show_alert=True)
             return
         async with async_session_maker() as session:
@@ -1751,6 +1756,45 @@ async def personal_look_gallery(callback: CallbackQuery):
             if customer is None:
                 raise ValueError("Customer unavailable")
             store = PortraitReviewStore(session)
+            if action == "approve":
+                await store.approve(menu_id, customer.id)
+                await session.commit()
+                await callback.answer("Портреты утверждены")
+                await pipeline.submit(menu_id, callback.from_user.id)
+                return
+            if action == "generate":
+                menu = await session.get(Menu, menu_id)
+                if menu is None or menu.customer_id != customer.id:
+                    raise ValueError("Order unavailable")
+                choices = await store.change(
+                    menu_id, customer.id,
+                    lambda review, payload: dict(payload.get("appearance", {}).get(role, {})),
+                )
+                source = Path(getattr(menu, f"{role}_photo_path"))
+                prompt = portrait_prompt(menu.meal_period or "dinner", menu.menu_mood or "romantic", cover=role == "cover")
+                customer_id = customer.id
+                await session.commit()
+                await callback.answer("Создаём новый образ")
+                service = PortraitRevisionService(
+                    pipeline.session_factory, pipeline.image_service, pipeline.settings.uploads_dir,
+                )
+                try:
+                    await service.generate(
+                        menu_id=menu_id, customer_id=customer_id, telegram_id=callback.from_user.id,
+                        role=role, source=source, base_prompt=prompt, choices=choices,
+                    )
+                except Exception:
+                    logger.exception("Personal Look revision failed")
+                    await callback.message.answer("Не удалось создать новый образ. Предыдущие варианты сохранены.")
+                    return
+                review = await store.read(menu_id, customer_id)
+                index = review.variants[role].index(review.selected[role])
+                await session.commit()
+                await callback.message.answer_photo(
+                    FSInputFile(review.selected[role]),
+                    reply_markup=gallery_keyboard(menu_id, role, review, index),
+                )
+                return
             if action in ("settings", "option", "set", "confirm"):
                 def configure(review, payload):
                     if review.approved or review.pending_role:
