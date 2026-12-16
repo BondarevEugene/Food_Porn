@@ -1,0 +1,62 @@
+"""Reconciled OpenAI spend and explicitly estimated prepaid balance."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy import func, select
+
+from app.database.models import AppSetting, ProviderCost
+
+KEY = "openai_balance_guardian"
+
+
+def estimate_balance(anchor, spent, warning, critical):
+    if anchor is None:
+        return None, "unconfigured"
+    remaining = Decimal(str(anchor)) - Decimal(str(spent))
+    status = "critical" if remaining <= critical else "warning" if remaining <= warning else "normal"
+    return remaining, status
+
+
+async def balance_report(session, synchronizer=None):
+    row = await session.get(AppSetting, KEY)
+    config = json.loads(row.value) if row else {}
+    now = datetime.now(UTC)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    anchor_day = datetime.fromisoformat(config["date"]).replace(tzinfo=UTC) if row else None
+    start = min(today - timedelta(days=29), anchor_day) if anchor_day else today - timedelta(days=29)
+    result = await session.execute(
+        select(ProviderCost.bucket_start, ProviderCost.amount, ProviderCost.line_item, ProviderCost.project_id)
+        .where(ProviderCost.provider == "openai", ProviderCost.currency == "usd",
+               ProviderCost.bucket_start >= start, ProviderCost.bucket_start <= now)
+    )
+    daily = {}
+    categories = {}
+    projects = {}
+    since_anchor = Decimal(0)
+    for bucket, amount, item, project in result:
+        day = bucket.date().isoformat()
+        daily[day] = daily.get(day, Decimal(0)) + amount
+        if day >= (today - timedelta(days=29)).date().isoformat():
+            categories[item or "Unspecified"] = categories.get(item or "Unspecified", Decimal(0)) + amount
+            projects[project or "Unassigned"] = projects.get(project or "Unassigned", Decimal(0)) + amount
+        if anchor_day and day >= anchor_day.date().isoformat():
+            since_anchor += amount
+    series = [{"date": (today - timedelta(days=i)).date().isoformat(),
+               "usd": float(daily.get((today - timedelta(days=i)).date().isoformat(), 0))}
+              for i in range(29, -1, -1)]
+    warning = Decimal(str(config.get("warning", 10)))
+    critical = Decimal(str(config.get("critical", 5)))
+    remaining, status = estimate_balance(config.get("balance"), since_anchor, warning, critical)
+    synced = getattr(synchronizer, "last_synced_at", None)
+    return {
+        "config": config, "estimated_usd": remaining, "status": status,
+        "spent_since_anchor": since_anchor, "today_usd": series[-1]["usd"],
+        "seven_day_usd": sum(x["usd"] for x in series[-7:]),
+        "thirty_day_usd": sum(x["usd"] for x in series),
+        "daily": series, "line_items": categories, "projects": projects,
+        "last_sync": synced, "configured": bool(getattr(synchronizer, "configured", False)),
+        "warning": warning, "critical": critical,
+        "scope": "organization", "estimate_only": True,
+    }
