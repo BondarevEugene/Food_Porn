@@ -1,0 +1,76 @@
+"""Calendar management accounts; direct AI estimates are not added to provider charges."""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from sqlalchemy import func, select
+
+from app.crm.service import calendar_bounds, calendar_finance, money, order_queries
+from app.database.models import AIGenerationLog
+
+ZERO = Decimal(0)
+
+
+def percent(numerator, denominator):
+    return money(Decimal(numerator) * 100 / Decimal(denominator)) if denominator > 0 else None
+
+
+async def monthly_profitability(session, year: int):
+    orders = order_queries()
+    now = datetime.now(UTC)
+    months = []
+    totals = {"revenue": ZERO, "cost": ZERO, "profit": ZERO}
+    for month in range(1, 13):
+        begin, end = calendar_bounds("month", year, month)
+        if begin > now:
+            break
+        account = await calendar_finance(session, "month", year, month)
+        direct = (await session.execute(
+            select(AIGenerationLog.product_type, func.sum(AIGenerationLog.cost_uah),
+                   func.count(func.distinct(AIGenerationLog.order_id)))
+            .where(AIGenerationLog.created_at >= begin, AIGenerationLog.created_at < end)
+            .group_by(AIGenerationLog.product_type)
+        )).all()
+        paid = (await session.execute(
+            select(orders.c.product, func.count(), func.sum(orders.c.amount))
+            .where(orders.c.payment_kind == "cash", orders.c.paid_at >= begin, orders.c.paid_at < end)
+            .group_by(orders.c.product)
+        )).all()
+        by_cost = {key or "unallocated": (Decimal(cost or 0), count) for key, cost, count in direct}
+        by_paid = {key: (count, Decimal(amount or 0)) for key, count, amount in paid}
+        products = []
+        for key in sorted(set(by_cost) | set(by_paid) | {"menu", "gift"}):
+            cost, generated = by_cost.get(key, (ZERO, 0))
+            count, revenue = by_paid.get(key, (0, ZERO))
+            products.append({
+                "product": key, "paid_orders": count, "tracked_orders": generated,
+                "revenue_uah": money(revenue) if key in ("menu", "gift") else None,
+                "direct_ai_uah": money(cost),
+                "ai_per_tracked_order_uah": money(cost / generated) if generated else None,
+                "contribution_uah": money(revenue - cost) if key in ("menu", "gift") else None,
+                "contribution_margin_pct": percent(revenue - cost, revenue) if key in ("menu", "gift") else None,
+            })
+        revenue = Decimal(account["revenue_uah"])
+        cost = Decimal(account["expenses_total_uah"])
+        profit = revenue - cost
+        totals["revenue"] += revenue
+        totals["cost"] += cost
+        totals["profit"] += profit
+        months.append({
+            **account, "month": month, "products": products,
+            "margin_pct": percent(profit, revenue),
+            "return_on_cost_pct": percent(profit, cost),
+            "cumulative_revenue_uah": money(totals["revenue"]),
+            "cumulative_cost_uah": money(totals["cost"]),
+            "cumulative_profit_uah": money(totals["profit"]),
+            "cumulative_margin_pct": percent(totals["profit"], totals["revenue"]),
+            "local_direct_ai_uah": money(sum((value[0] for value in by_cost.values()), ZERO)),
+        })
+    return {
+        "year": year, "months": months,
+        "totals": {key: money(value) for key, value in totals.items()},
+        "margin_pct": percent(totals["profit"], totals["revenue"]),
+        "return_on_cost_pct": percent(totals["profit"], totals["cost"]),
+        "coverage": "menu and gift cash revenue; other product revenue not reconciled",
+        "basis": "payment date and expense date UTC; direct AI by generation date",
+    }
