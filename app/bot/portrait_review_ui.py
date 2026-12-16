@@ -127,6 +127,7 @@ def appearance_keyboard(menu_id: int, role: str, choices: dict[str, str], langua
     if group is None:
         rows = [[InlineKeyboardButton(text=look_text(language, *label), callback_data=f"{prefix}:group:{i}")] for i, (label, keys) in enumerate(GROUPS)]
         rows.append([InlineKeyboardButton(text=look_text(language, "Готовые образы", "Готові образи", "Ready-made looks"), callback_data=f"{prefix}:presets")])
+        rows.append([InlineKeyboardButton(text=look_text(language, "✍️ Дополнительные пожелания", "✍️ Додаткові побажання", "✍️ Additional preferences"), callback_data=f"{prefix}:note")])
         rows.append([InlineKeyboardButton(text=look_text(language, "Сбросить настройки", "Скинути налаштування", "Reset settings"), callback_data=f"{prefix}:reset")])
     else:
         rows.append([InlineKeyboardButton(text=look_text(language, "Все настройки", "Усі налаштування", "All settings"), callback_data=f"{prefix}:settings")])
