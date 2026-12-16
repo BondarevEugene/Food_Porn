@@ -1785,6 +1785,7 @@ async def send_history(
     builder.adjust(1)
     builder.row(InlineKeyboardButton(text="♡ Избранное / Favorites", callback_data="studio:favorites:list"))
     builder.row(InlineKeyboardButton(text="✦ Мои образы / My looks", callback_data="studio:looks:list"))
+    builder.row(InlineKeyboardButton(text="♡ Мои рецепты / My recipes", callback_data="studio:recipes:list"))
     builder.row(InlineKeyboardButton(text="🏠 В начало", callback_data="back_to_products"))
 
     await message.answer(
@@ -1800,6 +1801,50 @@ async def history_command(
         session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     await send_history(message, session_factory)
+
+
+@router.callback_query(MenuAction.filter(F.action.in_({"recipe_library", "rate_order", "rate_value"})))
+async def completed_order_extras(
+    callback: CallbackQuery,
+    callback_data: MenuAction,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат.", show_alert=True)
+        return
+    try:
+        async with session_factory() as session:
+            studio = MenuStudio(session)
+            customer = await studio.owner(callback.from_user.id)
+            menu = await studio.order(customer, callback_data.menu_id)
+            language = customer.language
+            if callback_data.action == "rate_value":
+                await studio.rate(customer, menu.id, int(callback_data.category or "0"))
+                await callback.answer(look_text(language, "Спасибо за оценку!", "Дякуємо за оцінку!", "Thank you for rating!"))
+                return
+            keyboard = InlineKeyboardBuilder()
+            if callback_data.action == "rate_order":
+                for score in range(1, 6):
+                    keyboard.button(text=f"★ {score}", callback_data=MenuAction(
+                        action="rate_value", menu_id=menu.id, category=str(score),
+                    ))
+                keyboard.adjust(5)
+                title = look_text(language, "Оцените ваше меню", "Оцініть ваше меню", "Rate your menu")
+            else:
+                full = await MenuRepository(session).get(menu.id, full=True)
+                for item in full.items:
+                    if item.recipe and item.title != "—":
+                        keyboard.row(InlineKeyboardButton(
+                            text="♡ " + item.title[:55], callback_data=f"studio:recipes:save:{item.id}",
+                        ))
+                title = look_text(language, "Выберите рецепты для сохранения", "Оберіть рецепти для збереження", "Choose recipes to save")
+            keyboard.row(InlineKeyboardButton(
+                text=look_text(language, "Назад", "Назад", "Back"), callback_data=f"menu:view:{menu.id}:",
+            ))
+        await callback.answer()
+        await callback.message.answer(title, reply_markup=keyboard.as_markup())
+    except ValueError:
+        await callback.answer("Заказ недоступен / Order unavailable", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("studio:"))
@@ -1820,6 +1865,18 @@ async def studio_library(
                 await studio.change(customer, kind, int(args[0]), action == "save")
                 await callback.answer(look_text(language, "Коллекция обновлена", "Колекцію оновлено", "Collection updated"))
                 return
+            if action == "show" and kind == "recipes":
+                item_id = int(args[0])
+                _, _, ids = await studio.entries(customer, kind)
+                if item_id not in ids:
+                    raise ValueError("Not saved")
+                item = await studio.recipe(customer, item_id)
+                body = "\n".join([item.title, "", *(item.ingredients or []), "", item.recipe])
+                await session.commit()
+                await callback.answer()
+                for offset in range(0, len(body), 3500):
+                    await callback.message.answer(body[offset:offset + 3500], parse_mode=None)
+                return
             if action == "show" and kind == "looks":
                 menu_id = int(args[0])
                 _, _, ids = await studio.entries(customer, kind)
@@ -1838,12 +1895,17 @@ async def studio_library(
             keyboard = InlineKeyboardBuilder()
             for menu_id in ids[:20]:
                 try:
-                    await studio.order(customer, menu_id)
+                    if kind == "recipes":
+                        item = await studio.recipe(customer, menu_id)
+                        entry_label = item.title[:60]
+                    else:
+                        await studio.order(customer, menu_id)
+                        entry_label = f"#{menu_id}"
                 except ValueError:
                     continue
-                target = f"menu:view:{menu_id}:" if kind == "favorites" else f"studio:looks:show:{menu_id}"
+                target = f"menu:view:{menu_id}:" if kind == "favorites" else f"studio:{kind}:show:{menu_id}"
                 keyboard.row(
-                    InlineKeyboardButton(text=f"#{menu_id}", callback_data=target),
+                    InlineKeyboardButton(text=entry_label, callback_data=target),
                     InlineKeyboardButton(text="✕", callback_data=f"studio:{kind}:remove:{menu_id}"),
                 )
             keyboard.row(InlineKeyboardButton(
@@ -1852,6 +1914,7 @@ async def studio_library(
             title = (
                 look_text(language, "♡ Избранные меню", "♡ Обрані меню", "♡ Favorite menus")
                 if kind == "favorites" else
+                look_text(language, "♡ Мои рецепты", "♡ Мої рецепти", "♡ My recipes") if kind == "recipes" else
                 look_text(language, "✦ Мои образы", "✦ Мої образи", "✦ My looks")
             )
         await callback.answer()
