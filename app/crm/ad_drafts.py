@@ -85,6 +85,15 @@ def _identity(settings: Settings, namespace: str, telegram_id: int) -> str | Non
     return hmac.new(secret.encode(), f"{namespace}:{telegram_id}".encode(), hashlib.sha256).hexdigest()
 
 
+async def campaign_product(session, code: str) -> str | None:
+    """Look up an active destination, independent of visitor counters."""
+    if not CODE.fullmatch(code):
+        return None
+    return await session.scalar(
+        select(AdDraft.product).where(AdDraft.code == code, AdDraft.archived.is_(False))
+    )
+
+
 async def record_start(session, code: str, telegram_id: int, settings: Settings) -> bool:
     """Deduplicate link opens, but refresh eligible Instagram attribution on repeat opens."""
     if not CODE.fullmatch(code):

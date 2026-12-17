@@ -30,12 +30,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import product_help
+from app.bot.campaign_cards import CARDS
 from app.bot.handlers.menu import begin_menu_setup
 from app.bot.handlers.wallpaper import language_for, start_wallpaper_from_start, text_for
 from app.bot.public_prices import render_prices
 from app.bot.states.wallpaper import WallpaperStates
 from app.config import get_settings
-from app.crm.ad_drafts import record_start
+from app.crm.ad_drafts import campaign_product, record_start
 from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
@@ -174,8 +175,10 @@ async def open_ad_link(message: Message, state: FSMContext) -> None:
         return
     # Analytics must not block landing, including for old or archived links.
     code = (message.text or "").split(" adv_", 1)[1]
+    product = None
     try:
         async with asyncio.timeout(2), async_session_maker() as session:
+            product = await campaign_product(session, code)
             await record_start(session, code, user.id, get_settings())
     except Exception:
         logging.getLogger(__name__).warning("Could not record an advertising start")
@@ -184,9 +187,9 @@ async def open_ad_link(message: Message, state: FSMContext) -> None:
     # plain /start, it must not abandon a pending order or contact request.
     lang = await _saved_start_language(user, await state.get_data())
     if lang is None:
-        await _show_language_choice(message)
+        await _show_language_choice(message, campaign_code=code if product in CARDS else None)
         return
-    await _send_storefront(message, user, lang)
+    await _send_campaign_card(message, user, lang, product)
 
 
 @router.message(F.text.startswith("/start ref_"))
@@ -348,10 +351,78 @@ async def _send_storefront(message: Message, user: object, lang: str, *, edit: b
     await message.answer(copy, reply_markup=keyboard, parse_mode="HTML")
 
 
-def language_menu() -> InlineKeyboardMarkup:
+async def _send_campaign_card(message: Message, user: object, lang: str, product: str | None) -> None:
+    if product not in CARDS:
+        await _send_storefront(message, user, lang)
+        return
+
+    card = CARDS[product]
+    home = await get_user_products_menu_keyboard(user, lang)
+    button = next((b for row in home.inline_keyboard for b in row if b.callback_data == card.action), None)
+    if (
+        button is None
+        or (product == "kids_menu" and not get_settings().menu_kids_enabled)
+        or (product == "video" and not await product_available("video", user.id, getattr(user, "username", None)))
+    ):
+        await _send_storefront(message, user, lang)
+        return
+
+    if card.label:
+        label = text_for(lang, *card.label)
+        if "🧪 TEST" in button.text:
+            label += " · 🧪 TEST"
+        button = InlineKeyboardButton(text=label, callback_data=card.action)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [button],
+        [
+            InlineKeyboardButton(text=text_for(lang, "Ціни", "Цены", "Prices"), callback_data="campaign_prices"),
+            InlineKeyboardButton(
+                text=text_for(lang, "Усі подарунки", "Все подарки", "All gifts"),
+                callback_data="campaign_home",
+            ),
+        ],
+    ])
+    copy = text_for(lang, *card.copy) if card.copy else _storefront_text(lang, home)
+    if card.photo:
+        path = product_help.ASSETS / card.photo
+        if path.is_file():
+            try:
+                await message.answer_photo(FSInputFile(path), caption=copy, parse_mode="HTML", reply_markup=keyboard)
+                return
+            except TelegramBadRequest:
+                logging.getLogger(__name__).warning("Telegram rejected a campaign preview")
+    await message.answer(copy, parse_mode="HTML", reply_markup=keyboard)
+
+
+@router.callback_query(F.message.chat.type == "private", F.data == "campaign_home")
+async def campaign_home(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    lang = await preferred_language(callback.from_user, state)
+    await _send_storefront(callback.message, callback.from_user, lang)
+
+
+@router.callback_query(F.message.chat.type == "private", F.data.regexp(r"^ad_lang:(uk|ru|en):[A-Za-z0-9_-]{16}$"))
+async def set_campaign_language(callback: CallbackQuery, state: FSMContext) -> None:
+    _, lang, code = callback.data.split(":")
+    await callback.answer()
+    product = None
+    try:
+        async with asyncio.timeout(2), async_session_maker() as session:
+            product = await campaign_product(session, code)
+    except (SQLAlchemyError, TimeoutError):
+        logging.getLogger(__name__).warning("Could not read the advertising destination")
+    # The choice belongs to this button, not to a mutable 'last campaign' field.
+    # Only the UI preference changes; the order's current step and data remain.
+    await state.update_data(ui_lang=lang, lang_selected=True)
+    await _send_campaign_card(callback.message, callback.from_user, lang, product)
+
+
+def language_menu(campaign_code: str | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=label, callback_data=f"ui_lang:{code}")]
+            [InlineKeyboardButton(
+                text=label, callback_data=f"ad_lang:{code}:{campaign_code}" if campaign_code else f"ui_lang:{code}",
+            )]
             for code, label in (("uk", "🇺🇦 Українська"), ("ru", "🇷🇺 Русский"), ("en", "🇬🇧 English"))
         ]
     )
@@ -375,10 +446,10 @@ async def _saved_start_language(user: object, data: dict) -> str | None:
     return lang if lang in {"uk", "ru", "en"} else None
 
 
-async def _show_language_choice(message: Message) -> None:
+async def _show_language_choice(message: Message, *, campaign_code: str | None = None) -> None:
     await message.answer(
         "Вітаємо 💛 / Добро пожаловать 💛 / Welcome 💛\n\nМова / Язык / Language:",
-        reply_markup=language_menu(),
+        reply_markup=language_menu(campaign_code),
     )
 
 
@@ -447,6 +518,7 @@ async def set_ui_language(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data == "home_prices")
+@router.callback_query(F.message.chat.type == "private", F.data == "campaign_prices")
 async def show_prices(callback: CallbackQuery, state: FSMContext) -> None:
     lang = await preferred_language(callback.from_user, state)
     await callback.answer()
@@ -468,7 +540,7 @@ async def show_prices(callback: CallbackQuery, state: FSMContext) -> None:
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(
                 text=text_for(lang, "⬅️ На головну", "⬅️ На главную", "⬅️ Home"),
-                callback_data="back_to_products",
+                callback_data="campaign_home" if callback.data == "campaign_prices" else "back_to_products",
             )],
         ]),
     )

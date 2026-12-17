@@ -1153,29 +1153,33 @@ async def test_ad_start_keeps_regular_onboarding_even_when_tracking_fails(crm, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("saved", "archived", "expected"),
+    ("saved", "archived", "product", "expected", "asset", "action"),
     [
-        ("fsm", False, "Завтрак как в ресторане"),
-        ("profile", False, "A restaurant-style breakfast"),
-        ("first_visit", False, "Language"),
-        ("fsm", True, "Завтрак как в ресторане"),
+        ("fsm", False, "menu", "Завтрак как в ресторане", "storefront-menu.jpg", "prod_food_porn"),
+        ("profile", False, "gift", "Put your dreams", "gift.jpg", "prod_manifestation"),
+        ("first_visit", False, "little_legend", "главный герой сказки", None, "prod_little_legend"),
+        ("fsm", False, "kids_menu", "Завтрак в Школе магии", "menu-kids-magic.jpg", "prod_food_porn"),
+        ("fsm", False, "video", "Ваша история в видео", None, "prod_manifestation"),
+        ("fsm", True, "gift", "Завтрак как в ресторане", "storefront-menu.jpg", "prod_food_porn"),
+        ("hidden", False, "gift", "Завтрак как в ресторане", "storefront-menu.jpg", "prod_food_porn"),
     ],
 )
 async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
-    crm, monkeypatch, saved, archived, expected,
+    crm, monkeypatch, saved, archived, product, expected, asset, action,
 ):
     from aiogram import Bot, Dispatcher
-    from aiogram.methods import SendMessage, SendPhoto
+    from aiogram.methods import AnswerCallbackQuery, SendMessage, SendPhoto
     from aiogram.types import Update, User
 
     from app.crm import ad_drafts
+    from app.services.settings_service import product_modes
 
     bot_name = "MenuDishesForLove_bot"
     monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value=bot_name))
     endpoint = "/crm/api/ads/drafts"
     response = await crm.client.post(
         endpoint, headers=signed(),
-        json={"title": "Test campaign", "product": "menu", "channel": "instagram"},
+        json={"title": "Test campaign", "product": product, "channel": "instagram"},
     )
     assert response.status_code == 201
     draft = response.json()
@@ -1183,6 +1187,13 @@ async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
         assert (await crm.client.post(f"{endpoint}/{draft['code']}/archive", headers=signed())).status_code == 200
 
     visitor = 63
+    crm.settings.menu_kids_enabled = True
+    monkeypatch.setattr(start, "product_modes", product_modes)
+    monkeypatch.setattr(start, "product_available", AsyncMock(return_value=True))
+    if saved == "hidden":
+        async with crm.factory() as session:
+            session.add(AppSetting(key="product_availability_gift", value="off"))
+            await session.commit()
     if saved == "profile":
         async with crm.factory() as session:
             session.add(Customer(
@@ -1215,8 +1226,21 @@ async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
         crm.settings, SimpleNamespace(session_factory=crm.factory), object(),
     )
     context = dispatcher.fsm.get_context(bot=bot, chat_id=visitor, user_id=visitor)
-    before = {"menu_id": 17, "ui_lang": "ru", "lang_selected": True} if saved == "fsm" else {}
-    pending = "pending_order_step" if saved == "fsm" else None
+    before = {"menu_id": 17, "ui_lang": "ru", "lang_selected": True} if saved in {"fsm", "hidden"} else {}
+    pending = "pending_order_step" if saved in {"fsm", "hidden"} else None
+
+    def check_preview(method):
+        if asset:
+            assert isinstance(method, SendPhoto) and expected in method.caption
+            assert method.photo.path.name == asset
+        else:
+            assert isinstance(method, SendMessage) and expected in method.text
+        assert method.reply_markup.inline_keyboard[0][0].callback_data == action
+        if not archived and saved != "hidden":
+            assert [b.callback_data for row in method.reply_markup.inline_keyboard for b in row] == [
+                action, "campaign_prices", "campaign_home",
+            ]
+
     try:
         await context.set_data(before)
         await context.set_state(pending)
@@ -1236,12 +1260,25 @@ async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
             assert len(sent) == 1
             method = sent[0]
             if saved == "first_visit":
-                assert isinstance(method, SendMessage) and expected in method.text
+                assert isinstance(method, SendMessage) and "Language" in method.text
+                assert method.reply_markup.inline_keyboard[1][0].callback_data == f"ad_lang:ru:{draft['code']}"
             else:
-                assert isinstance(method, SendPhoto) and expected in method.caption
-                assert method.photo.path.name == "storefront-menu.jpg"
+                check_preview(method)
             assert await context.get_state() == pending
             assert await context.get_data() == before
+        if saved == "first_visit":
+            sent.clear()
+            await dispatcher.feed_update(bot, Update.model_validate({
+                "update_id": 3,
+                "callback_query": {
+                    "id": "test-callback", "from": {"id": visitor, "is_bot": False, "first_name": "Visitor"},
+                    "chat_instance": "test", "data": f"ad_lang:ru:{draft['code']}",
+                    "message": {"message_id": 2, "date": 1700000000, "chat": {"id": visitor, "type": "private"}},
+                },
+            }))
+            assert isinstance(sent[0], AnswerCallbackQuery)
+            check_preview(sent[1])
+            assert await context.get_data() == {"ui_lang": "ru", "lang_selected": True}
         report = await crm.client.get(endpoint, headers=signed())
         row = next(item for item in report.json()["items"] if item["code"] == draft["code"])
         assert row["unique_starts"] == (0 if archived else 1)
