@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import extract, func, select
+from sqlalchemy import case, extract, func, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -72,23 +72,35 @@ async def monthly_receipts(session, year: int):
     return cash, stars, int(undated_count), money(undated_money)
 
 
-async def year_report(session, year: int):
+async def year_report(session, year: int, *, include_payments: bool = True):
     today = today_local()
     lower, upper = date(year, 1, 1), date(year + 1, 1, 1)
     cash, stars, undated_count, undated_uah = await monthly_receipts(session, year)
-    rates = {row.month: row.rate_bps for row in (await session.scalars(
-        select(TaxMonth).where(TaxMonth.month >= lower, TaxMonth.month < upper),
-    )).all()}
-    entries = (await session.scalars(
-        select(TaxPayment).where(TaxPayment.month >= lower, TaxPayment.month < upper)
-        .order_by(TaxPayment.paid_on.desc(), TaxPayment.created_at.desc(), TaxPayment.id),
-    )).all()
-    reversed_ids = {row.reverses_id for row in entries if row.reverses_id}
-    paid_by_month = {}
-    for row in entries:
-        paid_by_month[row.month] = paid_by_month.get(row.month, 0) + (
-            -row.amount_minor if row.reverses_id else row.amount_minor
+    rates = dict((await session.execute(
+        select(TaxMonth.month, TaxMonth.rate_bps).where(TaxMonth.month >= lower, TaxMonth.month < upper),
+    )).all())
+    entries = []
+    if include_payments:
+        entries = (await session.scalars(
+            select(TaxPayment).where(TaxPayment.month >= lower, TaxPayment.month < upper)
+            .order_by(TaxPayment.paid_on.desc(), TaxPayment.created_at.desc(), TaxPayment.id),
+        )).all()
+        paid_by_month = {}
+        for row in entries:
+            paid_by_month[row.month] = paid_by_month.get(row.month, 0) + (
+                -row.amount_minor if row.reverses_id else row.amount_minor
+            )
+    else:
+        signed_minor = case(
+            (TaxPayment.reverses_id.is_not(None), -TaxPayment.amount_minor),
+            else_=TaxPayment.amount_minor,
         )
+        paid_by_month = dict((await session.execute(
+            select(TaxPayment.month, func.sum(signed_minor))
+            .where(TaxPayment.month >= lower, TaxPayment.month < upper)
+            .group_by(TaxPayment.month),
+        )).all())
+    reversed_ids = {row.reverses_id for row in entries if row.reverses_id}
     months = []
     for i in range(1, 13):
         month = date(year, i, 1)
