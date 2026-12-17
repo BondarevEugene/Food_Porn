@@ -29,13 +29,14 @@ logger = logging.getLogger(__name__)
 
 def public_draft(
     draft: AdDraft, username: str | None, starts: int = 0, orders: int = 0, paid: int = 0,
+    *, create_clicks: int = 0,
 ) -> dict:
     link = f"https://t.me/{username}?start=adv_{draft.code}" if username and not draft.archived else None
     return {
         "code": draft.code, "title": draft.title, "product": draft.product, "channel": draft.channel,
         "audience": draft.audience, "note": draft.note, "archived": draft.archived,
         "budget_uah": str(draft.budget_uah) if draft.budget_uah is not None else None,
-        "created_at": draft.created_at, "unique_starts": starts, "link": link,
+        "created_at": draft.created_at, "unique_starts": starts, "unique_create_clicks": create_clicks, "link": link,
         "meta_ad_id": draft.meta_ad_id, "approved_orders": orders, "paid_orders": paid,
     }
 
@@ -60,10 +61,10 @@ async def list_drafts(session, username: str | None) -> list[dict]:
     )).all()
     if not rows:
         return []
-    counts = dict((await session.execute(
-        select(AdStart.code, func.count()).where(AdStart.code.in_([row.code for row in rows]))
-        .group_by(AdStart.code)
-    )).all())
+    counts = {code: (starts, clicks) for code, starts, clicks in (await session.execute(
+        select(AdStart.code, func.count(), func.count(AdStart.clicked_create_at))
+        .where(AdStart.code.in_([row.code for row in rows])).group_by(AdStart.code)
+    )).all()}
     orders = {code: (approved, paid) for code, approved, paid in (await session.execute(
         select(
             AdMenuAttribution.code, func.count(),
@@ -75,7 +76,11 @@ async def list_drafts(session, username: str | None) -> list[dict]:
         .where(AdMenuAttribution.code.in_([row.code for row in rows]))
         .group_by(AdMenuAttribution.code)
     )).all()}
-    return [public_draft(row, username, counts.get(row.code, 0), *orders.get(row.code, (0, 0))) for row in rows]
+    result = []
+    for row in rows:
+        starts, clicks = counts.get(row.code, (0, 0))
+        result.append(public_draft(row, username, starts, *orders.get(row.code, (0, 0)), create_clicks=clicks))
+    return result
 
 
 def _identity(settings: Settings, namespace: str, telegram_id: int) -> str | None:
@@ -122,6 +127,26 @@ async def record_start(session, code: str, telegram_id: int, settings: Settings)
                 AdDraft.channel == "instagram", AdDraft.product.in_(("menu", "kids_menu")),
             )),
         ).values(lookup_hash=_identity(settings, "ig-menu:v1", telegram_id), last_started_at=now)
+    )
+    await session.commit()
+    return result.rowcount == 1
+
+
+async def record_create_click(session, code: str, product: str, telegram_id: int, settings: Settings) -> bool:
+    """Stamp only this visitor's existing start, once per active campaign."""
+    if not CODE.fullmatch(code):
+        return False
+    digest = _identity(settings, f"ad-start:v1:{code}", telegram_id)
+    if digest is None:
+        return False
+    active = select(AdDraft.code).where(
+        AdDraft.code == code, AdDraft.archived.is_(False), AdDraft.product == product,
+    )
+    result = await session.execute(
+        update(AdStart).where(
+            AdStart.code == code, AdStart.visitor_hash == digest, AdStart.clicked_create_at.is_(None),
+            AdStart.code.in_(active),
+        ).values(clicked_create_at=datetime.now(UTC))
     )
     await session.commit()
     return result.rowcount == 1

@@ -308,6 +308,7 @@
       '<span class="badge">'+(row.archived?'В архиве':'Черновик')+'</span></div>'+
       '<p><strong>'+esc(num(row.unique_starts))+'</strong> уникальных стартов по ссылке · '+
       (row.budget_uah===null?'без планового бюджета':esc(num(row.budget_uah))+' грн/день по плану')+'</p>'+
+      '<p>Нажали кнопку создания: <b>'+num(row.unique_create_clicks||0)+'</b> · с момента обновления</p>'+
       (instagramMenu?'<p>Подтверждено: <b>'+num(row.approved_orders||0)+'</b> · С оплатой: <b>'+num(row.paid_orders||0)+'</b> · за всё время</p>':'')+
       binding+
       (row.audience?'<p>Кому: '+esc(row.audience)+'</p>':'')+
@@ -330,7 +331,7 @@
       (report.truncated?'<p class="note warning">Отчёт неполный. Выбери более короткий период и обнови данные.</p>':'')+
       (ads.length?table(['Объявление и места','Расход','Показы','Клики по ссылке','Telegram · за всё время'],ads.slice(0,100).map(ad=>{
         const draft=linked.get(ad.id);
-        const tg=draft?num(draft.unique_starts)+' стартов · '+num(draft.approved_orders)+' подтверждено · '+num(draft.paid_orders)+' с оплатой':'Не связано';
+        const tg=draft?num(draft.unique_starts)+' стартов · '+num(draft.unique_create_clicks||0)+' нажали создание · '+num(draft.approved_orders)+' подтверждено · '+num(draft.paid_orders)+' с оплатой':'Не связано';
         return '<tr><td class="wrap"><b>'+esc(ad.name||ad.id)+'</b><small>'+esc(ad.campaign_name)+' / '+esc(ad.adset_name)+' · ID '+esc(ad.id)+'</small>'+
           '<details><summary>Разбивка по местам</summary>'+
           ad.placements.map(p=>'<small>'+esc(igPlacements[p.position]||p.position)+' · '+money(p.spend)+' · '+num(p.impressions)+' показов · '+num(p.link_clicks)+' кликов</small>').join('')+

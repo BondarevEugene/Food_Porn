@@ -94,6 +94,7 @@ class AdStart(CRMBase):
     visitor_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     lookup_hash: Mapped[str | None] = mapped_column(String(64))
     last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    clicked_create_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC),
     )

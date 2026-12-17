@@ -36,7 +36,7 @@ from app.bot.handlers.wallpaper import language_for, start_wallpaper_from_start,
 from app.bot.public_prices import render_prices
 from app.bot.states.wallpaper import WallpaperStates
 from app.config import get_settings
-from app.crm.ad_drafts import campaign_product, record_start
+from app.crm.ad_drafts import campaign_product, record_create_click, record_start
 from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
@@ -189,7 +189,7 @@ async def open_ad_link(message: Message, state: FSMContext) -> None:
     if lang is None:
         await _show_language_choice(message, campaign_code=code if product in CARDS else None)
         return
-    await _send_campaign_card(message, user, lang, product)
+    await _send_campaign_card(message, user, lang, product, code)
 
 
 @router.message(F.text.startswith("/start ref_"))
@@ -351,27 +351,32 @@ async def _send_storefront(message: Message, user: object, lang: str, *, edit: b
     await message.answer(copy, reply_markup=keyboard, parse_mode="HTML")
 
 
-async def _send_campaign_card(message: Message, user: object, lang: str, product: str | None) -> None:
+async def _campaign_product_button(home: InlineKeyboardMarkup, user: object, product: str):
+    card = CARDS[product]
+    button = next((b for row in home.inline_keyboard for b in row if b.callback_data == card.action), None)
+    if product == "kids_menu" and not get_settings().menu_kids_enabled:
+        return None
+    if product == "video" and button and not await product_available("video", user.id, getattr(user, "username", None)):
+        return None
+    return button
+
+
+async def _send_campaign_card(message: Message, user: object, lang: str, product: str | None, code: str) -> None:
     if product not in CARDS:
         await _send_storefront(message, user, lang)
         return
 
     card = CARDS[product]
     home = await get_user_products_menu_keyboard(user, lang)
-    button = next((b for row in home.inline_keyboard for b in row if b.callback_data == card.action), None)
-    if (
-        button is None
-        or (product == "kids_menu" and not get_settings().menu_kids_enabled)
-        or (product == "video" and not await product_available("video", user.id, getattr(user, "username", None)))
-    ):
+    button = await _campaign_product_button(home, user, product)
+    if button is None:
         await _send_storefront(message, user, lang)
         return
 
-    if card.label:
-        label = text_for(lang, *card.label)
-        if "🧪 TEST" in button.text:
-            label += " · 🧪 TEST"
-        button = InlineKeyboardButton(text=label, callback_data=card.action)
+    label = text_for(lang, *card.label) if card.label else button.text
+    if card.label and "🧪 TEST" in button.text:
+        label += " · 🧪 TEST"
+    button = InlineKeyboardButton(text=label, callback_data=f"ad_create:{product}:{code}")
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [button],
         [
@@ -394,6 +399,37 @@ async def _send_campaign_card(message: Message, user: object, lang: str, product
     await message.answer(copy, parse_mode="HTML", reply_markup=keyboard)
 
 
+@router.callback_query(
+    F.message.chat.type == "private",
+    F.data.regexp(r"^ad_create:(menu|kids_menu|gift|video|little_legend):[A-Za-z0-9_-]{16}$"),
+)
+async def open_campaign_product(callback: CallbackQuery, state: FSMContext) -> None:
+    _, product, code = callback.data.split(":")
+    user = callback.from_user
+    # Recheck current visibility for buttons saved from older messages.
+    lang = await preferred_language(user, state)
+    home = await get_user_products_menu_keyboard(user, lang)
+    if await _campaign_product_button(home, user, product) is None:
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
+    try:
+        async with asyncio.timeout(2), async_session_maker() as session:
+            await record_create_click(session, code, product, user.id, get_settings())
+    except (SQLAlchemyError, TimeoutError):
+        # Reporting problems must not stop somebody from creating a gift.
+        logging.getLogger(__name__).warning("Could not record a campaign create click")
+
+    action = CARDS[product].action
+    if action == "prod_food_porn":
+        await start_food_porn_flow(callback, state)
+    elif action == "prod_manifestation":
+        await start_manifestation_flow(callback, state)
+    else:
+        from app.bot.handlers.little_legend import open_little_legend
+
+        await open_little_legend(callback)
+
+
 @router.callback_query(F.message.chat.type == "private", F.data == "campaign_home")
 async def campaign_home(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
@@ -414,7 +450,7 @@ async def set_campaign_language(callback: CallbackQuery, state: FSMContext) -> N
     # The choice belongs to this button, not to a mutable 'last campaign' field.
     # Only the UI preference changes; the order's current step and data remain.
     await state.update_data(ui_lang=lang, lang_selected=True)
-    await _send_campaign_card(callback.message, callback.from_user, lang, product)
+    await _send_campaign_card(callback.message, callback.from_user, lang, product, code)
 
 
 def language_menu(campaign_code: str | None = None) -> InlineKeyboardMarkup:
