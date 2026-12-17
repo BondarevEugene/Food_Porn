@@ -114,3 +114,61 @@ button[data-nav][hidden]{display:none}
   .catalog-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
   .catalog-row>div:first-child,.catalog-row>.catalog-field:last-child{grid-column:1/-1}
 }
+
+/* Finance mirrors the graphite OmniFactory operator reports without changing other tabs. */
+body.crm-finance{color-scheme:dark;--bg:#0a0b0d;--surface:#141619;--surface2:#1a1e24;--border:#3e444c;--ink:#edf0f3;--muted:#b6bdc5;--accent:#cbd3db;--gold:#f4cf90;--red:#f5aaa7;--finance-action:#cfdae9;background:radial-gradient(ellipse at 78% 0,#191c21 0,transparent 42rem),var(--bg);min-height:100vh;color:var(--ink)}
+.crm-finance .sidebar,.crm-finance .workspace>header,.crm-finance .workspace-footer{background:var(--bg)}
+.crm-finance .brand-mark,.crm-finance .avatar{border:1px solid #526275;background:#aab9cb1a;color:var(--accent);border-radius:50%}
+.crm-finance .sidebar nav button.active{background:#20252c;color:var(--ink);box-shadow:inset 0 0 0 1px #586473}
+.crm-finance .sidebar nav button.active span{color:var(--accent)}
+.crm-finance #content{min-width:0;padding:clamp(12px,2.6vw,36px)}
+.crm-finance #content h1{font:620 clamp(25px,4.3vw,37px)/1.15 system-ui,sans-serif;letter-spacing:-.045em}
+.crm-finance .page-head{margin-bottom:14px;gap:12px}
+.crm-finance .page-head>.actions{gap:6px}
+.crm-finance .calendar-filters{display:flex;gap:8px;padding:10px 12px;margin-bottom:14px;border:1px solid var(--border);border-radius:14px}
+.crm-finance .finance-period-label{font-size:12px;font-weight:700;color:var(--ink);margin-right:4px}
+.crm-finance .calendar-filters input{flex:none;width:5.6rem}
+.crm-finance .calendar-filters select{max-width:100%}
+.crm-finance .panel,.crm-finance .card{min-width:0;border-radius:16px;background:var(--surface);border-color:var(--border)}
+.crm-finance .panel,.crm-finance .cards{margin-bottom:14px}
+.crm-finance .card{padding:12px 14px}
+.crm-finance .card.accent{background:#20252c;border-color:#586473}
+.crm-finance .card .metric{margin:6px 0;font-size:clamp(20px,2.7vw,29px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.crm-finance .panel-head,.crm-finance .panel-body{padding:12px 14px}
+.crm-finance .panel-head{flex-wrap:wrap;gap:9px}
+.crm-finance .panel .cards{padding:10px 14px 0}
+.crm-finance .panel h2,.crm-finance .panel h3{color:var(--ink)}
+.crm-finance .note{padding:10px 12px;margin-bottom:14px;background:var(--surface2);border-color:var(--border);overflow-wrap:anywhere}
+.crm-finance .note.warning{background:#302b1f;color:var(--gold);border-color:#665934}
+.crm-finance #content .table-wrap{width:100%;max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-color:#65707e var(--surface)}
+.crm-finance #content :is(th,td){padding:8px 12px;border-color:var(--border);vertical-align:middle}
+.crm-finance #content thead th{background:#1a1e24;color:var(--muted);font-size:10px;font-weight:700;letter-spacing:.04em;white-space:nowrap}
+.crm-finance #content :is(td,tbody th){font-size:12px;font-variant-numeric:tabular-nums}
+.crm-finance #content tbody tr:hover{background:#1b2028}
+.crm-finance #content .finance-number{text-align:right;white-space:nowrap}
+.crm-finance :is(select,input,textarea){background:var(--bg);border-color:var(--border)}
+.crm-finance :is(button.primary,.button.primary){border-radius:999px;background:var(--finance-action);border-color:var(--finance-action);color:#12161c}
+.crm-finance :is(button.secondary,.button:not(.primary)){background:var(--surface2);border-color:var(--border)}
+.crm-finance :is(a,button,select,input,textarea,.table-wrap):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.crm-finance #content .table-wrap:focus-visible{outline-offset:-2px}
+.crm-finance .finance-summary-note{margin:0;padding:10px 14px;color:var(--muted);font-size:12px;line-height:1.5}
+.crm-finance .finance-shortcuts{margin:0 0 12px}
+.crm-finance .finance-shortcuts a{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border:1px solid var(--border);border-radius:999px;color:var(--ink);font-size:12px}
+.crm-finance .tax-panel{scroll-margin-top:130px}
+.crm-finance .tax-history{padding:12px 14px;color:var(--muted)}
+.crm-finance .tax-history summary{color:var(--ink);cursor:pointer;font-weight:650}
+.crm-finance .tax-actions button{margin:2px;white-space:nowrap}
+.crm-finance #dialog form>label{display:grid;gap:6px;margin:10px 0}
+@media(max-width:700px){
+ .crm-finance .finance-period-label{flex-basis:100%}
+ .crm-finance :is(.actions,.calendar-filters,.panel-head,.tax-actions) :is(button,select,input){min-height:44px}
+ .crm-finance .calendar-filters input{flex-basis:auto}
+ .crm-finance .panel-head,.crm-finance .panel-body{padding-inline:10px}
+ .crm-finance #content :is(th,td){padding-inline:9px}
+}
+.crm-finance .tax-scroll-hint{display:none}
+@media(max-width:700px){
+ .crm-finance .tax-scroll-hint{display:block}
+ .crm-finance .tax-panel .table-wrap thead th:first-child,
+ .crm-finance .tax-panel .table-wrap tbody th:first-child{position:sticky;left:0;background:var(--surface2);z-index:1}
+}
