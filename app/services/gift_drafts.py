@@ -64,3 +64,13 @@ async def load_gift_draft(
             language=row.language,
             stage=row.stage,
         )
+
+
+
+async def delete_gift_draft(session_factory: async_sessionmaker[AsyncSession], user_id: int) -> None:
+    """Forget only this customer's draft. Orders and archives are separate."""
+    async with session_factory() as session:
+        previous = await session.get(GiftDraft, user_id)
+        if previous is not None:
+            await session.delete(previous)
+            await session.commit()
