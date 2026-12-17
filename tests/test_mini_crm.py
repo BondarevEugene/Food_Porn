@@ -1136,6 +1136,37 @@ async def test_ad_drafts_are_owner_only_and_setup_never_contacts_ad_provider(crm
 
 
 @pytest.mark.asyncio
+async def test_campaign_create_requires_active_matching_campaign_and_existing_start(crm, monkeypatch):
+    from app.crm import ad_drafts
+
+    monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value="MenuDishesForLove_bot"))
+    endpoint = "/crm/api/ads/drafts"
+    codes = []
+    for title in ("First", "Second"):
+        response = await crm.client.post(endpoint, headers=signed(), json={
+            "title": title, "product": "gift", "channel": "instagram",
+        })
+        assert response.status_code == 201
+        codes.append(response.json()["code"])
+    first, second = codes
+    async with crm.factory() as session:
+        for code in codes:
+            assert await ad_drafts.record_start(session, code, 91, crm.settings)
+        assert not await ad_drafts.record_create_click(session, first, "menu", 91, crm.settings)
+        assert not await ad_drafts.record_create_click(session, first, "gift", 92, crm.settings)
+        assert await ad_drafts.record_create_click(session, first, "gift", 91, crm.settings)
+        assert not await ad_drafts.record_create_click(session, first, "gift", 91, crm.settings)
+    assert (await crm.client.post(f"{endpoint}/{second}/archive", headers=signed())).status_code == 200
+    async with crm.factory() as session:
+        assert not await ad_drafts.record_create_click(session, second, "gift", 91, crm.settings)
+    response = await crm.client.get(endpoint, headers=signed())
+    rows = {row["code"]: row for row in response.json()["items"]}
+    assert rows[first]["unique_create_clicks"] == 1
+    assert rows[second]["unique_create_clicks"] == 0
+    assert "clicked_create_at" not in response.text and "visitor_hash" not in response.text
+
+
+@pytest.mark.asyncio
 async def test_ad_start_keeps_regular_onboarding_even_when_tracking_fails(crm, monkeypatch):
     message = SimpleNamespace(
         text="/start@MenuDishesForLove_bot adv_abcdefghijklmnop",
@@ -1235,11 +1266,12 @@ async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
             assert method.photo.path.name == asset
         else:
             assert isinstance(method, SendMessage) and expected in method.text
-        assert method.reply_markup.inline_keyboard[0][0].callback_data == action
         if not archived and saved != "hidden":
             assert [b.callback_data for row in method.reply_markup.inline_keyboard for b in row] == [
-                action, "campaign_prices", "campaign_home",
+                f"ad_create:{product}:{draft['code']}", "campaign_prices", "campaign_home",
             ]
+        else:
+            assert method.reply_markup.inline_keyboard[0][0].callback_data == action
 
     try:
         await context.set_data(before)
@@ -1283,6 +1315,25 @@ async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
         row = next(item for item in report.json()["items"] if item["code"] == draft["code"])
         assert row["unique_starts"] == (0 if archived else 1)
         assert row["approved_orders"] == row["paid_orders"] == 0
+        assert row["unique_create_clicks"] == 0
+        if saved == "fsm" and product == "menu":
+            for update_id in (4, 5):
+                sent.clear()
+                await dispatcher.feed_update(bot, Update.model_validate({
+                    "update_id": update_id,
+                    "callback_query": {
+                        "id": str(update_id), "from": {"id": visitor, "is_bot": False, "first_name": "Visitor"},
+                        "chat_instance": "test", "data": f"ad_create:menu:{draft['code']}",
+                        "message": {"message_id": 2, "date": 1700000000, "chat": {"id": visitor, "type": "private"}},
+                    },
+                }))
+                # The existing customer flow still asks for a contact, not a payment.
+                assert isinstance(sent[0], SendMessage) and "Поделитесь" in sent[0].text
+                assert isinstance(sent[1], AnswerCallbackQuery)
+            report = await crm.client.get(endpoint, headers=signed())
+            row = next(item for item in report.json()["items"] if item["code"] == draft["code"])
+            assert row["unique_starts"] == row["unique_create_clicks"] == 1
+            assert row["approved_orders"] == row["paid_orders"] == 0
         async with crm.factory() as session:
             assert await session.scalar(select(func.count()).select_from(Customer)) == (1 if saved == "profile" else 0)
             assert await session.scalar(select(func.count()).select_from(Menu)) == 0
