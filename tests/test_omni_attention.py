@@ -1,0 +1,84 @@
+"""Read-only operational counters, never order or contact details."""
+import hashlib
+import hmac
+import time
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from pydantic import SecretStr
+
+from app.crm import omni_attention as report
+from app.database.models import Customer, Language, Menu, MenuStatus, WayForPayPayment
+from test_mini_crm import crm  # noqa: F401
+
+KEY = "ab" * 32
+
+
+def headers(age=0, domain=report.DOMAIN):
+    stamp = str(int(time.time()) - age)
+    body = f"{domain}.{stamp}.GET.{report.PATH}".encode()
+    return {"X-Omni-Timestamp": stamp, "X-Omni-Signature": hmac.new(KEY.encode(), body, hashlib.sha256).hexdigest()}
+
+
+def configure(fixture, monkeypatch):
+    settings = SimpleNamespace(omni_fleet_ingest_secret=SecretStr(KEY), omni_fleet_bot_key="food_porn",
+                               omni_fleet_crm_url="https://omnifactory.up.railway.app")
+    monkeypatch.setattr(report, "get_settings", lambda: settings)
+    monkeypatch.setattr(report, "async_session_maker", fixture.factory)
+    return settings
+
+
+@pytest.mark.asyncio
+async def test_attention_endpoint_rejects_missing_stale_and_wrong_purpose(crm, monkeypatch):  # noqa: F811
+    config = configure(crm, monkeypatch)
+    assert (await crm.client.get(report.PATH)).status_code == 403
+    assert (await crm.client.get(report.PATH, headers=headers(age=61))).status_code == 403
+    assert (await crm.client.get(report.PATH, headers=headers(domain="fleet-read"))).status_code == 403
+    assert (await crm.client.get(report.PATH + "?ignored=1", headers=headers())).status_code == 403
+    assert (await crm.client.post(report.PATH, headers=headers())).status_code == 405
+    assert (await crm.client.get(report.PATH, headers=headers())).status_code == 503  # missing ledger is not zero
+    config.omni_fleet_crm_url = "https://unrelated.invalid"
+    assert (await crm.client.get(report.PATH, headers=headers())).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_counts_never_disclose_customers_and_ignore_test_or_already_sent(crm, monkeypatch):  # noqa: F811
+    configure(crm, monkeypatch)
+    now = datetime.now(UTC)
+    old = now - timedelta(minutes=20)
+    async with crm.engine.begin() as conn:
+        await conn.exec_driver_sql(
+            "CREATE TABLE little_legend_production_effects "
+            "(story_id INTEGER, kind TEXT, status TEXT, updated_at DATETIME)"
+        )
+        await conn.exec_driver_sql(
+            "INSERT INTO little_legend_production_effects VALUES "
+            "(1,'telegram_pdf','uncertain',?), (1,'telegram_pdf','uncertain',?), "
+            "(2,'telegram_pdf','confirmed',?), (3,'telegram_pdf','dispatched',?)",
+            (old, old, old, now),
+        )
+    async with crm.factory() as db:
+        db.add(Customer(id=1, telegram_user_id=777, name="Private Person", phone="+380000", country="test", city="test", language=Language.UK))
+        await db.flush()
+        for idx, reference, test_mode, sent in (
+            (1, "private-ref", False, None), (2, "test-ref", True, None), (3, "sent-ref", False, now),
+            (4, "old-ref", False, None),
+        ):
+            db.add(Menu(id=idx, customer_id=1, status=MenuStatus.FAILED.value if idx == 1 else "paid",
+                        is_paid=True, payment_system="wayforpay",
+                        payment_id=reference if idx != 4 else "replaced-ref", error_message="private error text"))
+            db.add(WayForPayPayment(telegram_user_id=777, product="menu", reference_id=str(idx),
+                                    order_reference=reference, checkout_token=reference, amount=Decimal(200),
+                                    currency="UAH", description="private payment memo", status="approved",
+                                    test_mode=test_mode, paid_at=old, delivery_due_at=old, delivery_sent_at=sent))
+        await db.commit()
+    out = await crm.client.get(report.PATH, headers=headers())
+    assert out.status_code == 200, out.text
+    assert out.headers["cache-control"] == "private, no-store"
+    assert out.json()["counts"] == {
+        "wayforpay_overdue": 1, "menu_failed_7d": 1, "gift_delivery_error": 0, "book_delivery_review": 1,
+    }
+    for private in ("Private Person", "private error text", "private-ref", "private payment memo"):
+        assert private not in out.text

@@ -16,6 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import get_settings
 from app.crm.models import initialize_schema
+from app.crm.omni_attention import router as omni_attention_router
 from app.crm.omni_finance import router as omni_finance_router
 from app.crm.router import router as crm_router
 from app.crm.service import load_runtime_settings
@@ -223,6 +224,7 @@ app.add_middleware(
 )
 app.include_router(crm_router)
 app.include_router(omni_finance_router)
+app.include_router(omni_attention_router)
 auth_backend = AdminAuth(secret_key=SESSION_SECRET)
 # The parent app owns the session, shared by /admin and /crm.
 auth_backend.middlewares = []
