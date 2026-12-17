@@ -1664,3 +1664,196 @@ async def test_product_catalog_is_the_single_price_source_for_crm_and_bot(crm):
             "<b>Коллаж + видео</b>\n130 ⭐ · 299.00 грн · 9.00 USD\n\n"
             "<b>Детская книга (PDF)</b>\n250 ⭐ · 500.00 грн · 10.00 USD"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt_delivery", (False, True))
+async def test_collage_campaign_through_stars_delivery_and_report(crm, monkeypatch, tmp_path, interrupt_delivery):
+    """Exercise actual Telegram routing, disk I/O and Mini CRM; no network or generation provider."""
+    from io import BytesIO
+    from pathlib import Path
+    from zipfile import ZipFile
+
+    from aiogram import Bot, Dispatcher
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import (
+        AnswerPreCheckoutQuery,
+        CreateInvoiceLink,
+        GetFile,
+        SendDocument,
+        SendMessage,
+        SendPhoto,
+    )
+    from aiogram.types import Update
+    from PIL import Image
+
+    from app.bot.handlers import stars, wallpaper
+    from app.bot.states.wallpaper import WallpaperStates
+    from app.crm import ad_drafts
+    from app.services.stars import parse_payload
+
+    bot_name = "MenuDishesForLove_bot"
+    visitor = 63
+    config = crm.settings.model_copy(update={
+        "storage_root": tmp_path / "volume", "gift_unified_checkout_enabled": False,
+        "gift_price_stars": 5, "usd_exchange_rate": 40, "wayforpay_test_mode": False,
+        "wayforpay_merchant_account": "", "portmone_test_mode": False,
+        "print_poster_width_mm": 30, "print_poster_height_mm": 40, "print_dpi": 72,
+    })
+    for module in (start, wallpaper, stars):
+        monkeypatch.setattr(module, "get_settings", lambda: config)
+    monkeypatch.setattr(stars, "async_session_maker", crm.factory)
+    monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value=bot_name))
+    endpoint = "/crm/api/ads/drafts"
+    draft_response = await crm.client.post(endpoint, headers=signed(), json={
+        "title": "Synthetic collage smoke", "product": "gift", "channel": "instagram",
+    })
+    assert draft_response.status_code == 201
+    draft = draft_response.json()
+    generated = []
+    outbound = []
+    fail_once = interrupt_delivery
+    uploaded = BytesIO()
+    Image.new("RGB", (360, 480), "#6a1d30").save(uploaded, "JPEG")
+
+    class Planner:
+        def __init__(self, settings):
+            pass
+
+        async def plan(self, *, photos, goals, lang):
+            assert len(photos) == 1 and len(goals) == 5 and lang == "ru"
+            return SimpleNamespace(assignments=(0,) * 5, scenes=("a",) * 5, ai_cost_usd=Decimal("0.01"))
+
+    class Renderer:
+        total_cost_usd = Decimal("0.40")
+
+        def __init__(self, *, output_dir, model, quality):
+            self.output_dir = output_dir
+
+        async def generate_goal_story(self, **kwargs):
+            generated.append(kwargs)
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            output = {}
+            for name, size in (("mobile", (108, 192)), ("desktop", (192, 108))):
+                output[name] = self.output_dir / f"{name}.png"
+                Image.new("RGB", size, "#6a1d30").save(output[name])
+            return output
+
+    async def download(_bot, file, *, destination):
+        destination.write(uploaded.getvalue())
+
+    async def send(_bot, method, **kwargs):
+        nonlocal fail_once
+        if isinstance(method, GetFile):
+            return SimpleNamespace(file_path="fixture.jpg")
+        if isinstance(method, SendDocument) and fail_once:
+            fail_once = False
+            raise TelegramBadRequest(method=method, message="simulated interrupted file delivery")
+        outbound.append(method)
+        if isinstance(method, CreateInvoiceLink):
+            return "https://example.invalid/synthetic-stars-invoice"
+        if isinstance(method, SendMessage):
+            return SimpleNamespace(message_id=321, delete=AsyncMock())
+
+    monkeypatch.setattr(wallpaper, "GoalScenePlanner", Planner)
+    monkeypatch.setattr(wallpaper, "ReplicateVisionBoardRenderer", Renderer)
+    monkeypatch.setattr(Bot, "__call__", send)
+    monkeypatch.setattr(Bot, "download", download)
+
+    include_routers = Dispatcher.include_routers
+
+    def isolated_include(dispatcher, *routers):
+        for child in routers:
+            monkeypatch.setattr(child, "_parent_router", None)
+        return include_routers(dispatcher, *routers)
+
+    monkeypatch.setattr(Dispatcher, "include_routers", isolated_include)
+    bot = Bot("12345:dummy")
+    dispatcher = main.create_dispatcher(config, SimpleNamespace(session_factory=crm.factory), object())
+    context = dispatcher.fsm.get_context(bot=bot, chat_id=visitor, user_id=visitor)
+    counter = 0
+    user = {"id": visitor, "is_bot": False, "first_name": "Synthetic", "language_code": "ru"}
+    chat = {"id": visitor, "type": "private"}
+
+    async def dispatch(**events):
+        nonlocal counter
+        counter += 1
+        outbound.clear()
+        await dispatcher.feed_update(bot, Update.model_validate({"update_id": counter, **events}))
+
+    async def message(**fields):
+        await dispatch(message={"date": 1700000000, "message_id": counter + 1, "chat": chat, "from": user, **fields})
+
+    async def press(button):
+        await dispatch(callback_query={
+            "id": str(counter + 1), "from": user, "chat_instance": "fixture", "data": button,
+            "message": {"date": 1700000000, "message_id": counter + 1, "chat": chat},
+        })
+
+    def buttons():
+        return [
+            button.callback_data
+            for call in outbound if isinstance(call, (SendMessage, SendPhoto))
+            and hasattr(call.reply_markup, "inline_keyboard")
+            for row in call.reply_markup.inline_keyboard for button in row if button.callback_data is not None
+        ]
+
+    async def stats():
+        response = await crm.client.get(endpoint, headers=signed())
+        assert response.status_code == 200
+        item = next(x for x in response.json()["items"] if x["code"] == draft["code"])
+        return tuple(item[k] for k in ("unique_starts", "unique_create_clicks", "approved_orders", "paid_orders"))
+
+    try:
+        _, _, payload = draft["link"].partition("?start=")
+        await message(text=f"/start {payload}")
+        await press(next(b for b in buttons() if b.startswith("ad_lang:ru:")))
+        await press(next(b for b in buttons() if b.startswith("ad_create:gift:")))
+        assert await context.get_state() == WallpaperStates.waiting_for_photo.state
+        assert await stats() == (1, 1, 0, 0)
+        await message(photo=[{"file_id": "fixture", "file_unique_id": "fixture", "width": 360, "height": 480}])
+        await press(next(b for b in buttons() if b == "gift_product:collage"))
+        await message(text="\n".join(("Вечер вдвоём", "Путешествие", "Новая книга", "Сад", "Встреча с друзьями")))
+        invoice = next(m for m in outbound if isinstance(m, CreateInvoiceLink))
+        ref = parse_payload(invoice.payload)
+        assert ref and invoice.currency == "XTR" and ref.stars == 5
+        assert await stats() == (1, 1, 1, 0)
+        assert len(generated) == 1
+
+        async def pre_checkout(price):
+            await dispatch(pre_checkout_query={
+                "id": str(counter + 1), "from": user, "invoice_payload": invoice.payload,
+                "currency": "XTR", "total_amount": price,
+            })
+            return next(m.ok for m in outbound if isinstance(m, AnswerPreCheckoutQuery))
+
+        assert not await pre_checkout(6)
+        assert await pre_checkout(5)
+        receipt = {
+            "currency": "XTR", "total_amount": 5, "invoice_payload": invoice.payload,
+            "telegram_payment_charge_id": "synthetic-charge", "provider_payment_charge_id": "",
+        }
+        # An already-issued order may be paid while the bot is on a different
+        # step. The receipt must not be consumed by that step's generic handler.
+        await context.set_state(WallpaperStates.waiting_for_goals)
+        await message(successful_payment=receipt)
+        if interrupt_delivery:
+            assert not any(isinstance(m, SendDocument) for m in outbound)
+            retry_button = next(b for b in buttons() if b == f"check_pay_{ref.order_id}")
+            await press(retry_button)
+        files = [Path(m.document.path) for m in outbound if isinstance(m, SendDocument)]
+        assert len(files) == 3 and {p.suffix for p in files} == {".png", ".zip"}
+        with ZipFile(next(p for p in files if p.suffix == ".zip")) as archive:
+            assert {"mobile_original.png", "desktop_original.png", "PRINT_INFO.txt"} <= set(archive.namelist())
+        assert await stats() == (1, 1, 1, 1)
+
+        await message(successful_payment=receipt)
+        assert not outbound and len(generated) == 1
+        assert await stats() == (1, 1, 1, 1)
+        async with crm.factory() as session:
+            order = await session.get(WallpaperOrder, ref.order_id)
+            assert order.paid_at is not None and order.payment_id == "synthetic-charge"
+            assert await session.scalar(select(func.count()).select_from(WallpaperOrder)) == 1
+    finally:
+        await dispatcher.fsm.close()
+        await bot.session.close()

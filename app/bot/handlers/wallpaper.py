@@ -1441,7 +1441,7 @@ async def generate_wallpapers(message: Message, state: FSMContext, settings: Set
     await state.update_data(ui_lang=lang, lang_selected=selected)
 
 
-@router.callback_query(F.data.startswith("check_pay_"))
+@router.callback_query(F.message.chat.type == "private", F.data.startswith("check_pay_"))
 async def verify_wallpaper_payment(callback: CallbackQuery, settings: Settings,
                                    session_factory: async_sessionmaker[AsyncSession],
                                    state: FSMContext) -> None:
@@ -1482,28 +1482,34 @@ async def verify_wallpaper_payment(callback: CallbackQuery, settings: Settings,
             await repo.mark_paid(order, verified.payment_id)
         await callback.answer(text_for(lang, "Оплату підтверджено!",
                                        "Оплата подтверждена!", "Payment confirmed!"))
-        await _send_full(callback.message, mobile, desktop, lang)
-        try:
-            archive = await asyncio.to_thread(
-                create_print_bundle, order.id, mobile, desktop,
-                width_mm=settings.print_poster_width_mm,
-                height_mm=settings.print_poster_height_mm,
-                dpi=settings.print_dpi,
-            )
-            await callback.message.answer_document(FSInputFile(str(archive)), caption=text_for(lang,
-                                                                                               "Архів для друкарні 💛 Усередині постер, PDF, оригінали й параметри друку. "
-                                                                                               "Перед великим тиражем попросіть пробний друк.",
-                                                                                               "Архив для типографии 💛 Внутри постер, PDF, оригиналы и параметры печати. "
-                                                                                               "Перед большим тиражом попросите пробную печать.",
-                                                                                               "Print archive 💛 Contains the poster, PDF, originals and print details. "
-                                                                                               "Please request a proof before a large run."))
-        except Exception:
-            logger.exception("Could not deliver print bundle for paid order %s", order.id)
-            await callback.message.answer(text_for(lang,
-                                                   "Оплату підтверджено, зображення надіслано. Архів ще не готовий; повторіть перевірку пізніше.",
-                                                   "Оплата подтверждена, изображения отправлены. Архив ещё не готов; повторите проверку позже.",
-                                                   "Payment confirmed and images sent. The print archive is not ready; check again later."))
+    await send_paid_wallpaper_files(callback.message, order_id, mobile, desktop, settings, lang)
 
+
+async def send_paid_wallpaper_files(
+    message: Message, order_id: int, mobile: Path, desktop: Path, settings: Settings, lang: str,
+) -> None:
+    """Send saved paid files in Telegram, never render the product again."""
+    await _send_full(message, mobile, desktop, lang)
+    try:
+        archive = await asyncio.to_thread(
+            create_print_bundle, order_id, mobile, desktop,
+            width_mm=settings.print_poster_width_mm,
+            height_mm=settings.print_poster_height_mm,
+            dpi=settings.print_dpi,
+        )
+        await message.answer_document(FSInputFile(str(archive)), caption=text_for(lang,
+                                                                                           "Архів для друкарні 💛 Усередині постер, PDF, оригінали й параметри друку. "
+                                                                                           "Перед великим тиражем попросіть пробний друк.",
+                                                                                           "Архив для типографии 💛 Внутри постер, PDF, оригиналы и параметры печати. "
+                                                                                           "Перед большим тиражом попросите пробную печать.",
+                                                                                           "Print archive 💛 Contains the poster, PDF, originals and print details. "
+                                                                                           "Please request a proof before a large run."))
+    except Exception:
+        logger.exception("Could not deliver print bundle for paid order %s", order_id)
+        await message.answer(text_for(lang,
+                                               "Оплату підтверджено, зображення надіслано. Архів ще не готовий; повторіть перевірку пізніше.",
+                                               "Оплата подтверждена, изображения отправлены. Архив ещё не готов; повторите проверку позже.",
+                                               "Payment confirmed and images sent. The print archive is not ready; check again later."))
 
 @router.callback_query(F.data == "order_print_poster")
 async def process_print_order(callback: CallbackQuery) -> None:

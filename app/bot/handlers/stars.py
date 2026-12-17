@@ -6,10 +6,17 @@ from pathlib import Path
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import FSInputFile, Message, PreCheckoutQuery
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    PreCheckoutQuery,
+)
 
+from app.bot.handlers.wallpaper import language_for, send_paid_wallpaper_files, text_for
 from app.config import get_settings
-from app.database.models import FileKind, Menu
+from app.database.models import FileKind, Menu, WallpaperOrder
 from app.database.session import async_session_maker
 from app.services.stars import parse_payload, payment_is_available, record_payment
 from app.services.video_story_render import (
@@ -113,7 +120,36 @@ async def stars_success(message: Message) -> None:
                         _write_job(ref.owner_id, folder.name, job)
                 except Exception:
                     logger.exception("Could not update Mini App job %s", folder.name)
-        await message.answer("Оплата Stars подтверждена. Ваш подарок и файлы для печати открыты 💛")
+        if message.chat.type != "private" or message.chat.id != ref.owner_id:
+            return
+        settings = get_settings()
+        lang = language_for(message.from_user)
+        try:
+            async with async_session_maker() as session:
+                order = await session.get(WallpaperOrder, ref.order_id)
+                if order is None or order.telegram_user_id != ref.owner_id or not order.paid:
+                    return
+                is_telegram_order = order.source_channel == "telegram"
+                mobile, desktop = Path(order.mobile_path), Path(order.desktop_path)
+            if not is_telegram_order:
+                await message.answer("Оплата Stars подтверждена. Ваш подарок открыт в Мастерской 💛")
+                return
+            if not mobile.is_file() or not desktop.is_file():
+                raise FileNotFoundError("Paid collage file unavailable")
+            await send_paid_wallpaper_files(message, ref.order_id, mobile, desktop, settings, lang)
+        except Exception:
+            logger.exception("Could not send paid Stars collage %s", ref.order_id)
+            await message.answer(
+                text_for(
+                    lang, "Оплату підтверджено. Не сплачуйте повторно: натисніть кнопку, щоб отримати файли.",
+                    "Оплата подтверждена. Не платите повторно: нажмите кнопку, чтобы получить файлы.",
+                    "Payment confirmed. Don’t pay again: tap below to retrieve your files.",
+                ),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text=text_for(lang, "Отримати файли", "Получить файлы", "Get files"),
+                    callback_data=f"check_pay_{ref.order_id}",
+                )]]),
+            )
 
 
 @router.message(Command("paysupport"))

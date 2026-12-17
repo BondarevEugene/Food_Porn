@@ -135,5 +135,6 @@ async def record_payment(
             order.paid = True
             order.payment_id = charge_id
             order.payment_system = "telegram_stars"
+            order.paid_at = datetime.now(UTC)
         await session.commit()
         return "new"

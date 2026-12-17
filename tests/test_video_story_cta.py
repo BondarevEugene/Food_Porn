@@ -14,7 +14,7 @@ def test_vip_delivery_always_shows_video_action():
 
 def test_paid_checkout_shows_video_action_after_payment_explanation():
     start = SOURCE.index("    if buttons is None:", SOURCE.index("async def generate_wallpapers("))
-    end = SOURCE.index('@router.callback_query(F.data.startswith("check_pay_"))', start)
+    end = SOURCE.index('async def verify_wallpaper_payment(', start)
     block = SOURCE[start:end]
     assert 'callback_data="gift_video_plans"' in block
     assert "После подтверждения оплаты" in block
