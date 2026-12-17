@@ -185,9 +185,9 @@ async def test_vip_button_in_legacy_menu_and_miniapp(crm, monkeypatch):
         get_data=AsyncMock(return_value={}), clear=AsyncMock(), update_data=AsyncMock()
     )
     monkeypatch.setattr(start, "preferred_language", AsyncMock(return_value="ru"))
-    message = SimpleNamespace(from_user=user, answer=AsyncMock(), text="🏠 Главное меню")
+    message = SimpleNamespace(from_user=user, answer=AsyncMock(), answer_photo=AsyncMock(), text="🏠 Главное меню")
     await start.cmd_start(message, state)
-    keyboard = message.answer.call_args.kwargs["reply_markup"]
+    keyboard = message.answer_photo.call_args.kwargs["reply_markup"]
     assert any(
         button.callback_data == "admin_home"
         for row in keyboard.inline_keyboard
@@ -195,7 +195,7 @@ async def test_vip_button_in_legacy_menu_and_miniapp(crm, monkeypatch):
     )
     user.username = "stranger"
     await start.cmd_start(message, state)
-    keyboard = message.answer.call_args.kwargs["reply_markup"]
+    keyboard = message.answer_photo.call_args.kwargs["reply_markup"]
     assert not any(
         button.callback_data == "admin_home"
         for row in keyboard.inline_keyboard
