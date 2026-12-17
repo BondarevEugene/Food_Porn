@@ -16,6 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import get_settings
 from app.crm.models import initialize_schema
+from app.crm.omni_finance import router as omni_finance_router
 from app.crm.router import router as crm_router
 from app.crm.service import load_runtime_settings
 from app.database.models import AppSetting, Customer, Menu, WallpaperOrder
@@ -221,6 +222,7 @@ app.add_middleware(
     max_age=7 * 24 * 3600,
 )
 app.include_router(crm_router)
+app.include_router(omni_finance_router)
 auth_backend = AdminAuth(secret_key=SESSION_SECRET)
 # The parent app owns the session, shared by /admin and /crm.
 auth_backend.middlewares = []
@@ -248,7 +250,7 @@ async def dashboard_redirect():
 @app.middleware("http")
 async def crm_response_headers(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/crm") or request.url.path.startswith("/miniapp/api/admin"):
+    if request.url.path.startswith(("/crm", "/miniapp/api/admin", "/internal/omni/v1/")):
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response
