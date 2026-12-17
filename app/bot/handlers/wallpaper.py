@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.bot.keyboards import add_wayforpay_option
 from app.bot.states.wallpaper import WallpaperStates
 from app.config import Settings, get_settings
+from app.crm.ad_drafts import attribute_collage_for_payment
 from app.crm.models import GiftPaymentReceipt, GiftPurchase
 from app.database.repositories import WallpaperOrderRepository, WayForPayPaymentRepository
 from app.services.free_access import has_free_generation_access
@@ -1373,6 +1374,7 @@ async def generate_wallpapers(message: Message, state: FSMContext, settings: Set
             raw_mobile_path=str(raw_mobile),
             raw_desktop_path=str(raw_desktop),
         )
+    await attribute_collage_for_payment(session_factory, order, settings)
     buttons = None
     if order.stars_amount:
         try:

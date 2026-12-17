@@ -95,6 +95,7 @@ class AdStart(CRMBase):
     lookup_hash: Mapped[str | None] = mapped_column(String(64))
     last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     clicked_create_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_gift_clicked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC),
     )
@@ -109,6 +110,25 @@ class AdMenuAttribution(CRMBase):
         ForeignKey("crm_ad_drafts.code", ondelete="CASCADE"), index=True,
     )
     approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AdGiftAttribution(CRMBase):
+    __tablename__ = "crm_ad_gift_attributions"
+
+    # Gift purchases are provisioned by CRM bootstrap, not the Alembic chain.
+    purchase_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    code: Mapped[str] = mapped_column(
+        ForeignKey("crm_ad_drafts.code", ondelete="CASCADE"), index=True,
+    )
+
+
+class AdCollageAttribution(CRMBase):
+    __tablename__ = "crm_ad_collage_attributions"
+
+    order_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(
+        ForeignKey("crm_ad_drafts.code", ondelete="CASCADE"), index=True,
+    )
 
 
 class CustomerNote(CRMBase):

@@ -202,6 +202,10 @@ class WayForPayService:
         ):
             return existing, self.checkout_url(existing)
 
+        if product == "gift_purchase" and not self.settings.wayforpay_test_mode:
+            from app.crm.ad_drafts import attribute_gift_checkout
+
+            await attribute_gift_checkout(session, purchase, self.settings)
         suffix = secrets.token_hex(5)
         payment = await repository.create(
             telegram_user_id=telegram_user_id,
