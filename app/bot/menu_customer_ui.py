@@ -35,6 +35,8 @@ def completed_order_keyboard(menu_id: int, language="ru") -> InlineKeyboardMarku
             text=look_text(language, "✦ Сохранить образы", "✦ Зберегти образи", "✦ Save looks"),
             callback_data=f"studio:looks:save:{menu_id}",
         )],
+        [button("recipe_library", "♡ Сохранить рецепты", "♡ Зберегти рецепти", "♡ Save recipes")],
+        [button("rate_order", "★ Оценить меню", "★ Оцінити меню", "★ Rate menu")],
         [button("repeat_order", "🔁 Повторить меню", "🔁 Повторити меню", "🔁 Repeat menu")],
         [button("resend", "📦 Получить оба PDF", "📦 Отримати обидва PDF", "📦 Get both PDFs")],
         [InlineKeyboardButton(
