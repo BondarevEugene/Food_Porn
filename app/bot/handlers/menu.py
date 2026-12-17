@@ -584,6 +584,8 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
         builder.button(text="📷 Шаг 2 · Добавить обложку",
                        callback_data=MenuAction(action="req_cover", menu_id=menu.id))
     elif not is_kids and not menu.spread_photo_path:
+        builder.button(text=text_for(str(menu.customer.language), "Використати фото обкладинки", "Использовать фото обложки", "Use cover photo"),
+                       callback_data=MenuAction(action="reuse_cover", menu_id=menu.id))
         builder.button(text="📖 Шаг 2 · Добавить разворот",
                        callback_data=MenuAction(action="req_spread", menu_id=menu.id))
     elif can_generate and menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED):
@@ -1490,6 +1492,41 @@ async def prompt_photo(
         parse_mode="HTML",
     )
     await callback.answer()
+
+
+@router.callback_query(MenuAction.filter(F.action == "reuse_cover"))
+async def reuse_cover_photo(
+    callback: CallbackQuery, callback_data: MenuAction, state: FSMContext,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        repo = MenuRepository(session)
+        menu = await repo.get(callback_data.menu_id, full=True, for_update=True)
+        if not _owned_by(menu, callback.from_user.id):
+            await callback.answer("Order not found.", show_alert=True)
+            return
+        language = str(menu.customer.language)
+        if (kids_theme(menu) or menu.is_paid
+                or menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED)
+                or not menu.cover_photo_path or menu.spread_photo_path):
+            await callback.answer(text_for(
+                language, "Фото зараз не можна використати.",
+                "Сейчас нельзя использовать это фото.", "Cannot reuse this photo now.",
+            ), show_alert=True)
+            return
+        await repo.set_photos(
+            menu.id, spread=menu.cover_photo_path,
+            spread_file_id=menu.cover_telegram_file_id,
+        )
+        menu = await repo.get(menu.id, full=True)
+    await state.set_state(None)
+    await callback.answer(text_for(
+        language, "Фото додано", "Фото добавлено", "Photo added",
+    ))
+    await callback.message.edit_text(
+        format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu),
+        parse_mode="HTML",
+    )
 
 
 @router.message(PremiumMenuStates.waiting_for_cover, F.photo)
