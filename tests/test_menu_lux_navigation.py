@@ -40,3 +40,14 @@ def test_menu_lux_progress_is_readable_and_has_real_newlines():
 def test_menu_lux_uses_existing_menu_action_contract():
     callback = MenuAction(action="menu_dish_methods", menu_id=21).pack()
     assert MenuAction.unpack(callback).menu_id == 21
+
+
+def test_menu_card_stays_compact_and_uses_chosen_language():
+    menu = _menu(dishes=18, cover=True)
+    menu.customer.language = "en"
+    text = format_premium_dashboard(menu)
+    assert "Ready: 2/3" in text
+    assert "Add a second photo" in text
+    assert "Dish 17" not in text
+    assert len(text.splitlines()) < 10
+    assert build_dashboard_kb(menu).inline_keyboard[0][0].text == "📖 Add inside photo"

@@ -524,46 +524,36 @@ def format_premium_dashboard(menu: Menu) -> str:
     spread = bool(menu.spread_photo_path)
     complete = int(count > 0) + int(cover) + int(spread)
     progress = "●" * complete + "○" * (3 - complete)
-    if not count:
-        next_step = "Напишите блюда одним сообщением, каждое с новой строки."
+    statuses = {
+        MenuStatus.COMPLETED: ("Меню створено. Файли доступні в замовленні.", "Меню создано. Файлы доступны в заказе.", "Menu created. Your files are in the order."),
+        MenuStatus.PARTIAL_SUCCESS: ("Частина файлів готова.", "Часть файлов готова.", "Some files are ready."),
+        MenuStatus.QUEUED: ("Меню в черзі. Не запускайте повторно.", "Меню поставлено в очередь. Не запускайте повторно.", "Your menu is queued. No need to start again."),
+        MenuStatus.IMAGES_READY: ("Ілюстрації готові. Збираємо меню.", "Иллюстрации готовы. Собираем меню.", "Images are ready. We’re assembling your menu."),
+        MenuStatus.WAITING_FOR_PAYMENT: ("Перегляд готовий. Перейдіть до оплати.", "Предпросмотр готов. Перейдите к оплате.", "Preview ready. Continue to payment."),
+        MenuStatus.PAID: ("Оплату підтверджено. Збираємо файли.", "Оплата подтверждена. Собираем файлы.", "Payment confirmed. We’re preparing your files."),
+        MenuStatus.SENT_TO_PRINTSHOP: ("Замовлення передано до друкарні.", "Заказ передан в типографию.", "Order sent to the print shop."),
+    }
+    if menu.status in statuses:
+        next_step = statuses[menu.status]
+    elif not count:
+        next_step = ("Напишіть страви, кожну з нового рядка.", "Напишите блюда, каждое с новой строки.", "List your dishes, one per line.")
     elif not cover:
-        next_step = "Загрузите фотографию для обложки."
+        next_step = ("Додайте фото для обкладинки.", "Добавьте фото для обложки.", "Add a cover photo.")
     elif not spread:
-        next_step = "Загрузите фотографию для разворота."
+        next_step = ("Додайте друге фото, для розвороту.", "Добавьте второе фото, для разворота.", "Add a second photo for the inside spread.")
+    elif menu.status == MenuStatus.FAILED:
+        next_step = ("Не вдалося зібрати меню. Перевірте замовлення.", "Создание не удалось. Проверьте заказ.", "We couldn’t finish the menu. Review your order.")
     else:
-        if menu.status == MenuStatus.COMPLETED:
-            next_step = "Меню создано. Готовые файлы доступны в заказе."
-        elif menu.status == MenuStatus.PARTIAL_SUCCESS:
-            next_step = "Часть файлов готова. Проверьте результат заказа."
-        elif menu.status == MenuStatus.QUEUED:
-            next_step = "Меню поставлено в очередь. Повторно запускать создание не нужно."
-        elif menu.status == MenuStatus.IMAGES_READY:
-            next_step = "Иллюстрации готовы. Ожидайте следующего этапа обработки."
-        elif menu.status == MenuStatus.WAITING_FOR_PAYMENT:
-            next_step = "Предпросмотр готов. Перейдите к оплате заказа."
-        elif menu.status == MenuStatus.PAID:
-            next_step = "Оплата подтверждена. Ожидайте готовые файлы."
-        elif menu.status == MenuStatus.SENT_TO_PRINTSHOP:
-            next_step = "Заказ передан в типографию."
-        elif menu.status == MenuStatus.FAILED:
-            next_step = "Создание не удалось. Проверьте данные и попробуйте снова."
-        else:
-            next_step = "Всё готово. Проверьте заказ и запустите создание."
-    details = [f"  • {escape_title(item.title)}" for item in menu.items if item.title != "—"]
+        next_step = ("Перевірте замовлення перед створенням.", "Проверьте заказ перед созданием.", "Review your order before creating it.")
     return "\n".join([
-        f"⚜️ <b>{meal_label(menu.meal_period, language)} · #{menu.id}</b>",
-        "<i>Персональная гастрономическая студия</i>",
+        f"🍽 <b>{escape_title(meal_label(menu.meal_period, language))} · #{menu.id}</b>",
         "",
-        f"<b>Готовность: {complete}/3</b> · {progress}",
-        f"{'✅' if count else '①'} Блюда · {count}",
-        f"{'✅' if cover else '②'} Фото обложки",
-        f"{'✅' if spread else '③'} Фото разворота",
+        f"<b>{text_for(language, 'Готовність', 'Готовность', 'Ready')}: {complete}/3</b> · {progress}",
+        f"{'✓' if count else '○'} {text_for(language, 'Страви', 'Блюда', 'Dishes')} · {count}",
+        f"{'✓' if cover else '○'} {text_for(language, 'Фото обкладинки', 'Фото обложки', 'Cover photo')}",
+        f"{'✓' if spread else '○'} {text_for(language, 'Фото розвороту', 'Фото разворота', 'Inside photo')}",
         "",
-        *([ "", "<b>Ваши блюда:</b>", *details] if details else []),
-        "",
-        f"<b>Следующий шаг:</b> {next_step}",
-        "",
-        "<i>Дополнительные варианты находятся в разделе «Изменить или дополнить».</i>",
+        f"<b>{text_for(language, *next_step)}</b>",
     ])
 
 
@@ -572,22 +562,21 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     if menu.status == MenuStatus.COMPLETED and getattr(menu, "is_paid", False):
         return completed_order_keyboard(menu.id, getattr(getattr(menu, "customer", None), "language", "ru"))
     builder = InlineKeyboardBuilder()
+    language = getattr(getattr(menu, "customer", None), "language", "ru")
+    language = getattr(language, "value", language) or "ru"
     count = sum(item.title != "—" for item in menu.items)
     is_kids = bool(kids_theme(menu))
     can_generate = _kids_ready(menu)
     if not count:
-        builder.button(text=kids_text(getattr(getattr(menu, "customer", None), "language", "ru"),
-                                      ("✍️ Додати страви", "✍️ Написать блюда", "✍️ Add dishes")) if is_kids
-                       else "✍️ Шаг 1 · Написать блюда",
+        builder.button(text=text_for(language, "✍️ Додати страви", "✍️ Написать блюда", "✍️ Add dishes"),
                        callback_data=MenuAction(action="bulk_items", menu_id=menu.id))
     elif not is_kids and not menu.cover_photo_path:
-        builder.button(text="📷 Шаг 2 · Добавить обложку",
+        builder.button(text=text_for(language, "📷 Додати фото обкладинки", "📷 Добавить фото обложки", "📷 Add cover photo"),
                        callback_data=MenuAction(action="req_cover", menu_id=menu.id))
     elif not is_kids and not menu.spread_photo_path:
-        builder.button(text="📖 Шаг 2 · Добавить разворот",
+        builder.button(text=text_for(language, "📖 Додати фото розвороту", "📖 Добавить фото разворота", "📖 Add inside photo"),
                        callback_data=MenuAction(action="req_spread", menu_id=menu.id))
     elif can_generate and menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED):
-        language = str(getattr(getattr(menu, "customer", None), "language", "ru"))
         builder.button(
             text=text_for(language, "🔎 Перевірити замовлення", "🔎 Проверить заказ", "🔎 Review order"),
             callback_data=MenuAction(action="review_order", menu_id=menu.id),
@@ -595,13 +584,13 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     if getattr(menu, "is_paid", False) and menu.status in (
         MenuStatus.PAID, MenuStatus.PARTIAL_SUCCESS, MenuStatus.COMPLETED, MenuStatus.FAILED,
     ):
-        builder.button(text="📩 Получить готовые файлы",
+        builder.button(text=text_for(language, "📩 Отримати файли", "📩 Получить готовые файлы", "📩 Get your files"),
                        callback_data=MenuAction(action="resend", menu_id=menu.id))
-    builder.button(text="⚙️ Изменить или дополнить",
+    builder.button(text=text_for(language, "⚙️ Змінити замовлення", "⚙️ Изменить заказ", "⚙️ Edit order"),
                    callback_data=MenuAction(action="menu_more", menu_id=menu.id))
-    builder.button(text="ℹ️ Что нужно для генерации",
+    builder.button(text=text_for(language, "ℹ️ Що знадобиться", "ℹ️ Что понадобится", "ℹ️ What you’ll need"),
                    callback_data=MenuAction(action="requirements", menu_id=menu.id))
-    builder.button(text="⬅️ Назад", callback_data="prod_food_porn")
+    builder.button(text=text_for(language, "⬅️ Назад", "⬅️ Назад", "⬅️ Back"), callback_data="prod_food_porn")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -1332,13 +1321,19 @@ async def apply_cuisine(
             entries=[(entry.meal_slot, entry.title, entry.category) for entry in entries],
         )
         menu = await repo.get(stable_menu_id, full=True)
+    selection_title = text_for(language, "Страви в добірці", "Блюда в подборке", "Selected dishes")
+    selection = "\n".join("• " + escape_title(entry.title) for entry in entries)
+    hint = text_for(
+        language,
+        "Страви можна змінити перед створенням меню.",
+        "Блюда можно изменить перед созданием меню.",
+        "You can change the dishes before creating your menu.",
+    )
     await callback.message.edit_text(
-        "✅ " + format_premium_dashboard(menu)
-        + "\n\n<i>Состав предложен автоматически. "
-        "При необходимости измените блюда вручную до генерации.</i>",
+        f"{format_premium_dashboard(menu)}\n\n<b>{selection_title}</b>\n{selection}\n\n<i>{hint}</i>",
         reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
     )
-    await callback.answer("Подборка добавлена. Можно редактировать.")
+    await callback.answer(text_for(language, "Добірку додано", "Подборка добавлена", "Selection added"))
 
 
 @router.callback_query(MenuAction.filter(F.action.in_(["edit_plan", "edit_category", "bulk_items"])))

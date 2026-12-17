@@ -7,7 +7,6 @@ Module: Start & Onboarding Handlers (Dual Product Ecosystem with Back Navigation
 
 import asyncio
 import logging
-from html import escape
 from pathlib import Path
 
 from aiogram import F, Router
@@ -199,7 +198,7 @@ def get_products_menu_keyboard(
     user_id: int | None = None, lang: str = "uk", *, is_admin: bool = False
 ) -> InlineKeyboardMarkup:
     """Головне меню вибору продуктів екосистеми."""
-    # Product decisions first; service actions are a separate level.
+    # Keep product choices distinct from examples and account actions.
     buttons = [
         [InlineKeyboardButton(
             text=text_for(lang, "🍽 Створити меню", "🍽 Создать меню", "🍽 Create a menu"),
@@ -214,13 +213,16 @@ def get_products_menu_keyboard(
             callback_data="prod_little_legend",
         )],
         [InlineKeyboardButton(
-            text=text_for(lang, "📦 Мої замовлення", "📦 Мои заказы", "📦 My orders"),
-            callback_data="home_orders",
+            text=text_for(lang, "🖼 Подивитися приклади", "🖼 Посмотреть примеры", "🖼 See examples"),
+            callback_data="home_examples",
         )],
-        [InlineKeyboardButton(
-            text=text_for(lang, "💳 Ціни", "💳 Цены", "💳 Prices"),
-            callback_data="home_prices",
-        )],
+        [
+            InlineKeyboardButton(
+                text=text_for(lang, "📦 Мої замовлення", "📦 Мои заказы", "📦 My orders"),
+                callback_data="home_orders",
+            ),
+            InlineKeyboardButton(text=text_for(lang, "💳 Ціни", "💳 Цены", "💳 Prices"), callback_data="home_prices"),
+        ],
         [InlineKeyboardButton(
             text=text_for(lang, "⚙️ Допомога та налаштування", "⚙️ Помощь и настройки", "⚙️ Help & settings"),
             callback_data="home_services",
@@ -228,7 +230,8 @@ def get_products_menu_keyboard(
     ]
     if is_admin or user_id in get_settings().admin_telegram_ids:
         buttons.append(
-            [InlineKeyboardButton(text="👑 Панель керування (Адмін)", callback_data="admin_home")]
+            [InlineKeyboardButton(text=text_for(lang, "👑 Панель керування", "👑 Панель управления", "👑 Admin panel"),
+                                  callback_data="admin_home")]
         )
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -249,8 +252,11 @@ async def get_user_products_menu_keyboard(user: object, lang: str = "uk") -> Inl
         "prod_manifestation": "gift",
         "prod_little_legend": "little_legend",
     }
+    has_examples = access["menu"] or access["gift"]
     rows = []
     for row in keyboard.inline_keyboard:
+        if row[0].callback_data == "home_examples" and not has_examples:
+            continue
         product = mapping.get(row[0].callback_data)
         if product:
             mode = modes[product]
@@ -260,6 +266,48 @@ async def get_user_products_menu_keyboard(user: object, lang: str = "uk") -> Inl
                 row[0].text += " · 🧪 TEST"
         rows.append(row)
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+
+def _storefront_text(lang: str, keyboard: InlineKeyboardMarkup) -> str:
+    visible = {button.callback_data for row in keyboard.inline_keyboard for button in row}
+    lines = [text_for(lang, "<b>Подарунки з вашою історією</b>", "<b>Подарки с вашей историей</b>",
+                      "<b>Gifts with your story</b>")]
+    if "prod_food_porn" in visible:
+        lines.append(text_for(
+            lang, "🍽 <b>Меню</b> · сніданок або вечеря: PDF, рецепти й список покупок.",
+            "🍽 <b>Меню</b> · завтрак или ужин: PDF, рецепты и список покупок.",
+            "🍽 <b>Menu</b> · breakfast or dinner: PDF, recipes and a shopping list.",
+        ))
+    if "prod_manifestation" in visible:
+        lines.append(text_for(
+            lang, "🎁 <b>Подарунок</b> · колаж із ваших фото та бажань.",
+            "🎁 <b>Подарок</b> · коллаж из ваших фото и желаний.",
+            "🎁 <b>Gift</b> · a collage of your photos and wishes.",
+        ))
+    if "prod_little_legend" in visible:
+        lines.append(text_for(
+            lang, "📚 <b>Книга</b> · ілюстрована казка, у якій дитина — головний герой.",
+            "📚 <b>Книга</b> · иллюстрированная сказка, в которой ребёнок — главный герой.",
+            "📚 <b>Book</b> · an illustrated story starring your child.",
+        ))
+    if "home_examples" in visible:
+        lines.append(text_for(lang, "Приклади можна переглянути без замовлення.",
+                              "Примеры можно посмотреть без заказа.", "See examples without placing an order."))
+    return "\n\n".join(lines)
+
+
+async def _send_storefront(message: Message, user: object, lang: str, *, edit: bool = False) -> None:
+    keyboard = await get_user_products_menu_keyboard(user, lang)
+    copy = _storefront_text(lang, keyboard)
+    if edit:
+        try:
+            await message.edit_text(copy, reply_markup=keyboard, parse_mode="HTML")
+            return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+    await message.answer(copy, reply_markup=keyboard, parse_mode="HTML")
 
 
 def language_menu() -> InlineKeyboardMarkup:
@@ -294,29 +342,32 @@ async def _start_language_choice(message: Message, state: FSMContext) -> None:
     )
 )
 async def cmd_start(message: Message, state: FSMContext) -> None:
-    if (getattr(message, "text", "") or "").strip() == "/start":
-        await _start_language_choice(message, state)
+    if message.from_user is None:
         return
-    selected = (await state.get_data()).get("lang_selected", False)
-    lang = await preferred_language(message.from_user, state)
+    data = await state.get_data()
+    selected = data.get("lang_selected", False)
+    is_start = (getattr(message, "text", "") or "").strip() == "/start"
+    if is_start:
+        if getattr(getattr(message, "chat", None), "type", "private") != "private":
+            await _start_language_choice(message, state)
+            return
+        lang = data.get("ui_lang") if selected else None
+        if lang not in {"uk", "ru", "en"}:
+            async with async_session_maker() as session:
+                customer = await CustomerRepository(session).by_telegram_id(message.from_user.id)
+            lang = customer.language.value if customer else None
+        if lang not in {"uk", "ru", "en"}:
+            await _start_language_choice(message, state)
+            return
+        selected = True
+    else:
+        lang = await preferred_language(message.from_user, state)
     await state.clear()
     await state.update_data(ui_lang=lang, lang_selected=selected)
-    name = escape((message.from_user.first_name or "") if message.from_user else "")
-    await message.answer(
-        text_for(
-            lang,
-            f"Привіт, {name}! 💛 Допоможу візуалізувати п’ять ваших бажань у подарунку для близької людини. Потрібні фото та 5 цілей. Або оберіть гастрономічний сет.",
-            f"Привет, {name}! 💛 Помогу визуализировать пять ваших желаний в подарке для близкого человека. Нужны фото и 5 целей. Или выберите гастрономический сет.",
-            f"Hi, {name}! 💛 Let's visualize five of your wishes as a gift for someone special. Send photos and 5 goals, or choose a food menu.",
-        ),
-        reply_markup=ReplyKeyboardRemove(),
-    )
-    await message.answer(
-        text_for(
-            lang, "Чим порадуємо сьогодні?", "Чем порадуем сегодня?", "What shall we create today?"
-        ),
-        reply_markup=await get_user_products_menu_keyboard(message.from_user, lang),
-    )
+    if data.get("pending_food") or not is_start:
+        await message.answer(text_for(lang, "🏠 Головне меню", "🏠 Главное меню", "🏠 Main menu"),
+                             reply_markup=ReplyKeyboardRemove())
+    await _send_storefront(message, message.from_user, lang)
 
 
 @router.callback_query(F.data == "back_to_products")
@@ -325,24 +376,7 @@ async def callback_back_to_products(callback: CallbackQuery, state: FSMContext) 
     lang = await preferred_language(callback.from_user, state)
     await state.clear()
     await state.update_data(ui_lang=lang, lang_selected=selected)
-    text = text_for(
-        lang,
-        "Оберіть подарунок або меню:",
-        "Выберите подарок или меню:",
-        "Choose a gift or a menu:",
-    )
-    try:
-        await callback.message.edit_text(
-            text,
-            reply_markup=await get_user_products_menu_keyboard(callback.from_user, lang),
-            parse_mode="HTML",
-        )
-    except Exception:
-        await callback.message.answer(
-            text,
-            reply_markup=await get_user_products_menu_keyboard(callback.from_user, lang),
-            parse_mode="HTML",
-        )
+    await _send_storefront(callback.message, callback.from_user, lang, edit=True)
     await callback.answer()
 
 
@@ -364,15 +398,7 @@ async def set_ui_language(callback: CallbackQuery, state: FSMContext) -> None:
         if customer:
             customer.language = Language(lang)
             await session.commit()
-    await callback.message.answer(
-        text_for(
-            lang,
-            "Готово 💛 Оберіть подарунок:",
-            "Готово 💛 Выберите подарок:",
-            "All set 💛 Choose a gift:",
-        ),
-        reply_markup=await get_user_products_menu_keyboard(callback.from_user, lang),
-    )
+    await _send_storefront(callback.message, callback.from_user, lang)
     await callback.answer()
 
 
@@ -440,6 +466,45 @@ async def home_services(callback: CallbackQuery, state: FSMContext) -> None:
         parse_mode="HTML",
     )
     await callback.answer()
+
+
+@router.callback_query(F.data == "home_examples")
+async def show_storefront_examples(callback: CallbackQuery, state: FSMContext) -> None:
+    lang = await preferred_language(callback.from_user, state)
+    await callback.answer()
+    home = await get_user_products_menu_keyboard(callback.from_user, lang)
+    visible = {button.callback_data for row in home.inline_keyboard for button in row}
+    choices = [
+        ("prod_food_porn", "menu", ("🍽 Меню", "🍽 Меню", "🍽 Menu")),
+        ("prod_manifestation", "gift", ("🎁 Колаж", "🎁 Коллаж", "🎁 Collage")),
+    ]
+    visible_choices = [(product, label) for action, product, label in choices if action in visible]
+    rows = [
+        [InlineKeyboardButton(text=text_for(lang, *label), callback_data=f"help_demo:{product}")]
+        for product, label in visible_choices
+    ]
+    pictures = [
+        (path, text_for(lang, *label)) for product, label in visible_choices
+        if (path := product_help.ASSETS / f"{product}.jpg").is_file()
+    ]
+    try:
+        if len(pictures) == 2:
+            await callback.message.answer_media_group(media=[
+                InputMediaPhoto(media=FSInputFile(path), caption=label) for path, label in pictures
+            ])
+        elif pictures:
+            path, label = pictures[0]
+            await callback.message.answer_photo(FSInputFile(path), caption=label)
+    except TelegramBadRequest:
+        logging.getLogger(__name__).warning("Telegram rejected storefront examples")
+    copy = text_for(lang, "<b>Готові приклади</b>\nОберіть продукт, щоб побачити більше й дізнатися, як замовити.",
+                    "<b>Готовые примеры</b>\nВыберите продукт, чтобы увидеть больше и узнать, как заказать.",
+                    "<b>Finished examples</b>\nChoose a product for more examples and ordering steps.") if rows else text_for(
+        lang, "Прикладів поки немає.", "Примеров пока нет.", "No examples available yet.",
+    )
+    rows.append([InlineKeyboardButton(text=text_for(lang, "⬅️ На головну", "⬅️ На главную", "⬅️ Home"),
+                                      callback_data="back_to_products")])
+    await callback.message.answer(copy, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
 
 
 @router.callback_query(F.data.in_({"home_instruction", "home_faq"}))
@@ -642,10 +707,7 @@ async def receive_contact(
 
     text = text_for(lang, "Мову встановлено 💛", "Язык установлен 💛", "Language selected 💛")
     await message.answer(text, parse_mode="HTML", reply_markup=ReplyKeyboardRemove())
-    await message.answer(
-        text_for(lang, "Оберіть подарунок:", "Выберите подарок:", "Choose a gift:"),
-        reply_markup=await get_user_products_menu_keyboard(message.from_user, lang),
-    )
+    await _send_storefront(message, message.from_user, lang)
 
 
 @router.callback_query(F.data == "prod_manifestation")
@@ -668,10 +730,7 @@ async def cancel_wallpaper_flow(message: Message, state: FSMContext) -> None:
     lang = await preferred_language(message.from_user, state)
     await state.clear()
     await state.update_data(ui_lang=lang, lang_selected=selected)
-    await message.answer(
-        text_for(lang, "Головне меню 💛", "Главное меню 💛", "Main menu 💛"),
-        reply_markup=await get_user_products_menu_keyboard(message.from_user, lang),
-    )
+    await _send_storefront(message, message.from_user, lang)
 
 
 @router.callback_query(F.data == "prod_food_porn")
