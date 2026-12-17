@@ -1142,13 +1142,116 @@ async def test_ad_start_keeps_regular_onboarding_even_when_tracking_fails(crm, m
         from_user=SimpleNamespace(id=63),
         answer=AsyncMock(),
     )
-    state = SimpleNamespace(clear=AsyncMock())
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"pending_food": True}), clear=AsyncMock())
     bad_database = AsyncMock(side_effect=TimeoutError)
     monkeypatch.setattr(start, "record_start", bad_database)
     await start.open_ad_link(message, state)
     assert bad_database.await_args.args[1:3] == ("abcdefghijklmnop", 63)
-    state.clear.assert_awaited_once()
+    state.clear.assert_not_awaited()
     assert "Language" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "archived", "expected"),
+    [
+        ("fsm", False, "Завтрак как в ресторане"),
+        ("profile", False, "A restaurant-style breakfast"),
+        ("first_visit", False, "Language"),
+        ("fsm", True, "Завтрак как в ресторане"),
+    ],
+)
+async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
+    crm, monkeypatch, saved, archived, expected,
+):
+    from aiogram import Bot, Dispatcher
+    from aiogram.methods import SendMessage, SendPhoto
+    from aiogram.types import Update, User
+
+    from app.crm import ad_drafts
+
+    bot_name = "MenuDishesForLove_bot"
+    monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value=bot_name))
+    endpoint = "/crm/api/ads/drafts"
+    response = await crm.client.post(
+        endpoint, headers=signed(),
+        json={"title": "Test campaign", "product": "menu", "channel": "instagram"},
+    )
+    assert response.status_code == 201
+    draft = response.json()
+    if archived:
+        assert (await crm.client.post(f"{endpoint}/{draft['code']}/archive", headers=signed())).status_code == 200
+
+    visitor = 63
+    if saved == "profile":
+        async with crm.factory() as session:
+            session.add(Customer(
+                telegram_user_id=visitor, name="Profile", phone="+380000", language=Language.EN,
+                country="Ukraine", city="Kyiv",
+            ))
+            await session.commit()
+
+    bot = Bot("12345:dummy")
+    sent = []
+
+    async def capture(self, method, **kwargs):
+        sent.append(method)
+
+    monkeypatch.setattr(Bot, "__call__", capture)
+    monkeypatch.setattr(Bot, "me", AsyncMock(return_value=User(
+        id=12345, is_bot=True, first_name="Test", username=bot_name,
+    )))
+    # Production attaches module-level routers once. Restore their parent
+    # between parametrized dispatchers and between independent tests.
+    include_routers = Dispatcher.include_routers
+
+    def isolated_include(dispatcher, *routers):
+        for child in routers:
+            monkeypatch.setattr(child, "_parent_router", None)
+        return include_routers(dispatcher, *routers)
+
+    monkeypatch.setattr(Dispatcher, "include_routers", isolated_include)
+    dispatcher = main.create_dispatcher(
+        crm.settings, SimpleNamespace(session_factory=crm.factory), object(),
+    )
+    context = dispatcher.fsm.get_context(bot=bot, chat_id=visitor, user_id=visitor)
+    before = {"menu_id": 17, "ui_lang": "ru", "lang_selected": True} if saved == "fsm" else {}
+    pending = "pending_order_step" if saved == "fsm" else None
+    try:
+        await context.set_data(before)
+        await context.set_state(pending)
+        # Telegram supplies /start with the payload from the actual CRM link.
+        _, _, payload = draft["link"].partition("?start=")
+        for update_id, command in enumerate((f"/start {payload}", f"/start@{bot_name} {payload}"), 1):
+            sent.clear()
+            await dispatcher.feed_update(bot, Update.model_validate({
+                "update_id": update_id,
+                "message": {
+                    "message_id": update_id, "date": 1700000000,
+                    "chat": {"id": visitor, "type": "private"},
+                    "from": {"id": visitor, "is_bot": False, "first_name": "Visitor"},
+                    "text": command,
+                },
+            }))
+            assert len(sent) == 1
+            method = sent[0]
+            if saved == "first_visit":
+                assert isinstance(method, SendMessage) and expected in method.text
+            else:
+                assert isinstance(method, SendPhoto) and expected in method.caption
+                assert method.photo.path.name == "storefront-menu.jpg"
+            assert await context.get_state() == pending
+            assert await context.get_data() == before
+        report = await crm.client.get(endpoint, headers=signed())
+        row = next(item for item in report.json()["items"] if item["code"] == draft["code"])
+        assert row["unique_starts"] == (0 if archived else 1)
+        assert row["approved_orders"] == row["paid_orders"] == 0
+        async with crm.factory() as session:
+            assert await session.scalar(select(func.count()).select_from(Customer)) == (1 if saved == "profile" else 0)
+            assert await session.scalar(select(func.count()).select_from(Menu)) == 0
+    finally:
+        await dispatcher.fsm.close()
+        await bot.session.close()
 
 
 @pytest.mark.asyncio

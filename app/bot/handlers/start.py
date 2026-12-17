@@ -169,16 +169,24 @@ async def open_shared_gift(message: Message) -> None:
 
 @router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? adv_[A-Za-z0-9_-]{16}$"))
 async def open_ad_link(message: Message, state: FSMContext) -> None:
-    # Campaign tracking is optional. The user still reaches standard
-    # onboarding even when a campaign was archived or the database is unavailable.
-    if message.from_user:
-        code = (message.text or "").split(" adv_", 1)[1]
-        try:
-            async with asyncio.timeout(2), async_session_maker() as session:
-                await record_start(session, code, message.from_user.id, get_settings())
-        except Exception:
-            logging.getLogger(__name__).warning("Could not record an advertising start")
-    await _start_language_choice(message, state)
+    user = message.from_user
+    if user is None:
+        return
+    # Analytics must not block landing, including for old or archived links.
+    code = (message.text or "").split(" adv_", 1)[1]
+    try:
+        async with asyncio.timeout(2), async_session_maker() as session:
+            await record_start(session, code, user.id, get_settings())
+    except Exception:
+        logging.getLogger(__name__).warning("Could not record an advertising start")
+
+    # This entry point is read-only with respect to the conversation: unlike
+    # plain /start, it must not abandon a pending order or contact request.
+    lang = await _saved_start_language(user, await state.get_data())
+    if lang is None:
+        await _show_language_choice(message)
+        return
+    await _send_storefront(message, user, lang)
 
 
 @router.message(F.text.startswith("/start ref_"))
@@ -358,12 +366,25 @@ async def preferred_language(user: object, state: FSMContext) -> str:
     return customer.language.value if customer else language_for(user)
 
 
-async def _start_language_choice(message: Message, state: FSMContext) -> None:
-    await state.clear()
+async def _saved_start_language(user: object, data: dict) -> str | None:
+    lang = data.get("ui_lang") if data.get("lang_selected") else None
+    if lang not in {"uk", "ru", "en"}:
+        async with async_session_maker() as session:
+            customer = await CustomerRepository(session).by_telegram_id(user.id)
+        lang = customer.language.value if customer else None
+    return lang if lang in {"uk", "ru", "en"} else None
+
+
+async def _show_language_choice(message: Message) -> None:
     await message.answer(
         "Вітаємо 💛 / Добро пожаловать 💛 / Welcome 💛\n\nМова / Язык / Language:",
         reply_markup=language_menu(),
     )
+
+
+async def _start_language_choice(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await _show_language_choice(message)
 
 
 @router.message(StorefrontCommand("start", magic=F.args.is_(None)))
@@ -378,12 +399,8 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         if getattr(getattr(message, "chat", None), "type", "private") != "private":
             await _start_language_choice(message, state)
             return
-        lang = data.get("ui_lang") if selected else None
-        if lang not in {"uk", "ru", "en"}:
-            async with async_session_maker() as session:
-                customer = await CustomerRepository(session).by_telegram_id(message.from_user.id)
-            lang = customer.language.value if customer else None
-        if lang not in {"uk", "ru", "en"}:
+        lang = await _saved_start_language(message.from_user, data)
+        if lang is None:
             await _start_language_choice(message, state)
             return
         selected = True
