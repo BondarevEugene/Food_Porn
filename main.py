@@ -131,6 +131,8 @@ def create_dispatcher(settings: Settings, database: Database, pipeline: MenuPipe
     dispatcher.include_routers(
         admin_router,
         start.router,
+        # Provider receipts must win over catch-all handlers for an active order step.
+        stars.router,
         little_legend.router,
         registration.router,
         menu.router,
@@ -138,7 +140,6 @@ def create_dispatcher(settings: Settings, database: Database, pipeline: MenuPipe
         portmone_sandbox_router,
         wayforpay_bot_router,
         payment.router,
-        stars.router,
     )
     return dispatcher
 
