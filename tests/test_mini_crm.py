@@ -1087,6 +1087,163 @@ async def test_system_tab_is_owner_only_and_never_returns_secrets(crm, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_my_orders_uses_owner_and_reopens_only_existing_collages(crm, monkeypatch, tmp_path):
+    from zipfile import ZipFile
+
+    from aiogram import Bot, Dispatcher
+    from aiogram.methods import AnswerCallbackQuery, CreateInvoiceLink, SendDocument, SendMessage
+    from aiogram.types import Update
+    from PIL import Image
+
+    from app.bot.states.wallpaper import WallpaperStates
+
+    owner = 71
+    settings = crm.settings.model_copy(update={
+        "storage_root": tmp_path, "wayforpay_test_mode": False,
+        "wayforpay_merchant_account": "fixture-merchant",
+        "wayforpay_merchant_secret_key": SecretStr("fixture-only-no-network"),
+        "print_poster_width_mm": 30, "print_poster_height_mm": 40, "print_dpi": 72,
+    })
+    mobile, desktop = (tmp_path / name for name in ("mobile.png", "desktop.png"))
+    for path in (mobile, desktop):
+        Image.new("RGB", (108, 192), "#6a1d30").save(path)
+    async with crm.factory() as session:
+        customer = Customer(
+            telegram_user_id=owner, phone="+380000071", name="Fixture",
+            language=Language.RU, country="Ukraine", city="Kyiv",
+        )
+        session.add(customer)
+        await session.flush()
+        session.add(Menu(id=210, customer_id=customer.id, status=MenuStatus.DRAFT))
+
+        def order(order_id, owner_id, *, paid=False, missing=False):
+            return WallpaperOrder(
+                id=order_id, telegram_user_id=owner_id, paid=paid, amount=Decimal("15.00"), stars_amount=5,
+                mobile_path=str(mobile if not missing else tmp_path / "not-found.png"),
+                desktop_path=str(desktop),
+            )
+
+        session.add_all([
+            order(101, owner, paid=True), order(102, owner), order(104, owner, missing=True),
+            order(999, owner + 1, paid=True),
+            *(order(110 + i, owner) for i in range(8)),
+        ])
+        session.add(WayForPayPayment(
+            telegram_user_id=owner, product="wallpaper", reference_id="102", order_reference="fixture-open",
+            checkout_token="fixture-checkout-token", description="Existing checkout", amount=Decimal("36.50"),
+            currency="UAH", test_mode=False, grants_entitlement=True, status="pending",
+        ))
+        await session.commit()
+
+    outbound = []
+
+    async def capture(_bot, method, **kwargs):
+        outbound.append(method)
+        if isinstance(method, CreateInvoiceLink):
+            return "https://example.invalid/fixture-stars"
+
+    monkeypatch.setattr(Bot, "__call__", capture)
+    include_routers = Dispatcher.include_routers
+
+    def isolated_include(dispatcher, *routers):
+        for child in routers:
+            monkeypatch.setattr(child, "_parent_router", None)
+        return include_routers(dispatcher, *routers)
+
+    monkeypatch.setattr(Dispatcher, "include_routers", isolated_include)
+    bot = Bot("12345:dummy")
+    dispatcher = main.create_dispatcher(settings, SimpleNamespace(session_factory=crm.factory), object())
+    context = dispatcher.fsm.get_context(bot=bot, chat_id=owner, user_id=owner)
+    update_id = 0
+
+    async def press(data, *, actor=owner, chat_type="private"):
+        nonlocal update_id
+        update_id += 1
+        outbound.clear()
+        await dispatcher.feed_update(bot, Update.model_validate({
+            "update_id": update_id,
+            "callback_query": {
+                "id": str(update_id), "data": data, "chat_instance": "fixture",
+                "from": {"id": actor, "is_bot": False, "first_name": "Synthetic", "language_code": "ru"},
+                "message": {"date": 1700000000, "message_id": update_id, "chat": {"id": actor, "type": chat_type}},
+            },
+        }))
+
+    def buttons():
+        return [
+            b for m in outbound if isinstance(m, SendMessage) and hasattr(m.reply_markup, "inline_keyboard")
+            for row in m.reply_markup.inline_keyboard for b in row
+        ]
+
+    def keys():
+        return [b.callback_data for b in buttons()]
+
+    try:
+        await context.set_state(WallpaperStates.waiting_for_goals)
+        await context.set_data({"draft_marker": 123})
+        await press("home_orders")
+        assert keys() == ["orders_menus", "gift_orders", "back_to_products"]
+        await press("orders_menus")
+        assert "menu:view:210:" in keys() and "home_orders" in keys()
+        await press("gift_orders")
+        assert "gift_order:117" in keys() and "gift_order:999" not in keys()
+        await press(next(key for key in keys() if key.startswith("gift_orders:")))
+        assert {"gift_order:101", "gift_order:102", "gift_order:104"} <= set(keys())
+        assert "gift_order:999" not in keys()
+        await press("gift_order:101")
+        assert "gift_redownload:101" in keys() and "gift_recheckout:101" not in keys()
+        await press("gift_redownload:101")
+        assert len([m for m in outbound if isinstance(m, SendDocument)]) == 3
+        with ZipFile(tmp_path / "print_order_101.zip") as zipfile:
+            assert "mobile_original.png" in zipfile.namelist()
+        await press("gift_recheckout:101")
+        assert len(outbound) == 1 and isinstance(outbound[0], AnswerCallbackQuery)
+        assert outbound[0].show_alert and "Уже оплачено" in outbound[0].text
+        await press("gift_order:102")
+        assert "gift_recheckout:102" in keys() and "gift_redownload:102" not in keys()
+        for _ in range(2):
+            await press("gift_recheckout:102")
+            links = [b for b in buttons() if b.url]
+            assert len(links) == 2 and links[0].url.endswith("fixture-checkout-token")
+            assert "36.50 UAH" in links[0].text and links[1].url == "https://example.invalid/fixture-stars"
+            invoice = next(m for m in outbound if isinstance(m, CreateInvoiceLink))
+            assert invoice.payload == "fp:wallpaper:102:71:5"
+
+        # A provider-declined checkout gets a new link at the original amount,
+        # while a new order gets a single checkout even when reopened twice.
+        async with crm.factory() as session:
+            previous = await session.scalar(select(WayForPayPayment).where(
+                WayForPayPayment.order_reference == "fixture-open",
+            ))
+            previous.status = "failed"
+            await session.commit()
+        await press("gift_recheckout:102")
+        replacement = next(b for b in buttons() if b.url)
+        assert not replacement.url.endswith("fixture-checkout-token") and "36.50 UAH" in replacement.text
+        await press("gift_recheckout:102")
+        assert next(b.url for b in buttons() if b.url) == replacement.url
+        await press("gift_recheckout:110")
+        fresh_url = next(b.url for b in buttons() if b.url)
+        await press("gift_recheckout:110")
+        assert next(b.url for b in buttons() if b.url) == fresh_url
+
+        for key, actor, chat_type in (
+            ("gift_order:999", owner, "private"), ("gift_redownload:101", owner + 1, "private"),
+            ("gift_recheckout:102", owner + 1, "private"), ("gift_recheckout:104", owner, "private"),
+            ("gift_orders", owner, "group"),
+        ):
+            await press(key, actor=actor, chat_type=chat_type)
+            assert len(outbound) == 1 and isinstance(outbound[0], AnswerCallbackQuery) and outbound[0].show_alert
+        assert await context.get_state() == WallpaperStates.waiting_for_goals.state
+        assert await context.get_data() == {"draft_marker": 123}
+        async with crm.factory() as session:
+            assert await session.scalar(select(func.count()).select_from(WallpaperOrder)) == 12
+            assert await session.scalar(select(func.count()).select_from(WayForPayPayment)) == 3
+    finally:
+        await dispatcher.fsm.close()
+        await bot.session.close()
+
+@pytest.mark.asyncio
 async def test_ad_drafts_are_owner_only_and_setup_never_contacts_ad_provider(crm, monkeypatch):
     from app.crm import ad_drafts
     from app.crm.models import AdDraft, AdStart

@@ -27,7 +27,7 @@ from aiogram.types import BotCommand, MenuButtonCommands
 from app.admin_app import app
 from app.admin_app import engine as admin_engine
 from app.api.wayforpay import router as wayforpay_api_router
-from app.bot.handlers import little_legend, menu, payment, registration, stars, start
+from app.bot.handlers import gift_history, little_legend, menu, payment, registration, stars, start
 from app.bot.handlers.admin import router as admin_router
 from app.bot.handlers.portmone_sandbox import router as portmone_sandbox_router
 from app.bot.handlers.wallpaper import router as wallpaper_router
@@ -131,6 +131,7 @@ def create_dispatcher(settings: Settings, database: Database, pipeline: MenuPipe
     dispatcher.include_routers(
         admin_router,
         start.router,
+        gift_history.router,
         # Provider receipts must win over catch-all handlers for an active order step.
         stars.router,
         little_legend.router,

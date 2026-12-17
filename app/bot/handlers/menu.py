@@ -1759,19 +1759,18 @@ async def send_history(
         if message.from_user is None:
             return
         telegram_user_id = message.from_user.id
+    if message.chat.id != telegram_user_id:
+        return
     async with session_factory() as session:
         customer = await current_customer(session, telegram_user_id)
-        if not customer:
-            return
-
-        menus = await MenuRepository(session).recent_for_customer(customer.id, limit=10)
+        menus = await MenuRepository(session).recent_for_customer(customer.id, limit=10) if customer else []
 
     if not menus:
         await message.answer(
             "📚 <b>Ваш архив пуст.</b>\n<i>Создайте первый сет через главное меню.</i>",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🍽 Создать меню", callback_data="prod_food_porn")],
-                [InlineKeyboardButton(text="🏠 В начало", callback_data="back_to_products")],
+                [InlineKeyboardButton(text="⬅️ Мои заказы / My orders", callback_data="home_orders")],
             ]),
             parse_mode="HTML",
         )
@@ -1787,7 +1786,7 @@ async def send_history(
     builder.row(InlineKeyboardButton(text="♡ Избранное / Favorites", callback_data="studio:favorites:list"))
     builder.row(InlineKeyboardButton(text="✦ Мои образы / My looks", callback_data="studio:looks:list"))
     builder.row(InlineKeyboardButton(text="♡ Мои рецепты / My recipes", callback_data="studio:recipes:list"))
-    builder.row(InlineKeyboardButton(text="🏠 В начало", callback_data="back_to_products"))
+    builder.row(InlineKeyboardButton(text="⬅️ Мои заказы / My orders", callback_data="home_orders"))
 
     await message.answer(
         "📚 <b>Архив ваших гастрономических сетов:</b>\n<i>Выберите сет для просмотра или управления:</i>",
@@ -1975,7 +1974,7 @@ async def studio_library(
         await callback.answer("Материалы недоступны / Materials unavailable", show_alert=True)
 
 
-@router.callback_query(F.data == "home_orders")
+@router.callback_query(F.data == "orders_menus")
 async def history_callback(
         callback: CallbackQuery,
         session_factory: async_sessionmaker[AsyncSession],
