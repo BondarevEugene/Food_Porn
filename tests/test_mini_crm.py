@@ -1343,6 +1343,166 @@ async def test_campaign_link_via_dispatcher_preserves_draft_and_deduplicates(
 
 
 @pytest.mark.asyncio
+async def test_gift_campaign_counts_only_one_verified_live_wayforpay_receipt(crm, monkeypatch, tmp_path):
+    from app.crm import ad_drafts
+    from app.crm.models import AdGiftAttribution, GiftPaymentReceipt
+    from app.services.gift_purchases import create_gift_quote
+    from app.services.wayforpay import WayForPayService, apply_verified_payment
+
+    endpoint = "/crm/api/ads/drafts"
+    monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value="MenuDishesForLove_bot"))
+    settings = crm.settings.model_copy(update={
+        "wayforpay_test_mode": False, "public_base_url": "https://example.org",
+        "wayforpay_merchant_account": "fixture-merchant",
+        "wayforpay_merchant_secret_key": SecretStr("fixture-secret-no-network"),
+        "wayforpay_wallpaper_price_uah": Decimal("15.00"),
+    })
+    image = tmp_path / "synthetic.jpg"
+    image.write_bytes(b"fictional gift example")
+    service = WayForPayService(settings)
+    owner = 63
+
+    async def campaign(title, product):
+        response = await crm.client.post(endpoint, headers=signed(), json={
+            "title": title, "channel": "instagram", "product": product,
+        })
+        assert response.status_code == 201
+        return response.json()["code"]
+
+    async def choose(code, product):
+        async with crm.factory() as session:
+            await ad_drafts.record_start(session, code, owner, settings)
+            await ad_drafts.record_create_click(session, code, product, owner, settings)
+
+    async def quote(suffix):
+        return await create_gift_quote(
+            crm.factory, settings=settings, user_id=owner, choice="collage",
+            goals=[f"goal {i} {suffix}" for i in range(5)], photo_paths=[image], style="dark",
+        )
+
+    async def checkout(purchase, provider=service):
+        async with crm.factory() as session:
+            payment, _ = await provider.create_checkout(
+                session, telegram_user_id=owner, product="gift_purchase", reference_id=purchase.id,
+                description="Synthetic checkout", amount_override=purchase.total_amount,
+            )
+        return payment
+
+    async def report():
+        response = await crm.client.get(endpoint, headers=signed())
+        assert response.status_code == 200
+        assert "lookup_hash" not in response.text and "provider_payment_id" not in response.text
+        return {r["code"]: (r["approved_orders"], r["paid_orders"]) for r in response.json()["items"]}
+
+    first, later, video = (
+        await campaign("First collage", "gift"), await campaign("Another collage", "gift"),
+        await campaign("Video", "video"),
+    )
+    await choose(first, "gift")
+    await choose(video, "video")
+    purchase = await quote("live")
+    attempt = await checkout(purchase)
+    assert await report() == {first: (1, 0), later: (0, 0), video: (0, 0)}
+
+    # A newer campaign cannot steal an existing invoice, and test invoices
+    # never appear as commercial checkouts.
+    await choose(later, "gift")
+    assert (await checkout(purchase)).id == attempt.id
+    sandbox = await checkout(await quote("sandbox"), WayForPayService(settings.model_copy(update={"wayforpay_test_mode": True})))
+    assert sandbox.test_mode is True
+    assert await report() == {first: (1, 0), later: (0, 0), video: (0, 0)}
+
+    payload = {
+        "merchantAccount": "fixture-merchant", "orderReference": attempt.order_reference,
+        "amount": f"{attempt.amount:.2f}", "currency": "UAH", "authCode": "FIXTURE",
+        "cardPan": "000000****0000", "transactionStatus": "Approved", "reasonCode": "1100",
+    }
+    fields = (
+        "merchantAccount", "orderReference", "amount", "currency",
+        "authCode", "cardPan", "transactionStatus", "reasonCode",
+    )
+    payload["merchantSignature"] = hmac.new(
+        b"fixture-secret-no-network", ";".join(payload[k] for k in fields).encode(), hashlib.md5,
+    ).hexdigest()
+    assert service.verify_provider_payload(attempt, payload)
+    for _ in range(2):
+        async with crm.factory() as session:
+            saved = await session.get(WayForPayPayment, attempt.id)
+            assert await apply_verified_payment(session, saved, payload)
+    assert await report() == {first: (1, 1), later: (0, 0), video: (0, 0)}
+    async with crm.factory() as session:
+        assert await session.scalar(select(func.count()).select_from(GiftPaymentReceipt)) == 1
+        assert await session.scalar(select(func.count()).select_from(AdGiftAttribution)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ("stars", "wayforpay", "wayforpay_sandbox"))
+async def test_legacy_collage_ad_counts_only_verified_payment_once(crm, monkeypatch, tmp_path, provider):
+    from app.crm import ad_drafts
+    from app.services.stars import OrderRef, record_payment
+
+    endpoint = "/crm/api/ads/drafts"
+    monkeypatch.setattr(ad_drafts, "live_bot_name", AsyncMock(return_value="MenuDishesForLove_bot"))
+    response = await crm.client.post(endpoint, headers=signed(), json={
+        "title": "Stars collage", "channel": "instagram", "product": "gift",
+    })
+    assert response.status_code == 201
+    code = response.json()["code"]
+    photo = tmp_path / "synthetic.jpg"
+    photo.write_bytes(b"fictional collage example")
+    async with crm.factory() as session:
+        assert await ad_drafts.record_start(session, code, 63, crm.settings)
+        assert await ad_drafts.record_create_click(session, code, "gift", 63, crm.settings)
+        order = WallpaperOrder(
+            telegram_user_id=63, amount=Decimal("10.00"), stars_amount=5,
+            mobile_path=str(photo), desktop_path=str(photo), paid=False,
+        )
+        vip = WallpaperOrder(
+            telegram_user_id=63, amount=Decimal("0.00"), stars_amount=0,
+            mobile_path=str(photo), desktop_path=str(photo), paid=True, payment_system="vip_bypass",
+        )
+        isolated = WallpaperOrder(
+            telegram_user_id=64, amount=Decimal("10.00"), stars_amount=5,
+            mobile_path=str(photo), desktop_path=str(photo), paid=False,
+        )
+        session.add_all([order, vip, isolated])
+        await session.commit()
+
+    async def stats():
+        report = (await crm.client.get(endpoint, headers=signed())).json()["items"][0]
+        return report["approved_orders"], report["paid_orders"]
+
+    for item in (order, vip, isolated, order):
+        await ad_drafts.attribute_collage_for_payment(crm.factory, item, crm.settings)
+    assert await stats() == (1, 0)
+    if provider == "stars":
+        ref = OrderRef("wallpaper", order.id, 63, 5)
+        assert await record_payment(crm.factory, ref, "fictional-star-charge") == "new"
+        assert await record_payment(crm.factory, ref, "fictional-star-charge") == "same"
+    else:
+        from app.services.wayforpay import WayForPayService, apply_verified_payment
+
+        service = WayForPayService(crm.settings.model_copy(update={
+            "wayforpay_test_mode": provider == "wayforpay_sandbox",
+            "wayforpay_merchant_account": "fixture-merchant",
+            "wayforpay_merchant_secret_key": SecretStr("fixture-secret-no-network"),
+        }))
+        async with crm.factory() as session:
+            payment, _ = await service.create_checkout(
+                session, telegram_user_id=63, product="wallpaper", reference_id=order.id,
+                description="Synthetic collage", amount_override=order.amount,
+            )
+            # Simulate receipt delivery after signature validation; no provider call.
+            for _ in range(2):
+                assert await apply_verified_payment(session, payment, {"transactionStatus": "Approved"})
+
+    expected = (1, 0 if provider == "wayforpay_sandbox" else 1)
+    assert await stats() == expected
+    assert (await crm.client.post(f"{endpoint}/{code}/archive", headers=signed())).status_code == 200
+    assert await stats() == expected
+
+
+@pytest.mark.asyncio
 async def test_instagram_menu_funnel_is_product_scoped_and_counts_real_payments(crm, monkeypatch):
     from datetime import timedelta
 

@@ -309,6 +309,7 @@
       '<p><strong>'+esc(num(row.unique_starts))+'</strong> уникальных стартов по ссылке · '+
       (row.budget_uah===null?'без планового бюджета':esc(num(row.budget_uah))+' грн/день по плану')+'</p>'+
       '<p>Нажали кнопку создания: <b>'+num(row.unique_create_clicks||0)+'</b> · с момента обновления</p>'+
+      (['gift','video'].includes(row.product)?'<p>Дошли до оплаты: <b>'+num(row.approved_orders||0)+'</b> · Оплачено: <b>'+num(row.paid_orders||0)+'</b> · без тестовых и VIP</p>':'')+
       (instagramMenu?'<p>Подтверждено: <b>'+num(row.approved_orders||0)+'</b> · С оплатой: <b>'+num(row.paid_orders||0)+'</b> · за всё время</p>':'')+
       binding+
       (row.audience?'<p>Кому: '+esc(row.audience)+'</p>':'')+
