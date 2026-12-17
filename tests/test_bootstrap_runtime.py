@@ -68,7 +68,7 @@ async def test_telegram_commands_and_button(url):
     bot = SimpleNamespace(set_my_commands=AsyncMock(), set_chat_menu_button=AsyncMock())
     await bootstrap.configure_telegram(bot, SimpleNamespace(miniapp_url=url))
     commands = bot.set_my_commands.call_args.args[0]
-    assert [cmd.command for cmd in commands] == ["start", "history", "admin"]
+    assert [cmd.command for cmd in commands] == ["start", "examples", "history", "admin"]
     button = bot.set_chat_menu_button.call_args.kwargs["menu_button"]
     assert button.type == "commands"
 
@@ -297,3 +297,61 @@ async def test_main_cancellation_stops_real_dispatcher(monkeypatch):
     assert closed.is_set()
     assert server.should_exit
     await bot.session.close()
+
+
+async def test_telegram_start_and_examples_reach_real_dispatcher_without_touching_draft(monkeypatch):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendMediaGroup, SendMessage, SendPhoto
+    from aiogram.types import Update, User
+
+    from app.bot.handlers import start
+
+    bot = Bot("12345:dummy")
+    sent = []
+    reject_album = False
+
+    async def capture(self, method, **kwargs):
+        if reject_album and isinstance(method, SendMediaGroup):
+            raise TelegramBadRequest(method=method, message="Album rejected")
+        sent.append(method)
+
+    monkeypatch.setattr(Bot, "__call__", capture)
+    monkeypatch.setattr(Bot, "me", AsyncMock(return_value=User(
+        id=12345, is_bot=True, first_name="Test", username="MenuDishesForLove_bot",
+    )))
+    monkeypatch.setattr(start, "get_user_products_menu_keyboard", AsyncMock(
+        side_effect=lambda user, lang: start.get_products_menu_keyboard(user.id, lang),
+    ))
+    dispatcher = bootstrap.create_dispatcher(SimpleNamespace(), SimpleNamespace(session_factory=object()), object())
+    context = dispatcher.fsm.get_context(bot=bot, chat_id=42, user_id=42)
+
+    async def dispatch(command):
+        message = {
+            "message_id": 1, "date": 1700000000, "chat": {"id": 42, "type": "private"},
+            "from": {"id": 42, "is_bot": False, "first_name": "Test"}, "text": command,
+        }
+        sent.clear()
+        await dispatcher.feed_update(bot, Update.model_validate({"update_id": 123, "message": message}))
+
+    try:
+        await context.set_data({"menu_id": 17, "ui_lang": "ru", "lang_selected": True})
+        await context.set_state("some_pending_order_step")
+        await dispatch("/examples")
+        assert isinstance(sent[0], SendMediaGroup)
+        assert [m.media.path.name for m in sent[0].media] == ["menu.jpg", "gift.jpg"]
+        assert isinstance(sent[-1], SendMessage)
+        assert "Готовые примеры" in sent[-1].text
+        assert await context.get_state() == "some_pending_order_step"
+        assert (await context.get_data())["menu_id"] == 17
+
+        reject_album = True
+        await dispatch("/start@MenuDishesForLove_bot examples")
+        assert [method.photo.path.name for method in sent if isinstance(method, SendPhoto)] == ["menu.jpg", "gift.jpg"]
+        assert (await context.get_data())["menu_id"] == 17
+
+        await dispatch("/start@MenuDishesForLove_bot")
+        assert "Подарки с вашей историей" in sent[-1].text
+        assert any(button.callback_data == "home_examples" for row in sent[-1].reply_markup.inline_keyboard for button in row)
+    finally:
+        await dispatcher.fsm.close()
+        await bot.session.close()

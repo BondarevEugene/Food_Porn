@@ -9,8 +9,10 @@ import asyncio
 import logging
 from pathlib import Path
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command
+from aiogram.filters.command import CommandException, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
@@ -41,6 +43,19 @@ from app.services.admin_access import has_admin_access
 from app.services.settings_service import product_access, product_available, product_modes
 
 router = Router(name="start")
+
+
+class StorefrontCommand(Command):
+    """Validate mentions when Telegram's getMe omits the optional aliases."""
+
+    async def validate_mention(self, bot: Bot, command: CommandObject) -> None:
+        if not command.mention:
+            return
+        identity = await bot.me()
+        names = (identity.username, *(getattr(identity, "active_usernames", None) or ()))
+        if not any(name and name.casefold() == command.mention.casefold() for name in names):
+            raise CommandException("Command mention did not match")
+
 
 
 @router.message(F.text.startswith("/start share_"))
@@ -336,17 +351,14 @@ async def _start_language_choice(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(
-    F.text.in_(
-        {"🏠 Головне меню", "🏠 Главное меню", "🏠 Main menu", "/start", "⬅️ Назад до продуктів"}
-    )
-)
+@router.message(StorefrontCommand("start", magic=F.args.is_(None)))
+@router.message(F.text.in_({"🏠 Головне меню", "🏠 Главное меню", "🏠 Main menu", "⬅️ Назад до продуктів"}))
 async def cmd_start(message: Message, state: FSMContext) -> None:
     if message.from_user is None:
         return
     data = await state.get_data()
     selected = data.get("lang_selected", False)
-    is_start = (getattr(message, "text", "") or "").strip() == "/start"
+    is_start = (getattr(message, "text", "") or "").strip().split("@", 1)[0].lower() == "/start"
     if is_start:
         if getattr(getattr(message, "chat", None), "type", "private") != "private":
             await _start_language_choice(message, state)
@@ -468,11 +480,25 @@ async def home_services(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
+@router.message(F.chat.type == "private", StorefrontCommand("examples"))
+@router.message(F.chat.type == "private", StorefrontCommand("start", magic=F.args == "examples"))
+async def open_examples_command(message: Message, state: FSMContext) -> None:
+    """Open the gallery even when the latest keyboard in chat predates the storefront."""
+    if message.from_user is None:
+        return
+    lang = await preferred_language(message.from_user, state)
+    await _send_storefront_examples(message, message.from_user, lang)
+
+
 @router.callback_query(F.data == "home_examples")
 async def show_storefront_examples(callback: CallbackQuery, state: FSMContext) -> None:
     lang = await preferred_language(callback.from_user, state)
     await callback.answer()
-    home = await get_user_products_menu_keyboard(callback.from_user, lang)
+    await _send_storefront_examples(callback.message, callback.from_user, lang)
+
+
+async def _send_storefront_examples(message: Message, user: object, lang: str) -> None:
+    home = await get_user_products_menu_keyboard(user, lang)
     visible = {button.callback_data for row in home.inline_keyboard for button in row}
     choices = [
         ("prod_food_porn", "menu", ("🍽 Меню", "🍽 Меню", "🍽 Menu")),
@@ -487,16 +513,21 @@ async def show_storefront_examples(callback: CallbackQuery, state: FSMContext) -
         (path, text_for(lang, *label)) for product, label in visible_choices
         if (path := product_help.ASSETS / f"{product}.jpg").is_file()
     ]
-    try:
-        if len(pictures) == 2:
-            await callback.message.answer_media_group(media=[
+    sent_album = False
+    if len(pictures) == 2:
+        try:
+            await message.answer_media_group(media=[
                 InputMediaPhoto(media=FSInputFile(path), caption=label) for path, label in pictures
             ])
-        elif pictures:
-            path, label = pictures[0]
-            await callback.message.answer_photo(FSInputFile(path), caption=label)
-    except TelegramBadRequest:
-        logging.getLogger(__name__).warning("Telegram rejected storefront examples")
+            sent_album = True
+        except TelegramBadRequest:
+            logging.getLogger(__name__).warning("Telegram rejected the storefront album")
+    if not sent_album:
+        for path, label in pictures:
+            try:
+                await message.answer_photo(FSInputFile(path), caption=label)
+            except TelegramBadRequest:
+                logging.getLogger(__name__).warning("Telegram rejected a storefront example")
     copy = text_for(lang, "<b>Готові приклади</b>\nОберіть продукт, щоб побачити більше й дізнатися, як замовити.",
                     "<b>Готовые примеры</b>\nВыберите продукт, чтобы увидеть больше и узнать, как заказать.",
                     "<b>Finished examples</b>\nChoose a product for more examples and ordering steps.") if rows else text_for(
@@ -504,7 +535,7 @@ async def show_storefront_examples(callback: CallbackQuery, state: FSMContext) -
     )
     rows.append([InlineKeyboardButton(text=text_for(lang, "⬅️ На головну", "⬅️ На главную", "⬅️ Home"),
                                       callback_data="back_to_products")])
-    await callback.message.answer(copy, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
+    await message.answer(copy, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
 
 
 @router.callback_query(F.data.in_({"home_instruction", "home_faq"}))

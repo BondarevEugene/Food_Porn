@@ -146,6 +146,7 @@ def create_dispatcher(settings: Settings, database: Database, pipeline: MenuPipe
 async def configure_telegram(bot: Bot, settings: Settings) -> None:
     commands = [
         BotCommand(command="start", description="Відкрити головне меню"),
+        BotCommand(command="examples", description="Приклади меню та подарунків"),
         BotCommand(command="history", description="Мої гастрономічні замовлення"),
         BotCommand(command="admin", description="Панель керування"),
     ]
