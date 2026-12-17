@@ -350,7 +350,8 @@ async def test_telegram_start_and_examples_reach_real_dispatcher_without_touchin
         assert (await context.get_data())["menu_id"] == 17
 
         await dispatch("/start@MenuDishesForLove_bot")
-        assert "Подарки с вашей историей" in sent[-1].text
+        assert isinstance(sent[-1], SendPhoto)
+        assert "Завтрак как в ресторане" in sent[-1].caption
         assert any(button.callback_data == "home_examples" for row in sent[-1].reply_markup.inline_keyboard for button in row)
     finally:
         await dispatcher.fsm.close()

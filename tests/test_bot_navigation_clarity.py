@@ -23,8 +23,7 @@ def _actions(markup):
 def test_main_menu_contains_three_products_and_orders_before_services():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="uk"))
     assert actions[:7] == [
-        "prod_food_porn", "prod_manifestation", "prod_little_legend",
-        "home_examples", "home_orders", "home_prices", "home_services",
+        "prod_food_porn", "home_examples", "prod_manifestation", "prod_little_legend", "home_orders", "home_prices", "home_services",
     ]
     assert not any(action in actions for action in (
         "home_instruction", "home_faq", "home_support",
@@ -35,8 +34,7 @@ def test_main_menu_contains_three_products_and_orders_before_services():
 def test_main_menu_admin_entry_is_separate():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="en", is_admin=True))
     assert actions[:7] == [
-        "prod_food_porn", "prod_manifestation", "prod_little_legend",
-        "home_examples", "home_orders", "home_prices", "home_services",
+        "prod_food_porn", "home_examples", "prod_manifestation", "prod_little_legend", "home_orders", "home_prices", "home_services",
     ]
     assert actions[-1] == "admin_home"
 
@@ -263,15 +261,17 @@ async def test_start_uses_selected_language_and_shows_one_storefront(monkeypatch
 
     state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "ru", "lang_selected": True}),
                             clear=AsyncMock(), update_data=AsyncMock())
-    message = SimpleNamespace(text="/start", from_user=SimpleNamespace(id=42), answer=AsyncMock())
+    message = SimpleNamespace(text="/start", from_user=SimpleNamespace(id=42), answer=AsyncMock(), answer_photo=AsyncMock())
     mock_home = AsyncMock(return_value=get_products_menu_keyboard(lang="ru"))
     monkeypatch.setattr(start, "get_user_products_menu_keyboard", mock_home)
     await start.cmd_start(message, state)
-    message.answer.assert_awaited_once()
-    copy = message.answer.await_args.args[0]
-    assert "Подарки с вашей историей" in copy
-    assert "PDF, рецепты и список покупок" in copy
-    assert "home_examples" in _actions(message.answer.await_args.kwargs["reply_markup"])
+    message.answer.assert_not_awaited()
+    message.answer_photo.assert_awaited_once()
+    args = message.answer_photo.await_args
+    assert args.args[0].path.name == "storefront-menu.jpg"
+    assert "Завтрак как в ресторане" in args.kwargs["caption"]
+    assert "PDF, рецепты и список покупок" in args.kwargs["caption"]
+    assert _actions(args.kwargs["reply_markup"])[:2] == ["prod_food_porn", "home_examples"]
     state.update_data.assert_awaited_once_with(ui_lang="ru", lang_selected=True)
 
 
@@ -309,3 +309,32 @@ async def test_storefront_examples_respect_catalog_and_do_not_start_an_order(mon
     callback.message.answer_photo.assert_awaited_once()
     assert callback.message.answer_photo.await_args.args[0].path.name == "menu.jpg"
     callback.message.answer_media_group.assert_not_awaited()
+
+
+async def test_storefront_falls_back_to_text_if_hero_is_rejected(monkeypatch):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendPhoto
+
+    from app.bot.handlers import start
+
+    home = get_products_menu_keyboard(lang="ru")
+    monkeypatch.setattr(start, "get_user_products_menu_keyboard", AsyncMock(return_value=home))
+    message = SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock(
+        side_effect=TelegramBadRequest(method=SendPhoto(chat_id=1, photo="sample"), message="Photo rejected"),
+    ))
+    await start._send_storefront(message, SimpleNamespace(id=1), "ru")
+    assert "Завтрак как в ресторане" in message.answer.await_args.args[0]
+    assert _actions(message.answer.await_args.kwargs["reply_markup"])[:2] == ["prod_food_porn", "home_examples"]
+
+
+async def test_storefront_respects_disabled_menu_and_keeps_other_products(monkeypatch):
+    from app.bot.handlers import start
+
+    home = get_products_menu_keyboard(lang="en")
+    home.inline_keyboard = [row for row in home.inline_keyboard if row[0].callback_data != "prod_food_porn"]
+    monkeypatch.setattr(start, "get_user_products_menu_keyboard", AsyncMock(return_value=home))
+    message = SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock())
+    await start._send_storefront(message, SimpleNamespace(id=1), "en")
+    message.answer_photo.assert_not_awaited()
+    assert "a collage" in message.answer.await_args.args[0]
+    assert "storybook" in message.answer.await_args.kwargs["reply_markup"].inline_keyboard[2][0].text.lower()

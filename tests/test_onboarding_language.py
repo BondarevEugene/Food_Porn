@@ -43,7 +43,7 @@ async def test_contact_language_and_owner_validation(monkeypatch):
     user = SimpleNamespace(id=42, full_name="Person", language_code="en")
     message = SimpleNamespace(from_user=user,
                               contact=SimpleNamespace(user_id=77, phone_number="+71234567890"),
-                              answer=AsyncMock())
+                              answer=AsyncMock(), answer_photo=AsyncMock())
     state = State(ui_lang="en", lang_selected=False)
     await start.receive_contact(message, state)
     assert registered == []

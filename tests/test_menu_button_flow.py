@@ -22,7 +22,7 @@ def test_start_language_and_two_products_are_button_driven() -> None:
     assert len(language_menu().inline_keyboard) == 3
     keyboard = get_products_menu_keyboard(user_id=1, lang="ru")
     callbacks = _callbacks(keyboard)
-    assert callbacks[:2] == ["prod_food_porn", "prod_manifestation"]
+    assert callbacks[:3] == ["prod_food_porn", "home_examples", "prod_manifestation"]
     assert "home_orders" in callbacks
     assert "home_services" in callbacks
     assert "home_instruction" not in callbacks

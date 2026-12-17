@@ -220,16 +220,16 @@ def get_products_menu_keyboard(
             callback_data="prod_food_porn",
         )],
         [InlineKeyboardButton(
+            text=text_for(lang, "🖼 Подивитися приклади", "🖼 Посмотреть примеры", "🖼 See examples"),
+            callback_data="home_examples",
+        )],
+        [InlineKeyboardButton(
             text=text_for(lang, "🎁 Створити подарунок", "🎁 Создать подарок", "🎁 Create a gift"),
             callback_data="prod_manifestation",
         )],
         [InlineKeyboardButton(
             text=text_for(lang, "📚 Книга про дитину", "📚 Книга о ребёнке", "📚 Personal storybook"),
             callback_data="prod_little_legend",
-        )],
-        [InlineKeyboardButton(
-            text=text_for(lang, "🖼 Подивитися приклади", "🖼 Посмотреть примеры", "🖼 See examples"),
-            callback_data="home_examples",
         )],
         [
             InlineKeyboardButton(
@@ -286,14 +286,21 @@ async def get_user_products_menu_keyboard(user: object, lang: str = "uk") -> Inl
 
 def _storefront_text(lang: str, keyboard: InlineKeyboardMarkup) -> str:
     visible = {button.callback_data for row in keyboard.inline_keyboard for button in row}
+    if "prod_food_porn" in visible:
+        return text_for(
+            lang,
+            "<b>Сніданок як у ресторані. Тільки для вас двох.</b>\n\n"
+            "Ваше фото на обкладинці, улюблені страви всередині. У жартівливому рахунку — поцілунки.\n\n"
+            "Отримаєте меню в PDF, рецепти й список покупок.",
+            "<b>Завтрак как в ресторане. Только для вас двоих.</b>\n\n"
+            "Ваше фото на обложке, любимые блюда внутри. В шуточном счёте — поцелуи.\n\n"
+            "Получите меню в PDF, рецепты и список покупок.",
+            "<b>A restaurant-style breakfast, just for the two of you.</b>\n\n"
+            "Your photo on the cover, favorite dishes inside. The playful bill is payable in kisses.\n\n"
+            "Get a PDF menu, recipes and a shopping list.",
+        )
     lines = [text_for(lang, "<b>Подарунки з вашою історією</b>", "<b>Подарки с вашей историей</b>",
                       "<b>Gifts with your story</b>")]
-    if "prod_food_porn" in visible:
-        lines.append(text_for(
-            lang, "🍽 <b>Меню</b> · сніданок або вечеря: PDF, рецепти й список покупок.",
-            "🍽 <b>Меню</b> · завтрак или ужин: PDF, рецепты и список покупок.",
-            "🍽 <b>Menu</b> · breakfast or dinner: PDF, recipes and a shopping list.",
-        ))
     if "prod_manifestation" in visible:
         lines.append(text_for(
             lang, "🎁 <b>Подарунок</b> · колаж із ваших фото та бажань.",
@@ -315,6 +322,14 @@ def _storefront_text(lang: str, keyboard: InlineKeyboardMarkup) -> str:
 async def _send_storefront(message: Message, user: object, lang: str, *, edit: bool = False) -> None:
     keyboard = await get_user_products_menu_keyboard(user, lang)
     copy = _storefront_text(lang, keyboard)
+    if any(button.callback_data == "prod_food_porn" for row in keyboard.inline_keyboard for button in row):
+        cover = product_help.ASSETS / "storefront-menu.jpg"
+        if cover.is_file():
+            try:
+                await message.answer_photo(FSInputFile(cover), caption=copy, parse_mode="HTML", reply_markup=keyboard)
+                return
+            except TelegramBadRequest:
+                logging.getLogger(__name__).warning("Telegram rejected the storefront photo")
     if edit:
         try:
             await message.edit_text(copy, reply_markup=keyboard, parse_mode="HTML")

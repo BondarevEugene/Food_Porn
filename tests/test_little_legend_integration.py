@@ -9,7 +9,7 @@ from app.little_legend.router import DEFAULT_SCENES, StoryDraft
 def test_little_legend_is_third_product_before_service_actions():
     keyboard = get_products_menu_keyboard(user_id=123456789, lang="ru")
     callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
-    assert callbacks[:3] == ["prod_food_porn", "prod_manifestation", "prod_little_legend"]
+    assert callbacks[:4] == ["prod_food_porn", "home_examples", "prod_manifestation", "prod_little_legend"]
     assert callbacks.index("prod_little_legend") < callbacks.index("home_orders")
 
 
