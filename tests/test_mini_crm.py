@@ -2014,3 +2014,129 @@ async def test_collage_campaign_through_stars_delivery_and_report(crm, monkeypat
     finally:
         await dispatcher.fsm.close()
         await bot.session.close()
+
+
+@pytest.mark.asyncio
+async def test_collage_reentry_recovers_durable_draft_and_protects_new_photos(crm, monkeypatch, tmp_path):
+    """Exercise the same create/resume buttons after discarding in-memory FSM state."""
+    from aiogram import Bot, Dispatcher
+    from aiogram.methods import AnswerCallbackQuery, SendMessage
+    from aiogram.types import Update
+
+    from app.bot.handlers import wallpaper
+    from app.bot.states.wallpaper import WallpaperStates
+    from app.services.gift_drafts import load_gift_draft, store_gift_draft
+
+    owner = 73
+    settings = crm.settings.model_copy(update={"storage_root": tmp_path, "gift_unified_checkout_enabled": False})
+    for module in (start, wallpaper):
+        monkeypatch.setattr(module, "get_settings", lambda: settings)
+    photo = settings.uploads_dir / "wallpapers" / str(owner) / "portrait.jpg"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"synthetic old photo")
+    archived = settings.generated_dir / "wallpapers" / str(owner) / "completed" / "mobile.png"
+    archived.parent.mkdir(parents=True)
+    archived.write_bytes(b"saved earlier purchase")
+    other = settings.uploads_dir / "wallpapers" / str(owner + 1) / "portrait.jpg"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"another person's fixture")
+    goals = ["Ужин", "Книга", "Путешествие", "Сад", "Друг"]
+    await store_gift_draft(
+        crm.factory, user_id=owner, product_choice="collage", goals=goals,
+        photo_paths=[photo], style="light", language="ru", stage="ready",
+    )
+
+    outbound = []
+
+    async def capture(_bot, method, **kwargs):
+        outbound.append(method)
+
+    render = AsyncMock()
+    monkeypatch.setattr(Bot, "__call__", capture)
+    monkeypatch.setattr(wallpaper, "generate_wallpapers", render)
+    include_routers = Dispatcher.include_routers
+
+    def isolated_include(dispatcher, *routers):
+        for child in routers:
+            monkeypatch.setattr(child, "_parent_router", None)
+        return include_routers(dispatcher, *routers)
+
+    monkeypatch.setattr(Dispatcher, "include_routers", isolated_include)
+    bot = Bot("12345:dummy")
+    dispatcher = main.create_dispatcher(settings, SimpleNamespace(session_factory=crm.factory), object())
+    context = dispatcher.fsm.get_context(bot=bot, chat_id=owner, user_id=owner)
+    update_id = 0
+
+    async def press(data, actor=owner):
+        nonlocal update_id
+        update_id += 1
+        outbound.clear()
+        await dispatcher.feed_update(bot, Update.model_validate({
+            "update_id": update_id,
+            "callback_query": {
+                "id": str(update_id),
+                "data": data,
+                "from": {"id": actor, "is_bot": False, "first_name": "Synthetic", "language_code": "en"},
+                "chat_instance": "fixture",
+                "message": {"message_id": update_id, "date": 1700000000, "chat": {"id": actor, "type": "private"}},
+            },
+        }))
+
+    def keys():
+        return [
+            button.callback_data
+            for call in outbound if isinstance(call, SendMessage) and hasattr(call.reply_markup, "inline_keyboard")
+            for row in call.reply_markup.inline_keyboard for button in row
+        ]
+
+    try:
+        # No saved conversation state, just the DB and mounted files.
+        assert await context.get_data() == {}
+        await press("prod_manifestation")
+        assert "gift_resume" in keys()
+        stale = next(key for key in keys() if key.startswith("gift_restart:"))
+        assert photo.read_bytes() == b"synthetic old photo"
+        await press("gift_resume")
+        data = await context.get_data()
+        assert (data["lang"], data["style"], data["gift_product"], data["goals"]) == ("ru", "light", "collage", goals)
+        assert await context.get_state() == WallpaperStates.waiting_for_goals.state
+        assert "gift_continue_goals" in keys()
+        render.assert_not_awaited()
+        await press("gift_style:color")
+        assert (await load_gift_draft(crm.factory, owner)).style == "color"
+        await context.clear()
+        await press("prod_manifestation")
+        await press("gift_resume")
+        assert (await context.get_data())["style"] == "color"
+
+        # An old discard button and a click from a different owner cannot
+        # erase this user's draft even if the callback payload is reused.
+        await press(stale)
+        assert outbound[0].show_alert
+        await press(stale, owner + 1)
+        assert isinstance(outbound[0], AnswerCallbackQuery) and outbound[0].show_alert
+        assert photo.exists() and other.exists()
+
+        await press("gift_continue_goals")
+        assert render.await_count == 1
+        assert render.await_args.args[0].from_user.id == owner
+        # Until the explicit button click no expensive action was run.
+        assert await context.get_state() == WallpaperStates.generating.state
+
+        await context.clear()  # Another process restart before we act on the draft.
+        await press("prod_manifestation")
+        outdated = next(key for key in keys() if key.startswith("gift_restart:"))
+        photo.write_bytes(b"newly uploaded contents at the same filename")
+        extra = photo.with_name("photo_99.jpg")
+        extra.write_bytes(b"additional photo in the same draft")
+        assert wallpaper.upload_paths(settings, owner) == [photo, extra]
+        await press(outdated)
+        assert outbound[0].show_alert and photo.exists() and extra.exists()
+        await press("prod_manifestation")
+        await press(next(key for key in keys() if key.startswith("gift_restart:")))
+        assert not photo.exists() and other.exists() and archived.exists()
+        assert await load_gift_draft(crm.factory, owner) is None
+        assert await context.get_state() == WallpaperStates.waiting_for_photo.state
+    finally:
+        await dispatcher.fsm.close()
+        await bot.session.close()

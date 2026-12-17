@@ -13,6 +13,7 @@ from io import BytesIO
 from pathlib import Path
 
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
@@ -34,7 +35,7 @@ from app.crm.models import GiftPaymentReceipt, GiftPurchase
 from app.database.repositories import WallpaperOrderRepository, WayForPayPaymentRepository
 from app.services.free_access import has_free_generation_access
 from app.services.gift_delivery import deliver_paid_gift
-from app.services.gift_drafts import load_gift_draft, store_gift_draft
+from app.services.gift_drafts import delete_gift_draft, load_gift_draft, store_gift_draft
 from app.services.gift_fulfillment import GiftFulfillmentBusy, process_paid_gift_purchase
 from app.services.gift_pricing import checkout_price_uah
 from app.services.gift_purchases import create_gift_quote
@@ -357,9 +358,12 @@ def language_for(user: object) -> str:
 def upload_paths(settings: Settings, user_id: int) -> list[Path]:
     folder = settings.uploads_dir / "wallpapers" / str(user_id)
     portrait = folder / "portrait.jpg"
-    if portrait.is_file():
-        return [portrait]
-    return sorted(folder.glob("photo_*.jpg"), key=lambda path: int(path.stem.removeprefix("photo_")))
+    album = [
+        path for path in folder.glob("photo_*.jpg")
+        if path.is_file() and re.fullmatch(r"photo_[0-9]+", path.stem)
+    ]
+    album.sort(key=lambda path: int(path.stem.removeprefix("photo_")))
+    return ([portrait] if portrait.is_file() else []) + album
 
 
 def parse_five_goals(text: str) -> list[str]:
@@ -411,18 +415,62 @@ def make_preview(image_path: Path) -> Path:
     return preview
 
 
+def _photo_batch_version(photos: list[Path]) -> list[list[str | int]]:
+    version = []
+    for photo in photos:
+        try:
+            stat = photo.stat()
+        except FileNotFoundError:
+            continue
+        version.append([photo.name, stat.st_mtime_ns, stat.st_size])
+    return version
+
+
 async def start_wallpaper_from_start(message: Message, state: FSMContext,
                                      settings: Settings | None = None, user_id: int | None = None,
                                      lang: str | None = None) -> None:
     settings = settings or get_settings()
     user_id = user_id or message.from_user.id
     lang = lang or language_for(message.from_user)
+    if await state.get_state() == WallpaperStates.generating.state:
+        await message.answer(text_for(
+            lang, "Подарунок ще створюється.", "Подарок ещё создаётся.", "Your gift is still being created.",
+        ))
+        return
+    photos = upload_paths(settings, user_id)
+    if photos:
+        token = uuid.uuid4().hex[:16]
+        await state.update_data(
+            gift_restart_token=token, gift_restart_photos=_photo_batch_version(photos),
+            gift_restart_step=await state.get_state(),
+        )
+        await message.answer(
+            text_for(
+                lang,
+                f"У чернетці вже є фото: {len(photos)}. Можна продовжити або видалити чернетку й почати заново.",
+                f"В черновике уже есть фото: {len(photos)}. Можно продолжить или удалить черновик и начать заново.",
+                f"Your draft has {len(photos)} saved photos. Resume it or discard it and start over.",
+            ),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=text_for(lang, "Продовжити чернетку", "Продолжить черновик", "Resume draft"),
+                    callback_data="gift_resume",
+                )],
+                [InlineKeyboardButton(
+                    text=text_for(lang, "Видалити чернетку й почати заново", "Удалить черновик и начать заново",
+                                  "Discard draft and start over"),
+                    callback_data=f"gift_restart:{token}",
+                )],
+            ]),
+        )
+        return
+    await _begin_empty_gift(message, state, lang)
+
+
+async def _begin_empty_gift(message: Message, state: FSMContext, lang: str) -> None:
     selected = (await state.get_data()).get("lang_selected", False)
     await state.clear()
     await state.update_data(ui_lang=lang, lang=lang, lang_selected=selected, style="dark")
-    folder = settings.uploads_dir / "wallpapers" / str(user_id)
-    if folder.exists():
-        shutil.rmtree(folder)
     await state.set_state(WallpaperStates.waiting_for_photo)
     await message.answer(text_for(
         lang,
@@ -440,47 +488,168 @@ async def start_wallpaper_from_start(message: Message, state: FSMContext,
     ), parse_mode="HTML", reply_markup=gift_photo_start_keyboard(lang))
 
 
-@router.message(F.text == "/resume")
+def _saved_goals_keyboard(lang: str, style: str) -> InlineKeyboardMarkup:
+    keyboard = gift_keyboard(lang, style)
+    keyboard.inline_keyboard.insert(0, [InlineKeyboardButton(
+        text=text_for(lang, "Продовжити зі збереженими цілями", "Продолжить с сохранёнными целями",
+                      "Continue with saved wishes"),
+        callback_data="gift_continue_goals",
+    )])
+    return keyboard
+
+
+async def _restore_gift(message: Message, user, state: FSMContext, settings: Settings, session_factory) -> None:
+    data = await state.get_data()
+    candidate = data.get("ui_lang")
+    lang = candidate if candidate in {"uk", "ru", "en"} else language_for(user)
+    if await state.get_state() == WallpaperStates.generating.state:
+        await message.answer(text_for(
+            lang, "Подарунок ще створюється.", "Подарок ещё создаётся.", "Your gift is still being created.",
+        ))
+        return
+    photos = upload_paths(settings, user.id)
+    if not 1 <= len(photos) <= MAX_GIFT_PHOTOS:
+        await message.answer(text_for(
+            lang, "Збережених фото немає. Почніть новий подарунок через /start 💛",
+            "Не нашёл сохранённый комплект фото. Начните новый подарок через /start 💛",
+            "No saved photos found. Start a new gift with /start 💛",
+        ))
+        return
+    draft = None
+    if session_factory:
+        try:
+            draft = await load_gift_draft(session_factory, user.id)
+        except Exception:
+            logger.warning("Could not read gift draft metadata")
+    if draft and set(draft.photo_paths or []) != {str(photo) for photo in photos}:
+        draft = None  # Never apply another batch's wishes to these photos.
+    if draft and candidate not in {"uk", "ru", "en"} and draft.language in {"uk", "ru", "en"}:
+        lang = draft.language
+    style = draft.style if draft and draft.style in {"dark", "light", "color"} else "dark"
+    choice = draft.product_choice if draft and draft.product_choice in {"collage", "video", "both"} else None
+    goals = list(draft.goals or []) if draft else []
+    stage = draft.stage if draft else "product"
+    if choice in {"video", "both"}:
+        from app.services.settings_service import product_available
+
+        if not await product_available("video", user.id, getattr(user, "username", None)):
+            choice, stage = None, "product"
+    same_active_inputs = (
+        draft is not None and stage in {"goals", "ready"}
+        and data.get("goals") == goals and data.get("style") == style and data.get("gift_product") == choice
+    )
+    await state.clear()
+    await state.update_data(
+        ui_lang=lang, lang=lang, lang_selected=bool(draft or data.get("lang_selected")),
+        style=style, gift_product=choice, goals=goals,
+        render_job=data.get("render_job") if same_active_inputs else None,
+        blocked_input=bool(same_active_inputs and data.get("blocked_input")),
+    )
+    if stage == "photos":
+        await state.set_state(WallpaperStates.waiting_for_five_photos)
+        await message.answer(text_for(
+            lang, f"У чернетці {len(photos)} фото. Можете додати ще або продовжити.",
+            f"В черновике {len(photos)} фото. Можно добавить ещё или продолжить.",
+            f"There are {len(photos)} saved photos. Add more or continue.",
+        ), reply_markup=finish_photos_keyboard(lang))
+    elif choice and stage in {"goals", "ready"}:
+        await state.set_state(WallpaperStates.waiting_for_goals)
+        ready = 5 <= len(goals) <= 9
+        await message.answer(
+            text_for(
+                lang, "Фото, формат і стиль відновлено. Продовжуйте або надішліть новий текст.",
+                "Фото, формат и стиль восстановлены. Продолжите или пришлите новый текст.",
+                "Photos, format and style are restored. Continue or send replacement wishes.",
+            ) if ready else text_for(
+                lang, "Фото, формат і стиль відновлено. Надішліть 5–9 цілей.",
+                "Фото, формат и стиль восстановлены. Пришлите 5–9 целей.",
+                "Photos, format and style are restored. Send 5–9 wishes.",
+            ),
+            reply_markup=_saved_goals_keyboard(lang, style) if ready else gift_keyboard(lang, style),
+        )
+    else:
+        await state.set_state(WallpaperStates.waiting_for_product)
+        await message.answer(text_for(
+            lang, f"Збережено {len(photos)} фото 💛 Оберіть продукт, щоб продовжити.",
+            f"Сохранено {len(photos)} фото 💛 Выберите продукт для продолжения.",
+            f"Saved {len(photos)} photos 💛 Choose your product to continue.",
+        ), reply_markup=gift_product_keyboard(lang, choice))
+
+
+@router.message(F.chat.type == "private", Command("resume"))
 async def resume_saved_photos(message: Message, state: FSMContext, settings: Settings,
                               session_factory: async_sessionmaker[AsyncSession] | None = None) -> None:
-    """Recover uploads after the bot restarts and its in-memory FSM is lost."""
-    photos = upload_paths(settings, message.from_user.id)
-    if not 1 <= len(photos) <= MAX_GIFT_PHOTOS:
-        await message.answer("Не нашёл сохранённый комплект фото. Начните новый подарок через /start 💛")
+    """Recover only the current user's unsubmitted gift data."""
+    from app.services.settings_service import product_available
+
+    user = message.from_user
+    if user and await product_available("gift", user.id, getattr(user, "username", None)):
+        await _restore_gift(message, user, state, settings, session_factory)
+
+
+@router.callback_query(F.message.chat.type == "private", F.data == "gift_resume")
+async def resume_gift_button(callback: CallbackQuery, state: FSMContext, settings: Settings,
+                             session_factory: async_sessionmaker[AsyncSession]) -> None:
+    from app.services.settings_service import product_available
+
+    user = callback.from_user
+    if not await product_available("gift", user.id, getattr(user, "username", None)):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
-    lang = language_for(message.from_user)
-    await state.clear()
-    draft = await load_gift_draft(session_factory, message.from_user.id) if session_factory else None
-    # Never reuse a previous product choice for a different batch of photos.
-    if draft and set(draft.photo_paths or []) != {str(photo) for photo in photos}:
-        draft = None
-    stored_choice = draft.product_choice if draft and draft.product_choice in {"collage", "video", "both"} else None
-    stored_goals = list(draft.goals or []) if draft else []
-    await state.update_data(
-        ui_lang=lang, lang=lang, style=draft.style if draft else "dark",
-        gift_product=stored_choice, goals=stored_goals,
-    )
-    if stored_choice:
-        await state.set_state(WallpaperStates.waiting_for_goals)
-        await message.answer(text_for(
-            lang,
-            "Фото та вибір продукту відновлено 💛 Надішліть цілі, щоб продовжити.",
-            "Фото и выбор продукта восстановлены 💛 Пришлите цели, чтобы продолжить.",
-            "Photos and product selection restored 💛 Send your goals to continue.",
-        ), reply_markup=gift_keyboard(lang, draft.style if draft else "dark"))
+    await callback.answer()
+    async with get_user_lock(user.id):
+        await _restore_gift(callback.message, user, state, settings, session_factory)
+
+
+@router.callback_query(F.message.chat.type == "private", F.data.regexp(r"^gift_restart:[0-9a-f]{16}$"))
+async def restart_gift_button(callback: CallbackQuery, state: FSMContext, settings: Settings,
+                              session_factory: async_sessionmaker[AsyncSession]) -> None:
+    from app.services.settings_service import product_available
+
+    user = callback.from_user
+    if not await product_available("gift", user.id, getattr(user, "username", None)):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
-    await state.set_state(WallpaperStates.waiting_for_product)
-    await message.answer(
-        text_for(lang,
-                 f"Збережено {len(photos)} фото 💛 Оберіть продукт, щоб продовжити.",
-                 f"Сохранено {len(photos)} фото 💛 Выберите продукт для продолжения.",
-                 f"Saved {len(photos)} photos 💛 Choose your product to continue."),
-        reply_markup=gift_product_keyboard(lang),
-    )
+    async with get_user_lock(user.id):
+        data = await state.get_data()
+        step = await state.get_state()
+        if (
+            data.get("gift_restart_token") != callback.data.split(":")[1]
+            or step == WallpaperStates.generating.state or data.get("gift_restart_step") != step
+            or data.get("gift_restart_photos") != _photo_batch_version(upload_paths(settings, user.id))
+        ):
+            await callback.answer("Кнопка застаріла / Please reopen the gift", show_alert=True)
+            return
+        try:
+            await delete_gift_draft(session_factory, user.id)
+        except Exception:
+            logger.warning("Could not discard gift draft")
+            await callback.answer("Не удалось удалить черновик. Попробуйте ещё раз.", show_alert=True)
+            return
+        folder = settings.uploads_dir / "wallpapers" / str(user.id)
+        if folder.exists():
+            shutil.rmtree(folder)
+        await callback.answer()
+        await _begin_empty_gift(callback.message, state, data.get("ui_lang") or language_for(user))
+
+
+async def _save_gift_progress(factory, settings: Settings, user_id: int, data: dict, stage: str) -> None:
+    if factory is None:
+        return
+    try:
+        await store_gift_draft(
+            factory, user_id=user_id, product_choice=data.get("gift_product"), goals=data.get("goals"),
+            photo_paths=upload_paths(settings, user_id), style=data.get("style", "dark"),
+            language=data.get("lang", "uk"), stage=stage,
+        )
+    except Exception:
+        logger.warning("Could not persist gift progress")
 
 
 @router.callback_query(F.data.startswith("gift_style:"))
-async def select_gift_style(callback: CallbackQuery, state: FSMContext) -> None:
+async def select_gift_style(
+    callback: CallbackQuery, state: FSMContext, session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> None:
     style = (callback.data or "").removeprefix("gift_style:")
     current = await state.get_state()
     # Old Telegram buttons can survive a new step or a Railway restart.
@@ -492,6 +661,9 @@ async def select_gift_style(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     if data.get("style") != style:
         await state.update_data(style=style, render_job=None)
+        await _save_gift_progress(
+            session_factory, get_settings(), callback.from_user.id, {**data, "style": style}, "goals",
+        )
     label = {
         "dark": ("темну", "тёмную", "dark"),
         "light": ("світлу", "светлую", "light"),
@@ -500,7 +672,9 @@ async def select_gift_style(callback: CallbackQuery, state: FSMContext) -> None:
     lang = data.get("lang", "uk")
     if callback.message:
         try:
-            await callback.message.edit_reply_markup(reply_markup=gift_keyboard(lang, style))
+            await callback.message.edit_reply_markup(reply_markup=(
+                _saved_goals_keyboard(lang, style) if 5 <= len(data.get("goals") or []) <= 9 else gift_keyboard(lang, style)
+            ))
         except Exception:
             logger.debug("Could not update gift style buttons for user %s", callback.from_user.id)
     await callback.answer(text_for(lang,
@@ -576,6 +750,7 @@ async def finish_gift_photos(callback: CallbackQuery, state: FSMContext, setting
 @router.callback_query(F.data == "gift_back_to_photos")
 async def gift_back_to_photos(
     callback: CallbackQuery, state: FSMContext, settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
     if await state.get_state() != WallpaperStates.waiting_for_product.state:
         await callback.answer("Цей крок вже завершено. Скористайтеся /resume.", show_alert=True)
@@ -585,7 +760,9 @@ async def gift_back_to_photos(
         await callback.answer("Фото не знайдені. Почніть з /start.", show_alert=True)
         return
     await state.set_state(WallpaperStates.waiting_for_five_photos)
-    lang = (await state.get_data()).get("lang", "uk")
+    data = await state.get_data()
+    lang = data.get("lang", "uk")
+    await _save_gift_progress(session_factory, settings, callback.from_user.id, data, "photos")
     await callback.answer()
     await callback.message.answer(
         text_for(
@@ -601,11 +778,14 @@ async def gift_back_to_photos(
 @router.callback_query(F.data == "gift_back_to_product")
 async def gift_back_to_product(
     callback: CallbackQuery, state: FSMContext,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
     if await state.get_state() != WallpaperStates.waiting_for_goals.state:
         await callback.answer("Цей крок вже завершено. Скористайтеся /resume.", show_alert=True)
         return
-    lang = (await state.get_data()).get("lang", "uk")
+    data = await state.get_data()
+    lang = data.get("lang", "uk")
+    await _save_gift_progress(session_factory, get_settings(), callback.from_user.id, data, "product")
     await state.set_state(WallpaperStates.waiting_for_product)
     await callback.answer()
     await callback.message.answer(
@@ -651,10 +831,10 @@ async def select_gift_product(callback: CallbackQuery, state: FSMContext,
     if goals_saved:
         await callback.message.answer(text_for(
             data.get("lang", "uk"),
-            "✍️ Крок 3/4 · Цілі та стиль. Надішліть збережені цілі ще раз, щоб продовжити, або змініть їх.",
-            "✍️ Шаг 3/4 · Цели и стиль. Пришлите сохранённые цели повторно для продолжения или измените их.",
-            "✍️ Step 3/4 · Goals and style. Resend your saved goals to continue or edit them.",
-        ), reply_markup=gift_keyboard(data.get("lang", "uk"), data.get("style", "dark")))
+            "✍️ Крок 3/4 · Цілі та стиль. Продовжуйте зі збереженим текстом або надішліть новий.",
+            "✍️ Шаг 3/4 · Цели и стиль. Продолжите с сохранённым текстом или пришлите новый.",
+            "✍️ Step 3/4 · Goals and style. Continue with your saved text or send new wishes.",
+        ), reply_markup=_saved_goals_keyboard(data.get("lang", "uk"), data.get("style", "dark")))
     else:
         await callback.message.answer(text_for(
             data.get("lang", "uk"),
@@ -781,6 +961,7 @@ async def collect_five_photos(message: Message, state: FSMContext, settings: Set
                 await state.update_data(goals=parse_five_goals(message.caption))
             except ValueError:
                 pass
+        await _save_gift_progress(session_factory, settings, user_id, await state.get_data(), "photos")
         status = photo_upload_status(lang, count + 1)
         previous_id = data.get("gift_upload_status_message_id")
         if type(previous_id) is int:
@@ -855,6 +1036,43 @@ async def collect_goals(message: Message, state: FSMContext, settings: Settings,
                                       "Нужны именно от 5 до 9 целей: каждая с новой строки. Попробуйте ещё раз 💛",
                                       "Please send exactly 5 to 9 goals, one per line 💛"))
         return
+    await _accept_gift_goals(message, state, settings, session_factory, data, goals)
+
+
+@router.callback_query(F.message.chat.type == "private", F.data == "gift_continue_goals")
+async def continue_gift_goals(callback: CallbackQuery, state: FSMContext, settings: Settings,
+                              session_factory: async_sessionmaker[AsyncSession]) -> None:
+    from app.services.settings_service import product_available
+
+    user = callback.from_user
+    if not await product_available("gift", user.id, getattr(user, "username", None)):
+        await callback.answer("Недоступно / Unavailable", show_alert=True)
+        return
+    if get_user_lock(user.id).locked():
+        await callback.answer("Подарок уже в работе.")
+        return
+    async with get_user_lock(user.id):
+        data = await state.get_data()
+        goals = data.get("goals") or []
+        if (
+            await state.get_state() != WallpaperStates.waiting_for_goals.state
+            or not 5 <= len(goals) <= 9 or not upload_paths(settings, user.id)
+        ):
+            await callback.answer("Скористайтеся /resume / Open /resume", show_alert=True)
+            return
+        if data.get("gift_product") in {"video", "both"} and not await product_available(
+            "video", user.id, getattr(user, "username", None),
+        ):
+            await callback.answer("Недоступно / Unavailable", show_alert=True)
+            return
+        await callback.answer()
+        # The message with the button belongs to the bot; the callback user
+        # owns the draft and is the identity used by the existing order flow.
+        message = callback.message.model_copy(update={"from_user": user})
+        await _accept_gift_goals(message, state, settings, session_factory, data, goals)
+
+
+async def _accept_gift_goals(message, state, settings, session_factory, data, goals) -> None:
     if data.get("blocked_input") and data.get("goals") == goals:
         await message.answer(text_for(data.get("lang", "uk"),
                                       "Ці фото й цілі вже не пройшли перевірку. Оберіть інше фото або уточніть цілі 💛",
