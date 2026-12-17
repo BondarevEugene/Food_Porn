@@ -1321,13 +1321,19 @@ async def apply_cuisine(
             entries=[(entry.meal_slot, entry.title, entry.category) for entry in entries],
         )
         menu = await repo.get(stable_menu_id, full=True)
+    selection_title = text_for(language, "Страви в добірці", "Блюда в подборке", "Selected dishes")
+    selection = "\n".join("• " + escape_title(entry.title) for entry in entries)
+    hint = text_for(
+        language,
+        "Страви можна змінити перед створенням меню.",
+        "Блюда можно изменить перед созданием меню.",
+        "You can change the dishes before creating your menu.",
+    )
     await callback.message.edit_text(
-        "✅ " + format_premium_dashboard(menu)
-        + "\n\n<i>Состав предложен автоматически. "
-        "При необходимости измените блюда вручную до генерации.</i>",
+        f"{format_premium_dashboard(menu)}\n\n<b>{selection_title}</b>\n{selection}\n\n<i>{hint}</i>",
         reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
     )
-    await callback.answer("Подборка добавлена. Можно редактировать.")
+    await callback.answer(text_for(language, "Добірку додано", "Подборка добавлена", "Selection added"))
 
 
 @router.callback_query(MenuAction.filter(F.action.in_(["edit_plan", "edit_category", "bulk_items"])))
