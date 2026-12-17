@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from sqlalchemy import String, cast, func, inspect, literal, select
+from src.billing.models import Account, Transaction
 
 from app.crm import (
     expense_policy,
@@ -22,13 +23,14 @@ from app.crm import (
     openai_balance,
     profitability,
     service,
+    tax_calculator,
 )
 from app.crm.models import Expense
 from app.database.models import AppSetting
 from app.database.session import async_session_maker
-from src.billing.models import Account, Transaction
 
 PATH = "/internal/omni/v1/finance"
+TAX_TABLE_TITLE = "Налоговая сводка по месяцам"
 KEY = re.compile(r"[0-9a-f]{64}")
 STAMP = re.compile(r"[0-9]{10}")
 PRODUCTS = {
@@ -264,6 +266,25 @@ async def ledger_tables(session):
     ]
 
 
+def tax_tables(report, begin, end):
+    rows = []
+    for row in report["months"]:
+        month = datetime(report["year"], row["month"], 1, tzinfo=UTC)
+        if begin <= month < end:
+            rows.append((
+                month.strftime("%Y-%m"), row["cash_uah"], row["stars_excluded"], row["rate_pct"],
+                row["estimated_uah"], row["paid_uah"], row["remaining_uah"], row["overpaid_uah"],
+            ))
+    return [table(
+        TAX_TABLE_TITLE,
+        ("Месяц", "Поступления, грн", "Stars вне базы", "Ставка, %", "Расчёт, грн",
+         "Уплачено, грн", "Осталось, грн", "Переплата, грн"),
+        rows,
+        "Данные этого Mini CRM, не декларация. Stars и поступления без даты не входят в расчёт. "
+        "Общую оплату одного ФОП не дублируйте и не суммируйте между ботами.",
+    )]
+
+
 async def load_section(title, loader, format_response):
     try:
         async with async_session_maker() as session:
@@ -294,6 +315,8 @@ async def export_finance(
     synchronizer = getattr(request.app.state, "openai_cost_sync", None)
     for title, load, format_response in (
         ("Сводка и AI-расходы за 30 дней", service.dashboard, rolling_tables),
+        (TAX_TABLE_TITLE, lambda s: tax_calculator.year_report(s, year, include_payments=False),
+         lambda report: tax_tables(report, begin, end)),
         ("Рентабельность", lambda s: profitability.monthly_profitability(s, year), profitability_tables),
         ("Бюджет", lambda s: finance_plans.budget_report(s, year), budget_tables),
         ("Безубыточность", configured_scenarios, scenario_tables),

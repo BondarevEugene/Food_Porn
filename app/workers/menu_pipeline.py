@@ -21,6 +21,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -164,23 +165,33 @@ class MenuPipeline:
             self._active_menu_ids.discard(menu_id)
             self._progress_messages.pop(menu_id, None)
 
-    async def _notify_menu_progress(self, chat_id: int, menu_id: int, text: str) -> None:
+    async def _notify_menu_progress(
+        self, chat_id: int, menu_id: int, text: str, *, reply_markup=None,
+    ) -> None:
         """Best-effort progress notice that never blocks paid generation."""
         try:
             message_id = self._progress_messages.get(menu_id)
+            options = {"reply_markup": reply_markup} if reply_markup is not None else {}
             if message_id is not None:
-                await asyncio.wait_for(
-                    self.bot.edit_message_text(
-                        chat_id=chat_id, message_id=message_id, text=text,
-                    ),
-                    timeout=8,
-                )
-            else:
-                message = await asyncio.wait_for(
-                    self.bot.send_message(chat_id=chat_id, text=text),
-                    timeout=8,
-                )
-                self._progress_messages[menu_id] = message.message_id
+                try:
+                    await asyncio.wait_for(
+                        self.bot.edit_message_text(
+                            chat_id=chat_id, message_id=message_id, text=text, **options,
+                        ),
+                        timeout=8,
+                    )
+                    return
+                except TelegramBadRequest as exc:
+                    reason = str(exc).lower()
+                    if "message is not modified" in reason:
+                        return
+                    if "message to edit not found" not in reason and "message can't be edited" not in reason:
+                        raise
+            message = await asyncio.wait_for(
+                self.bot.send_message(chat_id=chat_id, text=text, **options),
+                timeout=8,
+            )
+            self._progress_messages[menu_id] = message.message_id
         except Exception:
             logger.info(
                 "Menu progress notice unavailable: menu=%s", menu_id,
@@ -267,6 +278,9 @@ class MenuPipeline:
                             setup = None
                         await review_session.commit()
                     if setup == "editing":
+                        await self._notify_menu_progress(
+                            customer_telegram_id, menu_id, menu_progress_text(language, "personal_look"),
+                        )
                         await self.bot.send_message(
                             customer_telegram_id,
                             look_text(language, "Продолжите настройку образа", "Продовжте налаштування образу", "Continue customizing your look"),
@@ -274,6 +288,9 @@ class MenuPipeline:
                         )
                         return
                     if portrait_mode is None:
+                        await self._notify_menu_progress(
+                            customer_telegram_id, menu_id, menu_progress_text(language, "personal_look"),
+                        )
                         await self.bot.send_message(
                             customer_telegram_id,
                             look_text(language, "Как оформим ваш образ?", "Як оформимо ваш образ?", "How shall we style your look?"),
@@ -600,8 +617,8 @@ class MenuPipeline:
                     await repo.set_status(menu_id, MenuStatus.COMPLETED)
                     if chat_id:
                         try:
-                            await self.bot.send_message(
-                                chat_id, completed_order_text(menu_id, dishes_total, language),
+                            await self._notify_menu_progress(
+                                chat_id, menu_id, completed_order_text(menu_id, dishes_total, language),
                                 reply_markup=completed_order_keyboard(menu_id, language),
                             )
                         except Exception:
@@ -756,6 +773,11 @@ class MenuPipeline:
                         reply_markup=pay_keyboard
                     )
 
+                if chat_id:
+                    await self._notify_menu_progress(
+                        chat_id, menu_id,
+                        menu_progress_text(language, "ready" if pay_keyboard else "checkout_unavailable"),
+                    )
                 logger.info(f"Pipeline successfully finished for Menu ID:{menu_id}")
 
             except Exception as proc_exc:
@@ -817,6 +839,9 @@ class MenuPipeline:
                     return
 
                 if source_channel == "telegram":
+                    await self._notify_menu_progress(
+                        telegram_user_id, menu_id, menu_progress_text(language, "failed"),
+                    )
                     try:
                         if isinstance(proc_exc, MenuPortraitInputRejected) and failure_status != MenuStatus.PARTIAL_SUCCESS:
                             note, label = rejected_portrait_copy(language, proc_exc.role)

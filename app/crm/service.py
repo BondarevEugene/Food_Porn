@@ -66,7 +66,7 @@ def date_range(days: int) -> tuple[datetime, datetime]:
     return datetime.combine((end - timedelta(days=days - 1)).date(), datetime.min.time(), UTC), end
 
 
-def order_queries():
+def order_queries(*, actual_payment_dates: bool = False):
     def payment_kind(paid, provider):
         return case(
             (~paid, literal("unpaid")),
@@ -89,7 +89,11 @@ def order_queries():
         Menu.payment_id.label("payment_id"),
         Menu.error_message.label("error"),
         Menu.created_at.label("created_at"),
-        func.coalesce(Menu.paid_at, case((Menu.is_paid, Menu.created_at))).label("paid_at"),
+        (
+            Menu.paid_at if actual_payment_dates else func.coalesce(
+                Menu.paid_at, case((Menu.is_paid, Menu.created_at)),
+            )
+        ).label("paid_at"),
         Menu.source_channel.label("source_channel"),
         func.lower(cast(Menu.status, String)).in_((
             "queued", "images_ready", "waiting_for_payment", "paid",
@@ -110,7 +114,7 @@ def order_queries():
         WallpaperOrder.payment_id,
         literal(None),
         WallpaperOrder.created_at,
-        func.coalesce(
+        WallpaperOrder.paid_at if actual_payment_dates else func.coalesce(
             WallpaperOrder.paid_at,
             case((WallpaperOrder.paid, WallpaperOrder.created_at)),
         ),

@@ -3,14 +3,15 @@ import hashlib
 import hmac
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
+from test_crm_tax_calculator import NOVEMBER, ROOT, seed_income
 
 from app.crm import omni_finance as f
 from app.crm.models import Expense
-from test_mini_crm import crm  # noqa: F401
+from test_mini_crm import crm, signed  # noqa: F401
 
 KEY = "ab" * 32
 
@@ -84,3 +85,45 @@ def test_all_rows_or_explicit_overflow():
     assert len(f.table("Test", ["A"], ([str(i)] for i in range(120)))["rows"]) == 120
     over = f.table("Test", ["A"], ([str(i)] for i in range(121)))
     assert over["rows"] == [] and "121" in over["note"]
+
+
+@pytest.mark.asyncio
+async def test_owner_payment_and_reversal_flow_into_signed_monthly_report(crm, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(f, "async_session_maker", crm.factory)
+    monkeypatch.setattr(f.tax_calculator, "today_local", lambda: date(2026, 12, 17))
+    monkeypatch.setenv("OMNI_ADMIN_FINANCE_READ_KEY", KEY)
+    await seed_income(crm)
+    headers = signed()
+    rate = {**NOVEMBER, "rate_pct": "6.25"}
+    assert (await crm.client.put(ROOT + "/rate", headers=headers, json=rate)).status_code == 200
+    payment_id, reversal_id = str(uuid.uuid4()), str(uuid.uuid4())
+    payment = {**NOVEMBER, "request_id": payment_id, "paid_on": "2026-12-04",
+               "amount_uah": "30.00", "note": "private tax payment memo"}
+    assert (await crm.client.post(ROOT + "/payments", headers=headers, json=payment)).status_code == 200
+
+    async def exported(query):
+        response = await crm.client.get(f"{f.PATH}?{query}", headers=sign(query))
+        assert response.status_code == 200
+        assert not any(private in response.text for private in (
+            payment_id, reversal_id, "private tax payment memo", "private reversal memo",
+        ))
+        return response
+
+    query = "period=month&year=2026&index=11"
+    response = await exported(query)
+    tax = next(t for t in response.json()["tables"] if t["title"] == f.TAX_TABLE_TITLE)
+    expected = ["2026-11", "1000.00", "25", "6.25", "62.50", "30.00", "32.50", "0.00"]
+    assert tax["rows"] == [expected]
+    assert "2026-12-04" not in str(tax)
+    assert "ФОП" in tax["note"]
+    quarter = await exported("period=quarter&year=2026&index=4")
+    table = next(t for t in quarter.json()["tables"] if t["title"] == f.TAX_TABLE_TITLE)
+    assert [row[0] for row in table["rows"]] == ["2026-10", "2026-11", "2026-12"]
+    assert table["rows"][0][3:5] == ["—", "—"]
+    assert table["rows"][1] == expected
+
+    reversal = {"request_id": reversal_id, "reason": "private reversal memo"}
+    path = ROOT + f"/payments/{payment_id}/reverse"
+    assert (await crm.client.post(path, headers=headers, json=reversal)).status_code == 200
+    report = next(t for t in (await exported(query)).json()["tables"] if t["title"] == f.TAX_TABLE_TITLE)
+    assert report["rows"][0][5:] == ["0.00", "62.50", "0.00"]
