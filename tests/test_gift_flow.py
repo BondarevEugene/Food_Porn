@@ -427,10 +427,14 @@ async def test_payment_uses_actual_five_scene_usage_plus_five_percent(tmp_path, 
     monkeypatch.setattr(wallpaper, "GoalScenePlanner", Planner)
     monkeypatch.setattr(wallpaper, "ReplicateVisionBoardRenderer", Renderer)
     monkeypatch.setattr(wallpaper, "WallpaperOrderRepository", Repo)
+    attribute = AsyncMock()
+    monkeypatch.setattr(wallpaper, "attribute_collage_for_payment", attribute)
     message = fake_message()
     message.bot = SimpleNamespace(create_invoice_link=AsyncMock(return_value="https://t.me/invoice"))
     await wallpaper.generate_wallpapers(message, FakeState(lang="ru", goals=GOALS), settings, SessionFactory())
     assert amounts == [Decimal("17.22")]
+    attribute.assert_awaited_once()
+    assert attribute.await_args.args[1].id == 7
     assert message.bot.create_invoice_link.await_args.kwargs["currency"] == "XTR"
     usage = SimpleNamespace(input_tokens_details=SimpleNamespace(text_tokens=200, image_tokens=2500),
         output_tokens_details=SimpleNamespace(image_tokens=6240, text_tokens=0), output_tokens=6240)
