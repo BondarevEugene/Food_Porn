@@ -43,9 +43,10 @@ from app.crm import (
     storage_preflight,
     storage_reconciliation,
     system_status,
+    tax_calculator,
 )
 from app.crm.login_tickets import consume_crm_login_ticket
-from app.crm.models import AdDraft, Audit, CustomerNote, Expense, Integration
+from app.crm.models import AdDraft, Audit, CustomerNote, Expense, Integration, TaxPayment
 from app.crm.security import (
     _crm_session_identity,
     crm_identity,
@@ -479,6 +480,102 @@ async def calendar_finance(
             return await service.calendar_finance(session, period, year, index)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+TaxYear = Annotated[int, Query(ge=2000, le=2100)]
+TaxRate = Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]
+TaxAmount = Annotated[Decimal, Field(gt=0, le=100_000_000, decimal_places=2)]
+
+
+class TaxPeriod(Payload):
+    year: int = Field(ge=2000, le=2100)
+    month: int = Field(ge=1, le=12)
+
+    def month_date(self) -> date:
+        return date(self.year, self.month, 1)
+
+
+class TaxRateUpdate(TaxPeriod):
+    rate_pct: TaxRate | None
+
+
+class TaxPaymentCreate(TaxPeriod):
+    request_id: UUID
+    amount_uah: TaxAmount
+    paid_on: date
+    note: str = Field(default="", max_length=160)
+
+
+class TaxPaymentReversal(Payload):
+    request_id: UUID
+    reason: str = Field(min_length=3, max_length=160)
+
+
+@router.get("/api/finance/tax")
+async def tax_report(identity: Identity, year: TaxYear):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        return await tax_calculator.year_report(session, year)
+
+
+@router.put("/api/finance/tax/rate")
+async def update_tax_rate(payload: TaxRateUpdate, identity: Identity):
+    require_owner(identity)
+    month = payload.month_date()
+    if month > tax_calculator.first_of_month(tax_calculator.today_local()):
+        raise HTTPException(422, "Ставку можно задать для текущего или прошлого месяца")
+    async with async_session_maker() as session:
+        await tax_calculator.save_rate(session, month, payload.rate_pct, identity["actor"])
+        service.audit(session, identity["actor"], "finance.tax_rate", payload.model_dump(mode="json"))
+        await session.commit()
+    return {"ok": True}
+
+
+async def store_tax_entry(session, actor: str, request_id: UUID, **fields):
+    record_id = str(request_id)
+    session.add(TaxPayment(id=record_id, created_by=actor, created_at=datetime.now(UTC), **fields))
+    action = "finance.tax_payment_reversed" if fields["reverses_id"] else "finance.tax_payment"
+    service.audit(session, actor, action, {"id": record_id, "month": fields["month"].isoformat()})
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        saved = await session.get(TaxPayment, record_id)
+        if saved is None or any(getattr(saved, field) != value for field, value in fields.items()):
+            raise HTTPException(409, "Запись уже изменена или запрос использован") from None
+    return {"ok": True, "id": record_id}
+
+
+@router.post("/api/finance/tax/payments")
+async def create_tax_payment(payload: TaxPaymentCreate, identity: Identity):
+    require_owner(identity)
+    today = tax_calculator.today_local()
+    month = payload.month_date()
+    if month >= tax_calculator.first_of_month(today):
+        raise HTTPException(422, "Оплаты можно записывать только за завершённые месяцы")
+    if not date(2000, 1, 1) <= payload.paid_on <= today:
+        raise HTTPException(422, "Проверьте фактическую дату оплаты")
+    async with async_session_maker() as session:
+        return await store_tax_entry(
+            session, identity["actor"], payload.request_id, month=month, paid_on=payload.paid_on,
+            amount_minor=int(payload.amount_uah * 100), note=payload.note.strip(), reverses_id=None,
+        )
+
+
+@router.post("/api/finance/tax/payments/{payment_id}/reverse")
+async def reverse_tax_payment(payment_id: UUID, payload: TaxPaymentReversal, identity: Identity):
+    require_owner(identity)
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(422, "Укажите причину корректировки")
+    async with async_session_maker() as session:
+        main = await session.get(TaxPayment, str(payment_id))
+        if not main or main.reverses_id:
+            raise HTTPException(404, "Исходная оплата не найдена")
+        return await store_tax_entry(
+            session, identity["actor"], payload.request_id, month=main.month, paid_on=main.paid_on,
+            amount_minor=main.amount_minor, note=reason, reverses_id=main.id,
+        )
 
 
 class BalanceCheckpoint(Payload):

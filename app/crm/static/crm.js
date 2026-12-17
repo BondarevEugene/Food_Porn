@@ -23,11 +23,11 @@
   }
   const get = path => request(path);
   const write = (path,method,body) => request(path,{method,body:JSON.stringify(body)});
-  function period(){return `<select id="period" aria-label="Период">${[[7,'7 дней'],[30,'30 дней'],[90,'90 дней'],[365,'365 дней']].map(([value,label])=>`<option value="${value}" ${state.days===value?'selected':''}>${label}</option>`).join('')}</select>`;}
+  function period(){return `<select id="period" aria-label="${state.tab==='finance'?'Скользящий период операций':'Период'}">${[[7,'7 дней'],[30,'30 дней'],[90,'90 дней'],[365,'365 дней']].map(([value,label])=>`<option value="${value}" ${state.days===value?'selected':''}>${label}</option>`).join('')}</select>`;}
   function heading(sub,extra=''){return `<div class="page-head"><div><p class="eyebrow">FOOD_PORN / ${esc(titles[state.tab])}</p><h1>${esc(titles[state.tab])}</h1><p class="sub">${sub}</p></div><div class="actions">${['dashboard','orders','finance'].includes(state.tab)?period():''}${extra}<button class="secondary" data-action="refresh">↻ Обновить</button></div></div>`;}
   function badge(kind){const labels={cash:'Оплачено · UAH',stars:'Оплачено · Stars',vip:'VIP · бесплатно',unpaid:'Без оплаты',unclassified:'Уточнить провайдера',connected:'Подключено',error:'Ошибка',not_checked:'Не проверено',not_configured:'Не настроено'};return `<span class="badge ${['cash','stars','connected'].includes(kind)?'green':kind==='vip'?'gold':['error','unclassified'].includes(kind)?'red':''}">${esc(labels[kind]||kind)}</span>`;}
   function card(label,value,caption='',accent=false){return `<article class="card ${accent?'accent':''}"><div class="label">${label}<span>↗</span></div><div class="metric ${String(value).length>16?'compact':''}">${value}</div><div class="caption">${caption}</div></article>`;}
-  function table(headers,rows){return rows.length?`<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty"><strong>Пока нет записей</strong>Здесь появятся реальные данные из вашей базы.</div>`;}
+  function table(headers,rows){return rows.length?`<div class="table-wrap"${state.tab==='finance'?' tabindex="0" role="region" aria-label="Прокручиваемая финансовая таблица"':''}><table><thead><tr>${headers.map(h=>`<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty"><strong>Пока нет записей</strong>Здесь появятся реальные данные из вашей базы.</div>`;}
   function pager(data){return `<div class="pagination"><span>Всего: ${num(data.total)} · страница ${data.page}</span><div class="actions"><button class="button small" data-action="prev" ${data.page<=1?'disabled':''}>←</button><button class="button small" data-action="next" ${data.page*data.limit>=data.total?'disabled':''}>→</button></div></div>`;}
   function orderTable(rows){return table(['Заказ','Клиент','Статус / оплата','Цена счёта','Дата'],rows.map(row=>`<tr><td><span class="id-label">${row.product==='menu'?'M':'G'}-${row.id}</span><small>${row.product==='menu'?'Меню':'Карта желаний'}</small>${row.product==='menu'&&state.owner?
     '<button type="button" class="button small" data-action="menu-order-details" data-id="'+esc(row.id)+'">Карточка сета</button>':''}</td><td>${esc(row.name)}<small>Telegram ${row.telegram_id}</small></td><td>${badge(row.payment_kind)}<small>${esc(row.status)}${row.error?' · '+esc(row.error.slice(0,90)):''}</small></td><td>${row.payment_kind==='vip'?'Бесплатно':(row.provider==='telegram_stars'||(!row.paid&&Number(row.stars)>0))?num(row.stars)+' Stars':num(row.amount)+' UAH'}${row.provider?'<small>'+esc(row.provider)+'</small>':''}</td><td>${date(row.created_at)}</td></tr>`));}
@@ -104,10 +104,86 @@
   function orders(data){const extra=`<select id="product-filter" aria-label="Продукт">${[['all','Все продукты'],['menu','Меню'],['gift','Карта желаний']].map(([value,name])=>`<option value="${value}" ${state.product===value?'selected':''}>${name}</option>`).join('')}</select><select id="payment-filter" aria-label="Оплата">${[['all','Любая оплата'],['cash','Оплачено UAH'],['stars','Оплачено Stars'],['vip','VIP бесплатно'],['unpaid','Без оплаты'],['unclassified','Уточнить провайдера']].map(([value,name])=>`<option value="${value}" ${state.payment===value?'selected':''}>${name}</option>`).join('')}</select>`;return heading('Заказы, статусы, платёжные провайдеры и суммы счетов.',`<button class="primary" data-action="export" data-kind="orders">↓ Экспорт CSV</button>`)+`<section class="panel">${searchForm(extra)}${orderTable(data.items)}${pager(data)}</section><div class="note">Статусы оплаты устанавливаются платёжным обработчиком после проверки провайдера. Цена счёта — зафиксированная цена заказа.</div>`;}
   function calendarSelector(){
     const size={month:12,quarter:4,half:2,year:1}[state.financePeriod];
-    return `<div class="filters calendar-filters"><select id="finance-period" aria-label="Тип периода">${[['month','Месяц'],['quarter','Квартал'],['half','Полугодие'],['year','Год']].map(([v,l])=>`<option value="${v}" ${v===state.financePeriod?'selected':''}>${l}</option>`).join('')}</select><input id="finance-year" type="number" min="2000" max="2100" value="${state.financeYear}" aria-label="Год"><select id="finance-index" aria-label="Номер периода">${Array.from({length:size},(_,i)=>`<option value="${i+1}" ${i+1===state.financeIndex?'selected':''}>${state.financePeriod==='month'?new Date(2024,i,1).toLocaleString('ru-RU',{month:'long'}):state.financePeriod==='quarter'?(i+1)+' квартал':state.financePeriod==='half'?(i+1)+' полугодие':'Весь год'}</option>`).join('')}</select></div>`;
+    return `<div class="filters calendar-filters"><span class="finance-period-label">Календарный отчёт</span><select id="finance-period" aria-label="Тип периода">${[['month','Месяц'],['quarter','Квартал'],['half','Полугодие'],['year','Год']].map(([v,l])=>`<option value="${v}" ${v===state.financePeriod?'selected':''}>${l}</option>`).join('')}</select><input id="finance-year" type="number" min="2000" max="2100" value="${state.financeYear}" aria-label="Год"><select id="finance-index" aria-label="Номер периода">${Array.from({length:size},(_,i)=>`<option value="${i+1}" ${i+1===state.financeIndex?'selected':''}>${state.financePeriod==='month'?new Date(2024,i,1).toLocaleString('ru-RU',{month:'long'}):state.financePeriod==='quarter'?(i+1)+' квартал':state.financePeriod==='half'?(i+1)+' полугодие':'Весь год'}</option>`).join('')}</select></div>`;
+  }
+  function financeSummary(title,rows,note=''){
+    return '<section class="panel"><div class="panel-head"><h2>'+esc(title)+'</h2></div>'+
+      table(['Показатель','Значение','Как считается'],rows.map(([name,value,detail])=>
+        '<tr><td>'+esc(name)+'</td><td class="finance-number">'+esc(value)+'</td><td class="wrap">'+esc(detail)+'</td></tr>'))+
+      (note?'<p class="finance-summary-note">'+esc(note)+'</p>':'')+'</section>';
   }
   function calendarSummary(data){
-    return `<div class="cards">${card('Поступления UAH',num(data.revenue_uah)+'<span class="unit">UAH</span>','Подтверждённые платежи',true)}${card('Расходы UAH',num(data.expenses_total_uah)+'<span class="unit">UAH</span>','Ручные расходы + OpenAI')}${card('Результат UAH',num(data.balance_uah)+'<span class="unit">UAH</span>','Доходы минус учтённые расходы')}${card('Stars',num(data.revenue_stars)+'<span class="unit">Stars</span>','Без пересчёта в гривны')}</div><div class="note">Период: ${esc(data.start)} — ${esc(data.end_exclusive)} (конечная дата не включается). Меню: ${num(data.revenue_by_product.menu||0)} UAH; карта желаний: ${num(data.revenue_by_product.gift||0)} UAH. OpenAI: ${num(data.ai_cost_uah)} UAH (${data.ai_cost_source==='openai_actual'?'фактическая сверка':'локальная оценка'}). Другие валюты: ${esc(JSON.stringify(Object.fromEntries(Object.entries(data.expenses).filter(([k])=>k!=='UAH'))))}. Прочие неучтённые затраты в результат не входят.</div>`;
+    return financeSummary('Календарная сводка',[
+      ['Поступления',num(data.revenue_uah)+' UAH','Подтверждённые оплаты меню и карты желаний. Little Legend учитывается в отчёте по рентабельности.'],
+      ['Расходы',num(data.expenses_total_uah)+' UAH','Ручные расходы и OpenAI'],
+      ['Результат',num(data.balance_uah)+' UAH','Поступления минус учтённые расходы'],
+      ['Stars',num(data.revenue_stars)+' Stars','Без пересчёта в гривны'],
+      ['Меню',num(data.revenue_by_product.menu||0)+' UAH','Оплаты меню'],
+      ['Карта желаний',num(data.revenue_by_product.gift||0)+' UAH','Оплаты подарков'],
+      ['OpenAI',num(data.ai_cost_uah)+' UAH',data.ai_cost_source==='openai_actual'?'Импортированные списания':'Локальная оценка'],
+      ...Object.entries(data.expenses).filter(([currency])=>currency!=='UAH').map(([currency,value])=>
+        ['Ручные расходы',num(value)+' '+currency,'Не включены в итог UAH']),
+    ],'Период: '+data.start+' — '+data.end_exclusive+' (конечная дата не включается).');
+  }
+  const taxMonths=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+  const taxMoney=value=>value===null||value===undefined?'—':num(value)+' ₴';
+  function taxPanel(report){
+    const head='<section class="panel tax-panel" id="finance-tax" aria-labelledby="tax-title"><div class="panel-head"><h2 id="tax-title">Налоговый калькулятор</h2></div>';
+    if(!report)return head+'<p class="finance-summary-note" role="status">Данные калькулятора сейчас недоступны.</p></section>';
+    const monthRows=report.months.map(row=>{
+      const active=row.can_edit_rate;
+      const label=taxMonths[row.month-1];
+      const cell=(value)=>'<td class="finance-number">'+taxMoney(value)+'</td>';
+      return '<tr><th scope="row">'+esc(label)+'</th>'+cell(active?row.cash_uah:null)+
+        '<td class="finance-number">'+(active?num(row.stars_excluded):'—')+'</td>'+
+        '<td class="finance-number">'+(row.rate_pct===null?'—':num(row.rate_pct)+' %')+'</td>'+
+        cell(row.estimated_uah)+cell(active?row.paid_uah:null)+cell(row.remaining_uah)+cell(row.overpaid_uah)+
+        '<td class="tax-actions">'+(active?'<button class="button small" data-action="tax-rate" data-month="'+esc(row.month)+
+        '" aria-label="'+(row.rate_pct===null?'Задать ставку':'Изменить ставку')+'">Ставка</button>':'')+
+        (row.can_record_payment?'<button class="button small" data-action="tax-payment" data-month="'+esc(row.month)+'" aria-label="Записать оплату">Оплата</button>':'')+'</td></tr>';
+    });
+    const history=report.payments.map(row=>'<tr><th scope="row">'+esc(taxMonths[row.month-1])+'</th><td>'+
+      esc(row.paid_on.split('-').reverse().join('.'))+'</td><td class="finance-number">'+(row.reversal?'−':'')+taxMoney(row.amount_uah)+'</td><td class="wrap">'+
+      esc(row.note||'—')+'</td><td>'+(row.reversal?'Корректировка':row.reversed?'Скорректирована':'Записана')+'</td><td>'+date(row.recorded_at)+'</td><td>'+
+      (!row.reversal&&!row.reversed?'<button class="button small" data-action="tax-reverse" data-id="'+esc(row.id)+'">Скорректировать</button>':'')+'</td></tr>');
+    const undated=report.undated?.cash_count?'<p class="finance-summary-note">Не разнесено по месяцам за всё время: '+num(report.undated.cash_count)+' оплат, '+taxMoney(report.undated.cash_uah)+'. У них нет сохранённой даты оплаты.</p>':'';
+    return head+'<p class="finance-summary-note"><b>' +esc(report.year)+' год.</b> Основа расчёта: учтённые денежные поступления UAH по трём продуктам. Stars показаны отдельно. Другие поступления и банковские данные не подгружаются. Ставку вводите сами; расчёт ориентировочный, не декларация и не платёж.</p>'+undated+
+      '<p class="finance-summary-note"><b>Уплачено за месяцы года: '+taxMoney(report.total_paid_uah)+'</b></p>'+
+      '<p class="finance-summary-note tax-scroll-hint">Прокрутите таблицу вправо, чтобы увидеть итог и действия.</p>'+
+      table(['Месяц','Поступления UAH','Stars отдельно','Ставка','Расчёт','Уплачено','Осталось','Сверх расчёта','Действия'],monthRows)+
+      '<details class="tax-history"'+(state.taxHistoryOpen?' open':'')+'><summary>Журнал фактических оплат · '+num(report.payments.length)+'</summary>'+
+      '<p>Учитывайте фактическую дату и сумму. Поправка создаёт отдельную запись, исходная оплата остаётся в истории.</p>'+
+      table(['За какой месяц','Дата оплаты','Сумма','Примечание','Статус','Дата записи','Действие'],history)+'</details></section>';
+  }
+  function openTaxDialog(action,el){
+    if(!state.owner||state.tab!=='finance')return;
+    const report=state.data?.[9];
+    if(!report)return;
+    if(action==='tax-reverse'){
+      const record=report.payments.find(row=>row.id===el.dataset.id&&!row.reversed&&!row.reversal);
+      if(!record)return;
+      showDialog('<h2>Скорректировать оплату</h2><p>Сумма '+taxMoney(record.amount_uah)+' уйдёт из итога. Исходная запись останется в истории. Это не возврат денег.</p>'+
+        '<form data-form="tax-reverse" data-id="'+esc(record.id)+'"><label>Причина <input name="reason" minlength="3" maxlength="160" required></label>'+
+        '<div class="form-footer"><button type="submit" class="primary">Записать корректировку</button></div></form>');
+      return;
+    }
+    const row=report.months.find(m=>String(m.month)===el.dataset.month);
+    if(!row)return;
+    const caption=taxMonths[row.month-1]+' '+report.year;
+    const hidden='<input type="hidden" name="year" value="'+esc(report.year)+'"><input type="hidden" name="month" value="'+esc(row.month)+'">';
+    if(action==='tax-rate'&&row.can_edit_rate){
+      showDialog('<h2>Ставка · '+esc(caption)+'</h2><p>Пустое поле убирает ставку. Нулевая ставка вводится явно.</p>'+
+        '<form data-form="tax-rate">'+hidden+'<label>Ставка, % <input name="rate_pct" type="number" step="0.01" min="0" max="100" inputmode="decimal" value="'+esc(row.rate_pct??'')+'"></label>'+
+        '<div class="form-footer"><button type="submit" class="primary">Сохранить ставку</button></div></form>');
+    }
+    if(action==='tax-payment'&&row.can_record_payment){
+      showDialog('<h2>Записать оплату · '+esc(caption)+'</h2><p>Укажите уже уплаченные средства. Mini CRM не проводит платёж.</p>'+
+        '<form data-form="tax-payment">'+hidden+
+        '<label>Фактическая дата оплаты <input name="paid_on" type="date" min="2000-01-01" max="'+esc(report.today)+'" value="'+esc(report.today)+'" required></label>'+
+        '<label>Сумма, UAH <input name="amount_uah" type="number" min="0.01" max="100000000" step="0.01" inputmode="decimal" required></label>'+
+        '<label>Примечание (необязательно) <input name="note" maxlength="160"></label>'+
+        '<div class="form-footer"><button type="submit" class="primary">Записать оплату</button></div></form>');
+    }
   }
   function products(data){
     const currencyLabels={stars:'Stars',uah:'Гривны (₴)',usd:'Доллары ($)'};
@@ -189,7 +265,12 @@
     const u=v=>num(v)+' ₴';
     return '<section class="panel"><div class="panel-head"><div><h2>За весь период · '+esc(p.first_year)+'–'+esc(p.last_year)+'</h2><p>Учтённые денежные операции UAH</p></div></div><div class="cards">'+card('Выручка',u(p.totals.revenue),'Накопительно',true)+card('Расходы',u(p.totals.cost),'Накопительно')+card('Финансовый результат',u(p.totals.profit),'Накопительно')+card('Маржинальность',p.margin_pct==null?'—':num(p.margin_pct)+'%','Результат / выручка')+'</div>'+table(['Год','Выручка','Расходы','Результат','Накопленный результат'],p.years.map(y=>'<tr><td>'+y.year+'</td><td>'+u(y.revenue)+'</td><td>'+u(y.cost)+'</td><td>'+u(y.profit)+'</td><td><span class="badge '+(Number(y.cumulative_profit)<0?'red':'green')+'">'+u(y.cumulative_profit)+'</span></td></tr>'))+'</section>';
   }
-  function finance(data){const [stats,expenses,ledger,calendar,balance,profitability,budget,scenarios,lifetime]=data;const ai=stats.ai_costs||{};const actions=`${state.owner?'<button class="secondary" data-action="openai-sync">⇄ Сверить OpenAI</button><button class="secondary" data-action="expense-categories">⚙ Категории расходов</button><button class="secondary" data-action="finance-export">↓ Excel</button>':''}<button class="primary" data-action="expense">+ Добавить расход</button>`;return heading('Коммерческие оплаты, расходы и журнал ledger.',actions)+calendarSelector()+calendarSummary(calendar)+balanceGuardian(balance)+profitabilityPanel(profitability)+budgetPanel(budget)+scenarioPanel(scenarios)+lifetimePanel(lifetime)+`<div class="cards">${card('Выручка UAH',num(stats.revenue_uah)+'<span class="unit">UAH</span>','По дате подтверждённой оплаты',true)}${card('Все расходы',num(stats.expenses_total_uah||0)+'<span class="unit">UAH</span>',`${num(ai.operations||0)} AI-операций`)}${card('Учётный результат UAH',num(stats.balance_uah)+'<span class="unit">UAH</span>','Выручка минус ручные и AI-расходы')}${card('OpenAI',num(ai.effective_uah||0)+'<span class="unit">UAH</span>',ai.source==='openai_actual'?'Фактический счёт OpenAI':'Локальная оценка')}</div><div class="note">OpenAI: локальная детализация ${num(ai.estimated_usd||0)} USD / ${num(ai.estimated_uah||0)} UAH; фактически импортировано ${num(ai.actual_usd||0)} USD / ${num(ai.actual_uah||0)} UAH. В итог включается фактическая сумма, а до синхронизации — локальная оценка. ${Object.entries(stats.expenses).filter(([currency])=>currency!=='UAH').map(([currency,value])=>`Ручные расходы ${currency}: ${num(value)}.`).join(' ')}</div><section class="panel"><div class="panel-head"><div><h2>Ручные расходы</h2><p>Аннулирование сохраняет исходную запись и причину</p></div></div>${table(['Дата','Категория / описание','Сумма','Состояние'],expenses.items.map(row=>`<tr><td>${date(row.date)}</td><td class="wrap">${esc(row.description)}<small>${esc(row.category)} · ${esc(row.created_by)}</small></td><td>${num(row.amount)} ${esc(row.currency)}</td><td>${row.voided?'<span class="badge red">Аннулирован</span><small>'+esc(row.void_reason)+'</small>':`<button class="button small danger" data-action="void" data-id="${esc(row.id)}">Аннулировать</button>`}</td></tr>`))}${pager(expenses)}</section><section class="panel"><div class="panel-head"><div><h2>Ledger · последние транзакции</h2><p>Пополнение, удержание, списание и возврат удержания</p></div></div>${ledger.available?`<div class="panel-body stats-inline">Баланс: <b>${num(ledger.balance_minor)} мин. ед.</b> Удержано: <b>${num(ledger.held_minor)} мин. ед.</b><span>В модели ledger валюта не зафиксирована.</span></div>`+table(['Дата','Клиент / ссылка','Тип','Минимальные единицы'],ledger.items.map(row=>`<tr><td>${date(row.date)}</td><td>${esc(row.owner)}<small>${esc(row.reference)}</small></td><td>${esc(row.type)}</td><td>${num(row.amount_minor)}</td></tr>`)):`<div class="empty">Ledger-таблицы пока не созданы. Заказы и учёт расходов работают независимо.</div>`}</section>`;}
+  function finance(data){const [stats,expenses,ledger,calendar,balance,profitability,budget,scenarios,lifetime,tax]=data;const ai=stats.ai_costs||{};const actions=`${state.owner?'<button class="secondary" data-action="openai-sync">⇄ Сверить OpenAI</button><button class="secondary" data-action="expense-categories">⚙ Категории расходов</button><button class="secondary" data-action="finance-export">↓ Excel</button>':''}<button class="primary" data-action="expense">+ Добавить расход</button>`;return heading('Коммерческие оплаты, расходы и внутренний баланс.',actions)+'<nav class="finance-shortcuts" aria-label="Разделы финансов"><a href="#finance-tax">Налоговый калькулятор</a></nav>'+calendarSelector()+calendarSummary(calendar)+taxPanel(tax)+balanceGuardian(balance)+profitabilityPanel(profitability)+budgetPanel(budget)+scenarioPanel(scenarios)+lifetimePanel(lifetime)+financeSummary('Операции за '+state.days+' дней',[
+      ['Выручка',num(stats.revenue_uah)+' UAH','По дате подтверждённой оплаты'],
+      ['Все расходы',num(stats.expenses_total_uah||0)+' UAH',num(ai.operations||0)+' AI-операций'],
+      ['Учётный результат',num(stats.balance_uah)+' UAH','Выручка минус ручные и AI-расходы'],
+      ['OpenAI',num(ai.effective_uah||0)+' UAH',ai.source==='openai_actual'?'Фактическая сверка':'Локальная оценка'],
+    ])+`<div class="note">OpenAI: локальная детализация ${num(ai.estimated_usd||0)} USD / ${num(ai.estimated_uah||0)} UAH; фактически импортировано ${num(ai.actual_usd||0)} USD / ${num(ai.actual_uah||0)} UAH. В итог включается фактическая сумма, а до синхронизации — локальная оценка. ${Object.entries(stats.expenses).filter(([currency])=>currency!=='UAH').map(([currency,value])=>`Ручные расходы ${currency}: ${num(value)}.`).join(' ')}</div><section class="panel"><div class="panel-head"><div><h2>Ручные расходы</h2><p>Аннулирование сохраняет исходную запись и причину</p></div></div>${table(['Дата','Категория / описание','Сумма','Состояние'],expenses.items.map(row=>`<tr><td>${date(row.date)}</td><td class="wrap">${esc(row.description)}<small>${esc(row.category)} · ${esc(row.created_by)}</small></td><td>${num(row.amount)} ${esc(row.currency)}</td><td>${row.voided?'<span class="badge red">Аннулирован</span><small>'+esc(row.void_reason)+'</small>':`<button class="button small danger" data-action="void" data-id="${esc(row.id)}">Аннулировать</button>`}</td></tr>`))}${pager(expenses)}</section><section class="panel"><div class="panel-head"><div><h2>Ledger · последние транзакции</h2><p>Пополнение, удержание, списание и возврат удержания</p></div></div>${ledger.available?`<div class="panel-body stats-inline">Баланс: <b>${num(ledger.balance_minor)} мин. ед.</b> Удержано: <b>${num(ledger.held_minor)} мин. ед.</b><span>В модели ledger валюта не зафиксирована.</span></div>`+table(['Дата','Клиент / ссылка','Тип','Минимальные единицы'],ledger.items.map(row=>`<tr><td>${date(row.date)}</td><td>${esc(row.owner)}<small>${esc(row.reference)}</small></td><td>${esc(row.type)}</td><td>${num(row.amount_minor)}</td></tr>`)):`<div class="empty">Ledger-таблицы пока не созданы. Заказы и учёт расходов работают независимо.</div>`}</section>`;}
   const configFields={meta:[['ad_account_id','Ad Account ID','123456789'],['pixel_id','Pixel ID · необязательно',''],['api_version','Версия Graph API','v24.0']],google_ads:[['customer_id','Customer ID','1234567890'],['login_customer_id','Manager ID · необязательно',''],['client_id','OAuth Client ID',''],['api_version','Версия Google Ads API','v25']]};
   const secretFields={meta:[['access_token','Access Token']],google_ads:[['client_secret','OAuth Client Secret'],['refresh_token','OAuth Refresh Token'],['developer_token','Developer Token · необязательно']]};
   function advertisingReports(data,providers=['meta','google_ads']){return `<div class="note">Синхронизация читает статистику кампаний. Создание рекламы и изменение бюджетов здесь не выполняются. Рекламные расходы не переносятся в журнал автоматически.</div><div class="integration-grid">${providers.map(provider=>{const item=data.items.find(row=>row.provider===provider)||{config:{},status:'not_configured',enabled:false};const report=item.report?.scope==='instagram'?null:item.report;return `<section class="panel"><div class="panel-body"><div class="integration-title"><div class="provider-heading"><span class="provider-icon">${provider==='meta'?'∞':'G'}</span><div><h2>${provider==='meta'?'Подключить Instagram Ads':'Google Ads'}</h2><p class="sub">${provider==='meta'?'Рекламный кабинет Meta · только чтение':'Поиск и рекламная сеть'}</p></div></div>${badge(item.status)}</div><form data-form="integration" data-provider="${provider}"><div class="form-grid">${configFields[provider].map(([key,label,placeholder])=>`<div><label>${label}</label><input name="${key}" value="${esc(item.config[key]||(['api_version'].includes(key)?placeholder:''))}" placeholder="${placeholder}" ${!state.owner?'disabled':''}></div>`).join('')}${secretFields[provider].map(([key,label])=>`<div class="full"><label>${label}</label><input type="password" autocomplete="new-password" name="${key}" placeholder="${item.credentials_saved?'Ключ сохранён · оставьте пустым, чтобы сохранить':'Введите ключ'}" ${!state.owner?'disabled':''}></div>`).join('')}<label class="check full"><input type="checkbox" name="enabled" ${item.enabled?'checked':''} ${!state.owner?'disabled':''}>Интеграция включена</label></div>${state.owner?'<div class="form-footer"><button class="primary" type="submit">Сохранить</button><button class="secondary" type="button" data-action="sync" data-provider="'+provider+'">Проверить и синхронизировать</button></div>':'<p class="sub">API-ключами управляет владелец из ADMIN_TELEGRAM_IDS.</p>'}</form>${item.last_error?'<div class="note warning" style="margin-top:18px">'+esc(item.last_error)+'</div>':''}<p class="field-help" style="margin-top:14px">Последняя проверка: ${item.last_checked_at?esc(new Date(item.last_checked_at).toLocaleString('ru-RU')):'не выполнялась'}. Ключи зашифрованы и не возвращаются в браузер.</p>${report?`<div class="stats-inline"><span>${esc(report.account)}</span><span>${esc(report.since)} — ${esc(report.until)}</span><span>Расход: <b>${num(report.campaigns.reduce((sum,row)=>sum+Number(row.spend),0))} ${esc(report.currency)}</b></span></div>${report.truncated?'<div class="note warning">Отчёт ограничен первыми 5000 кампаниями.</div>':''}${table(['Кампания','Расход','Клики / показы','Конверсии'],report.campaigns.map(row=>`<tr><td class="wrap">${esc(row.name)}<small>${esc(row.id)}</small></td><td>${num(row.spend)} ${esc(row.currency)}</td><td>${num(row.clicks)} / ${num(row.impressions)}</td><td>${num(row.conversions)}</td></tr>`))}`:''}</div></section>`;}).join('')}</div>`;}
@@ -689,12 +770,13 @@
       '</div>';
   }
   async function render(){
+    document.body.classList.toggle('crm-finance',state.tab==='finance');
     const version=++state.version;content.innerHTML='<div class="loading">Загружаем данные…</div>';
     document.querySelector('#crumb').textContent=titles[state.tab];document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===state.tab));
     const query=new URLSearchParams({days:state.days,page:state.page,search:state.search,product:state.product,payment:state.payment});
     try{
       let data;
-      if(state.tab==='finance')data=await Promise.all([get('/dashboard?days='+state.days),get('/expenses?days='+state.days+'&page='+state.page),get('/ledger'),get('/finance/calendar?period='+state.financePeriod+'&year='+state.financeYear+'&index='+state.financeIndex),get('/openai-balance').catch(()=>null),get('/finance/profitability?year='+state.financeYear).catch(()=>null),get('/finance/budget?year='+state.financeYear).catch(()=>null),get('/finance/scenarios').catch(()=>null),get('/finance/lifetime').catch(()=>null)]);
+      if(state.tab==='finance')data=await Promise.all([get('/dashboard?days='+state.days),get('/expenses?days='+state.days+'&page='+state.page),get('/ledger'),get('/finance/calendar?period='+state.financePeriod+'&year='+state.financeYear+'&index='+state.financeIndex),get('/openai-balance').catch(()=>null),get('/finance/profitability?year='+state.financeYear).catch(()=>null),get('/finance/budget?year='+state.financeYear).catch(()=>null),get('/finance/scenarios').catch(()=>null),get('/finance/lifetime').catch(()=>null),get('/finance/tax?year='+state.financeYear).catch(()=>null)]);
       else if(state.tab==='ads'){
         const [drafts,integrations]=await Promise.allSettled([get('/ads/drafts'),get('/integrations')]);
         data={drafts:drafts.status==='fulfilled'?drafts.value:null,draftsError:drafts.status==='rejected',
@@ -834,6 +916,7 @@
       if(action==='prev'||action==='next'){state.page+=action==='next'?1:-1;await render();return;}
       if(action==='close-dialog'){closeDialog();return;}
       if(action==='note'){const row=state.data.items.find(row=>String(row.telegram_id)===el.dataset.id);showDialog(`<h2>Заметка о клиенте</h2><p class="sub" style="margin-bottom:15px">Telegram ${esc(el.dataset.id)}</p><form data-form="note" data-id="${esc(el.dataset.id)}"><textarea name="note" maxlength="4000">${esc(row.note||'')}</textarea><div class="form-footer"><button class="primary">Сохранить заметку</button></div></form>`);return;}
+      if(['tax-rate','tax-payment','tax-reverse'].includes(action)){openTaxDialog(action,el);return;}
       if(action==='finance-period'){
         const closed=el.dataset.closed==='1';
         showDialog('<h2>'+(closed?'Открыть':'Закрыть')+' отчётный месяц</h2><p>При закрытии сохраняется снимок P&L. Ручные расходы защищены от изменений.</p><form data-form="finance-period"><input type="hidden" name="year" value="'+state.financeYear+'"><input type="hidden" name="month" value="'+esc(el.dataset.month)+'"><input type="hidden" name="closed" value="'+(!closed)+'"><label>Причина</label><textarea name="reason" minlength="3" maxlength="500" required></textarea><button class="primary">Подтвердить</button></form>');return;
@@ -963,6 +1046,20 @@
         }
         if(!Object.keys(rows).length){toast('Изменений нет');return;}
         await write('/product-catalog','PATCH',{rows});toast('Продукты и цены сохранены');await render();return;
+      }
+      if(['tax-rate','tax-payment','tax-reverse'].includes(type)){
+        if(!state.owner)return;
+        if(type==='tax-rate'){
+          await write('/finance/tax/rate','PUT',{year:Number(data.year),month:Number(data.month),rate_pct:data.rate_pct===''?null:data.rate_pct});
+        }else{
+          form.dataset.requestId ||= crypto.randomUUID();
+          if(type==='tax-payment')await write('/finance/tax/payments','POST',{...data,year:Number(data.year),month:Number(data.month),request_id:form.dataset.requestId});
+          else await write('/finance/tax/payments/'+encodeURIComponent(form.dataset.id)+'/reverse','POST',{reason:data.reason,request_id:form.dataset.requestId});
+        }
+        state.taxHistoryOpen=type!=='tax-rate';
+        closeDialog();toast('Сохранено');await render();
+        document.getElementById('finance-tax')?.scrollIntoView({block:'start'});
+        return;
       }
       if(type==='openai-balance'){await write('/openai-balance','PUT',data);toast('Контрольный остаток сохранён');await render();return;}
       if(type==='portrait-limits')await write('/settings','PATCH',{values:data});

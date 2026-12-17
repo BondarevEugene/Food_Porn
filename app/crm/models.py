@@ -10,6 +10,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -216,6 +217,35 @@ class CRMLoginTicket(CRMBase):
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TaxMonth(CRMBase):
+    """One manually selected estimate rate per month, in basis points."""
+
+    __tablename__ = "crm_tax_months"
+    __table_args__ = (CheckConstraint("rate_bps BETWEEN 0 AND 10000", name="crm_tax_rate_range"),)
+    month: Mapped[date] = mapped_column(Date, primary_key=True)
+    rate_bps: Mapped[int | None] = mapped_column(Integer)
+    updated_by: Mapped[str] = mapped_column(String(100))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TaxPayment(CRMBase):
+    """An actual payment or its bookkeeping reversal; cash never moves here."""
+
+    __tablename__ = "crm_tax_payments"
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="crm_tax_amount_positive"),
+        CheckConstraint("reverses_id IS NULL OR reverses_id <> id", name="crm_tax_no_self_reversal"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    month: Mapped[date] = mapped_column(Date, index=True)
+    paid_on: Mapped[date] = mapped_column(Date)
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    note: Mapped[str] = mapped_column(String(160), default="")
+    reverses_id: Mapped[str | None] = mapped_column(ForeignKey("crm_tax_payments.id"), unique=True)
+    created_by: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 async def initialize_schema(engine) -> None:
