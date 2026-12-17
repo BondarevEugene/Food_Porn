@@ -14,7 +14,6 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from sqlalchemy import String, cast, func, inspect, literal, select
-from src.billing.models import Account, Transaction
 
 from app.crm import (
     expense_policy,
@@ -28,6 +27,7 @@ from app.crm import (
 from app.crm.models import Expense
 from app.database.models import AppSetting
 from app.database.session import async_session_maker
+from src.billing.models import Account, Transaction
 
 PATH = "/internal/omni/v1/finance"
 TAX_TABLE_TITLE = "Налоговая сводка по месяцам"
