@@ -22,9 +22,9 @@ def _actions(markup):
 
 def test_main_menu_contains_three_products_and_orders_before_services():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="uk"))
-    assert actions[:6] == [
+    assert actions[:7] == [
         "prod_food_porn", "prod_manifestation", "prod_little_legend",
-        "home_orders", "home_prices", "home_services",
+        "home_examples", "home_orders", "home_prices", "home_services",
     ]
     assert not any(action in actions for action in (
         "home_instruction", "home_faq", "home_support",
@@ -34,9 +34,9 @@ def test_main_menu_contains_three_products_and_orders_before_services():
 
 def test_main_menu_admin_entry_is_separate():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="en", is_admin=True))
-    assert actions[:6] == [
+    assert actions[:7] == [
         "prod_food_porn", "prod_manifestation", "prod_little_legend",
-        "home_orders", "home_prices", "home_services",
+        "home_examples", "home_orders", "home_prices", "home_services",
     ]
     assert actions[-1] == "admin_home"
 
@@ -256,3 +256,56 @@ async def test_home_prices_reads_catalog_and_does_not_open_an_order(monkeypatch)
     assert "200 грн" in message.args[0]
     assert _actions(message.kwargs["reply_markup"]) == ["back_to_products"]
     callback.message.answer_photo.assert_not_called()
+
+
+async def test_start_uses_selected_language_and_shows_one_storefront(monkeypatch):
+    from app.bot.handlers import start
+
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "ru", "lang_selected": True}),
+                            clear=AsyncMock(), update_data=AsyncMock())
+    message = SimpleNamespace(text="/start", from_user=SimpleNamespace(id=42), answer=AsyncMock())
+    mock_home = AsyncMock(return_value=get_products_menu_keyboard(lang="ru"))
+    monkeypatch.setattr(start, "get_user_products_menu_keyboard", mock_home)
+    await start.cmd_start(message, state)
+    message.answer.assert_awaited_once()
+    copy = message.answer.await_args.args[0]
+    assert "Подарки с вашей историей" in copy
+    assert "PDF, рецепты и список покупок" in copy
+    assert "home_examples" in _actions(message.answer.await_args.kwargs["reply_markup"])
+    state.update_data.assert_awaited_once_with(ui_lang="ru", lang_selected=True)
+
+
+async def test_start_for_new_customer_shows_language_choices(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.bot.handlers import start
+
+    @asynccontextmanager
+    async def fake_session():
+        yield object()
+
+    monkeypatch.setattr(start, "async_session_maker", fake_session)
+    monkeypatch.setattr(start, "CustomerRepository", lambda _: SimpleNamespace(
+        by_telegram_id=AsyncMock(return_value=None),
+    ))
+    message = SimpleNamespace(text="/start", from_user=SimpleNamespace(id=42), answer=AsyncMock())
+    state = SimpleNamespace(get_data=AsyncMock(return_value={}), clear=AsyncMock())
+    await start.cmd_start(message, state)
+    message.answer.assert_awaited_once()
+    assert _actions(message.answer.await_args.kwargs["reply_markup"]) == ["ui_lang:uk", "ui_lang:ru", "ui_lang:en"]
+
+
+async def test_storefront_examples_respect_catalog_and_do_not_start_an_order(monkeypatch):
+    from app.bot.handlers import start
+
+    keyboard = get_products_menu_keyboard(lang="ru")
+    keyboard.inline_keyboard = [row for row in keyboard.inline_keyboard if row[0].callback_data != "prod_manifestation"]
+    monkeypatch.setattr(start, "get_user_products_menu_keyboard", AsyncMock(return_value=keyboard))
+    callback = guide_callback("home_examples")
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "ru"}))
+    await start.show_storefront_examples(callback, state)
+    assert _actions(callback.message.answer.await_args.kwargs["reply_markup"]) == ["help_demo:menu", "back_to_products"]
+    assert "коллаж" not in start._storefront_text("ru", keyboard)
+    callback.message.answer_photo.assert_awaited_once()
+    assert callback.message.answer_photo.await_args.args[0].path.name == "menu.jpg"
+    callback.message.answer_media_group.assert_not_awaited()
