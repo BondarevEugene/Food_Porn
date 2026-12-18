@@ -31,6 +31,7 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     FSInputFile,
     InlineKeyboardButton,
@@ -57,6 +58,7 @@ from app.bot.portrait_review_ui import (
     summary_keyboard,
 )
 from app.config import Settings, get_settings
+from app.crm import menu_archive, menu_archive_read
 from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
 from app.database.models import Customer, FileKind, ItemCategory, Menu, MenuStatus
@@ -938,14 +940,30 @@ async def open_order_material(
                 await callback.message.answer(body[offset:offset + 3500], parse_mode=None)
             return
         kind = FileKind.PRINT_PDF if callback_data.action == "download_menu" else FileKind.RECIPE_SHEET
-        path = paid_menu_document(menu, kind)
+        try:
+            document = FSInputFile(paid_menu_document(menu, kind))
+        except MenuDeliveryUnavailable:
+            if kind != FileKind.PRINT_PDF:
+                raise
+            document = await _archived_menu_upload(menu, session_factory)
     except MenuDeliveryUnavailable:
         await callback.answer(look_text(language, "Материал недоступен. Повторная оплата не нужна.", "Матеріал недоступний. Повторна оплата не потрібна.", "Material unavailable. No new payment required."), show_alert=True)
         return
     await callback.answer()
     await callback.bot.send_document(
-        chat_id=callback.from_user.id, document=FSInputFile(path), request_timeout=180,
+        chat_id=callback.from_user.id, document=document, request_timeout=180,
     )
+
+
+async def _archived_menu_upload(menu, session_factory):
+    try:
+        async with session_factory() as session:
+            archive = await menu_archive_read.find_pdf(session, menu, get_settings().storage_root)
+        if archive:
+            return BufferedInputFile(await menu_archive_read.read_pdf(archive), filename=archive.name)
+    except (menu_archive.ArchiveUnavailable, SQLAlchemyError):
+        pass
+    raise MenuDeliveryUnavailable("Archived menu is unavailable")
 
 
 @router.callback_query(MenuAction.filter(F.action == "resend"))
@@ -955,6 +973,9 @@ async def resend_paid_menu(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Resend saved PDFs; never re-enter the AI pipeline or payment flow."""
+    if not _is_private(callback):
+        await callback.answer("Откройте личный чат.", show_alert=True)
+        return
     async with session_factory() as session:
         menu = await MenuRepository(session).get(callback_data.menu_id, full=True)
 
@@ -963,7 +984,12 @@ async def resend_paid_menu(
         return
 
     try:
-        booklet, recipes = paid_menu_documents(menu)
+        try:
+            booklet, recipes = paid_menu_documents(menu)
+            booklet_document = FSInputFile(str(booklet))
+        except MenuDeliveryUnavailable:
+            recipes = paid_menu_document(menu, FileKind.RECIPE_SHEET)
+            booklet_document = await _archived_menu_upload(menu, session_factory)
     except MenuDeliveryUnavailable:
         await callback.answer(
             "Готовые файлы недоступны. Обратитесь в поддержку; повторно оплачивать не нужно.",
@@ -975,7 +1001,7 @@ async def resend_paid_menu(
     try:
         await callback.bot.send_document(
             chat_id=callback.from_user.id,
-            document=FSInputFile(str(booklet)),
+            document=booklet_document,
             request_timeout=180,
         )
         await callback.bot.send_document(

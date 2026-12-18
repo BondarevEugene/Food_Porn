@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
 
+import app.crm.menu_archive_read as menu_archive_read
 from app.config import get_settings
 from app.crm import (
     ad_drafts,
@@ -863,6 +864,25 @@ async def archive_completed_menu(menu_id: int, payload: MenuArchiveRequest, iden
     return {"status": "verified", "bytes": receipt.size, "local_preserved": True}
 
 
+@router.get("/api/orders/menu/{menu_id}/archive/pdf")
+async def read_archived_menu(menu_id: int, identity: Identity):
+    """Check the R2 copy even if the original still exists."""
+    require_owner(identity)
+    async with async_session_maker() as session:
+        menu = await MenuRepository(session).get(menu_id, full=True)
+        record = await menu_archive_read.find_pdf(session, menu, get_settings().storage_root) if menu else None
+    if not record:
+        raise HTTPException(404, "Проверенная копия этого PDF не найдена.")
+    try:
+        data = await menu_archive_read.read_pdf(record)
+    except menu_archive.ArchiveUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
+    return Response(data, media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": f'attachment; filename="{record.name}"',
+    })
+
+
 class MenuOrderAction(Payload):
     action: Literal["retry", "resend"]
     confirmation: Literal["ПОВТОРИТЬ", "ОТПРАВИТЬ"]
@@ -877,6 +897,7 @@ async def menu_order_details(menu_id: int, identity: Identity):
             raise HTTPException(404, "Сет не найден.")
         details, _ = await menu_operations.inspect_order(session, menu, get_settings())
         details["archive_configured"] = menu_archive.configured()
+        details["archive_pdf"] = bool(await menu_archive_read.find_pdf(session, menu, get_settings().storage_root))
         try:
             details["can_archive"] = bool(menu_archive.menu_pdf_path(menu, get_settings().storage_root))
         except menu_archive.ArchiveUnavailable:

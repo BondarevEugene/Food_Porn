@@ -60,6 +60,7 @@
       '<div class="form-footer">'+
       (a.retry?'<button class="primary" data-action="menu-order-retry" data-id="'+esc(data.id)+'">Продолжить сборку</button>':'')+
       (a.resend?'<button class="secondary" data-action="menu-order-resend" data-id="'+esc(data.id)+'">Переотправить PDF</button>':'')+
+      (data.archive_pdf?'<button class="secondary" data-action="menu-order-archive-pdf" data-id="'+esc(data.id)+'">Скачать PDF из R2</button>':'')+
       (data.can_archive?(data.archive_configured?
         '<button class="secondary" data-action="menu-order-archive" data-id="'+esc(data.id)+'">Копия в R2</button>':
         '<span class="sub">Архив заказов в R2 не подключён</span>'):'')+
@@ -876,6 +877,18 @@
       if(action==='menu-order-details'){
         const details=await get('/orders/menu/'+encodeURIComponent(el.dataset.id));
         showDialog(menuOrderDetails(details));return;
+      }
+      if(action==='menu-order-archive-pdf'){
+        if(!state.owner)return;
+        const menuId=Number(el.dataset.id);
+        if(!Number.isSafeInteger(menuId)||menuId<1)return;
+        el.disabled=true;
+        const response=await request('/orders/menu/'+menuId+'/archive/pdf',{},true);
+        const url=URL.createObjectURL(await response.blob());
+        const link=document.createElement('a');link.href=url;
+        link.download='food_porn_menu_'+menuId+'_R2.pdf';link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),5000);
+        toast('PDF прочитан из R2. Оригинал не изменён.');return;
       }
       if(action==='menu-order-archive'){
         if(!state.owner)return;
