@@ -172,3 +172,9 @@ body.crm-finance{color-scheme:dark;--bg:#0a0b0d;--surface:#141619;--surface2:#1a
  .crm-finance .tax-panel .table-wrap thead th:first-child,
  .crm-finance .tax-panel .table-wrap tbody th:first-child{position:sticky;left:0;background:var(--surface2);z-index:1}
 }
+
+.storage-product-button{text-align:left;color:inherit;cursor:pointer;min-width:0}
+.storage-product-button[aria-pressed="true"]{border-color:#9ccead;background:rgba(156,206,173,.13)}
+.storage-product-button:focus-visible{outline:2px solid #9ccead;outline-offset:2px}
+.storage-plan-file{width:100%;min-width:0}
+.storage-plan-file input{flex:none}

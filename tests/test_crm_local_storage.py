@@ -1,5 +1,7 @@
 """Inspect the mounted volume without disclosing file contents or following links."""
 
+import os
+
 import pytest
 
 from app.crm import local_storage
@@ -90,3 +92,22 @@ def test_local_delete_accepts_only_exact_print_name():
         "/generated/7/food_porn_menu_7_A3_print.pdf",
     ):
         assert local_storage.print_pdf_order(name) is None
+
+
+def test_filter_totals_cover_every_page_but_exclude_other_products(tmp_path, monkeypatch):
+    oldest = _file(tmp_path, "generated/2/old.pdf", b"123")
+    newer = _file(tmp_path, "generated/2/new.pdf", b"123456")
+    _file(tmp_path, "generated/4/other.pdf", b"1234567890")
+    _file(tmp_path, "generated/wallpapers/job/result.jpg", b"gift")
+    os.utime(oldest, (100, 100))
+    os.utime(newer, (200, 200))
+    monkeypatch.setattr(local_storage, "PAGE_SIZE", 1)
+
+    one = local_storage.inventory(tmp_path, category="menu", search="generated/2/", sort="oldest")
+    two = local_storage.inventory(tmp_path, page=2, category="menu", search="generated/2/", sort="oldest")
+    assert one["total"] == two["total"] == 2
+    assert one["matched_bytes"] == two["matched_bytes"] == 9
+    assert one["items"][0]["path"] == "generated/2/old.pdf"
+    assert two["items"][0]["path"] == "generated/2/new.pdf"
+    assert one["used_bytes"] == 23
+    assert oldest.read_bytes() == b"123" and newer.read_bytes() == b"123456"

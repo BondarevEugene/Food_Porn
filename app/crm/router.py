@@ -223,7 +223,7 @@ async def storage_overview(identity: Identity):
 async def local_storage_inventory(
     identity: Identity, page: Page = 1, search: Search = "",
     category: Literal["all", "menu", "gift", "shared"] = "all",
-    sort: Literal["size", "date"] = "size",
+    sort: Literal["size", "date", "oldest"] = "size",
 ):
     require_owner(identity)
     try:
