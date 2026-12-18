@@ -141,7 +141,10 @@ class MenuRepository:
         meal_period: str | None = None,
         visual_style: str | None = None,
         managed_menu_step: str | None = None,
+        managed_photo_first: str | None = None,
     ) -> Menu:
+        if managed_photo_first not in (None, "cover", "spread"):
+            raise ValueError("Invalid managed photo order")
         menu = Menu(
             customer_id=customer.id,
             status=MenuStatus.DRAFT,
@@ -149,6 +152,7 @@ class MenuRepository:
             meal_period=meal_period,
             visual_style=visual_style,
             managed_menu_step=managed_menu_step,
+            managed_photo_first=managed_photo_first,
         )
         self.session.add(menu)
         await self._commit()
@@ -352,6 +356,11 @@ class MenuRepository:
             raise ValueError("Kids menus do not accept personal photos")
         if not recovery and (menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid):
             raise ValueError("Photos cannot change once an order is queued or paid")
+        if not recovery and (cover is None or spread is None):
+            first = menu.managed_photo_first
+            if (first == "spread" and not menu.spread_photo_path and cover is not None
+                    or first == "cover" and not menu.cover_photo_path and spread is not None):
+                raise ValueError("First photo must follow the order pinned to the draft")
         fingerprint_before = menu_photo_fingerprint(menu)
         if cover is not None:
             menu.cover_photo_path = cover
