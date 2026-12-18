@@ -20,6 +20,7 @@ from app.database.session import async_session_maker
 
 # --- NEW: Import AI cost tracker ---
 from app.services.cost_tracker import log_openai_response
+from app.services.critical_operations import AIResultUnavailable
 from app.services.gift_pricing import image_cost_usd
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,10 @@ logger = logging.getLogger(__name__)
 
 class ImageGenerationError(Exception):
     """An item has no usable image; never publish a finished menu."""
+
+
+class NoImageReturned(ImageGenerationError, AIResultUnavailable):
+    """Provider did not return usable image data."""
 
 
 class PortraitInputRejected(ImageGenerationError):
@@ -100,9 +105,9 @@ class ImageGenerationService:
             except (APITimeoutError, APIConnectionError, httpx.TransportError) as exc:
                 if attempt + 1 == attempts:
                     raise RetryableImageGenerationError("Image API temporarily unavailable") from exc
-            except (UnidentifiedImageError, OSError, ValueError) as exc:
-                raise ImageGenerationError("Image API returned an invalid image") from exc
-            except ImageGenerationError:
+            except (UnidentifiedImageError, ValueError) as exc:
+                raise NoImageReturned("Image API returned an invalid image") from exc
+            except (ImageGenerationError, OSError):
                 raise
             except Exception as exc:
                 logger.warning("Image API failed (request ID: %s): %s", getattr(exc, "request_id", "unknown"), type(exc).__name__)
@@ -164,7 +169,7 @@ class ImageGenerationService:
             logger.exception("Failed to persist AI image cost")
 
         if not response.data:
-            raise ImageGenerationError("Portrait API returned no image")
+            raise NoImageReturned("Portrait API returned no image")
         result = response.data[0]
         if result.b64_json:
             payload = base64.b64decode(result.b64_json, validate=True)
@@ -173,7 +178,7 @@ class ImageGenerationService:
             download.raise_for_status()
             payload = download.content
         else:
-            raise ImageGenerationError("Portrait API returned no image bytes")
+            raise NoImageReturned("Portrait API returned no image bytes")
         return self._save_verified_jpeg(payload, destination)
 
     async def _request_image(
@@ -220,19 +225,19 @@ class ImageGenerationService:
             logger.exception("Failed to persist AI image cost")
 
         if not response.data:
-            raise ImageGenerationError("Image API returned no image")
+            raise NoImageReturned("Image API returned no image")
         image = response.data[0]
         if image.b64_json:
             try:
                 payload = base64.b64decode(image.b64_json, validate=True)
             except ValueError as exc:
-                raise ImageGenerationError("Image API returned invalid base64") from exc
+                raise NoImageReturned("Image API returned invalid base64") from exc
         elif image.url:
             result = await self.http_client.get(image.url)
             result.raise_for_status()
             payload = result.content
         else:
-            raise ImageGenerationError("Image API returned neither image bytes nor URL")
+            raise NoImageReturned("Image API returned neither image bytes nor URL")
 
         if destination is not None:
             return self._save_verified_jpeg(payload, destination)

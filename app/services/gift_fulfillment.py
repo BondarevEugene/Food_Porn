@@ -17,6 +17,7 @@ from app.config import Settings
 from app.crm.models import GiftFulfillment, GiftPaymentReceipt, GiftPurchase
 from app.database.models import VideoStoryOrder, WallpaperOrder
 from app.database.repositories import WallpaperOrderRepository
+from app.services.critical_operations import ai_failure_reason, report_terminal_ai
 from app.services.goal_story import GoalScenePlanner
 from app.services.replicate_vision_board import ReplicateVisionBoardRenderer
 from app.services.video_story_render import render_verified_video_story
@@ -215,4 +216,5 @@ async def process_paid_gift_purchase(
                 checkpoint.last_error = f"{type(exc).__name__}: {str(exc)[:400]}"
                 checkpoint.updated_at = datetime.now(UTC)
                 await session.commit()
+        await report_terminal_ai("gift", ai_failure_reason(exc))
         raise

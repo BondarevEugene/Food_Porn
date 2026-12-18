@@ -20,6 +20,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from app.database.session import async_session_maker
 from app.services.cost_tracker import log_openai_response
+from app.services.critical_operations import AIResultUnavailable
 from app.services.gift_pricing import image_cost_usd
 from app.services.goal_story import valid_photo_pairing
 
@@ -643,7 +644,7 @@ class ReplicateVisionBoardRenderer:
                     options["image"] = [stack.enter_context(file.open("rb")) for file in prepared]
                     result = await client.images.edit(**options)
             if not result.data or not result.data[0].b64_json:
-                raise RuntimeError("Image API returned no image")
+                raise AIResultUnavailable("Image API returned no image")
             try:
                 cost = image_cost_usd(result.usage, self.model)
             except (AttributeError, ValueError):

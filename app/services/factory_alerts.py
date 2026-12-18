@@ -40,10 +40,11 @@ class FactoryAlertNotifier:
             delivered = False
             for uid in self._owners:
                 try:
-                    await self._send(uid, message[:3500])
+                    async with asyncio.timeout(5):
+                        await self._send(uid, message[:3500])
                     delivered = True
-                except Exception:
-                    logger.exception("Infrastructure alert delivery failed for owner %s", uid)
+                except Exception as exc:
+                    logger.warning("Infrastructure alert not delivered (%s)", type(exc).__name__)
             if delivered:
                 self._last_sent[key] = now
             return delivered

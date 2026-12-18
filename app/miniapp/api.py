@@ -46,6 +46,7 @@ from app.database.repositories import (
 from app.database.session import async_session_maker
 from app.miniapp.auth import current_user
 from app.services.admin_access import has_admin_access
+from app.services.critical_operations import ai_failure_reason, report_terminal_ai
 from app.services.dish_input import normalize_dish_payload
 from app.services.email_service import normalize_recipient, send_ready_order_email
 from app.services.free_access import has_free_generation_access
@@ -482,12 +483,13 @@ async def _generate_gift(uid: int, job_id: str, photos: list[Path], username: st
         job["status"] = "blocked"
         job["error"] = "Please try another photo or clarify the wishes" if exc.stage == "input" else "A scene was declined; please try again"
         _write_job(uid, job_id, job)
-    except Exception:
+    except Exception as exc:
         logger.exception("Mini App gift failed for user %s job %s", uid, job_id)
         job["status"] = "payment_unavailable" if job.get("order_id") else "failed"
         job["error"] = ("The artwork is saved; payment is temporarily unavailable. Try the checkout again later."
                         if job.get("order_id") else "Could not finish your gift. Please try again later.")
         _write_job(uid, job_id, job)
+        await report_terminal_ai("gift", ai_failure_reason(exc))
     finally:
         # A cancelled task keeps the input for an explicit retry after restart.
         if job["status"] != "generating":
