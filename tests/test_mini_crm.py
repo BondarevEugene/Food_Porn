@@ -2193,3 +2193,85 @@ async def test_archives_only_registered_completed_menu_pdf(crm, tmp_path, monkey
     assert register.await_args.kwargs["order_id"] == "1"
     assert register.await_args.kwargs["bucket"] == menu_archive.BUCKET
     assert pdf.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_auto_archive_policy_is_owner_only_opt_in_and_persisted(crm, tmp_path, monkeypatch):
+    from app.crm import menu_archive
+
+    crm.settings.storage_root = tmp_path
+    endpoint = "/crm/api/storage/menu-archive-policy"
+    monkeypatch.setattr(menu_archive, "configured", lambda: False)
+    default = await crm.client.get("/crm/api/storage", headers=signed())
+    assert default.json()["archive_auto"] == {"enabled": False, "days": 2, "configured": False}
+    payload = {"enabled": True, "days": 3}
+    assert (await crm.client.put(endpoint, json=payload)).status_code == 401
+    vip = signed(51, username="VipPerson")
+    assert (await crm.client.put(endpoint, headers=vip, json=payload)).status_code == 403
+    assert (await crm.client.put(endpoint, headers=signed(), json=payload)).status_code == 409
+    for invalid in (0, 366, True, "2", 2.5):
+        resp = await crm.client.put(endpoint, headers=signed(), json={**payload, "days": invalid})
+        assert resp.status_code == 422
+    monkeypatch.setattr(menu_archive, "configured", lambda: True)
+    assert (await crm.client.put(endpoint, headers=signed(), json=payload)).status_code == 200
+    stored = await crm.client.get("/crm/api/storage", headers=signed())
+    assert stored.json()["archive_auto"] == {**payload, "configured": True}
+    assert (await crm.client.put(endpoint, headers=signed(), json={**payload, "enabled": False})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_auto_archive_selects_old_ready_pdf_preserves_files_and_records_once(crm, tmp_path, monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import Mock
+
+    from sqlalchemy import Integer, text
+
+    from app.crm import menu_archive, menu_archive_auto, storage_artifacts
+
+    await seed(crm)
+    # SQLite requires the exact INTEGER type for auto-assigned row IDs;
+    # PostgreSQL's production schema uses a BIGSERIAL identity.
+    original_type = storage_artifacts.artifacts.c.id.type
+    storage_artifacts.artifacts.c.id.type = Integer()
+    try:
+        async with crm.engine.begin() as connection:
+            await connection.run_sync(storage_artifacts.metadata.create_all)
+    finally:
+        storage_artifacts.artifacts.c.id.type = original_type
+    now = datetime.now(UTC)
+    old = now - timedelta(days=3)
+    fresh = now - timedelta(days=1)
+    for menu_id in (1, 2, 3, 4, 5):
+        path = tmp_path / f"generated/{menu_id}/food_porn_menu_{menu_id}_A3_print.pdf"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"test")
+        async with crm.factory() as session:
+            menu = await session.get(Menu, menu_id)
+            menu.updated_at = fresh if menu_id == 2 else old
+            menu.processing_token = "active" if menu_id == 5 else None
+            session.add(GeneratedFile(
+                menu_id=menu_id, kind=FileKind.PRINT_PDF, path=str(path),
+                updated_at=fresh if menu_id == 3 else old,
+            ))
+            await session.commit()
+    copy = Mock(return_value=menu_archive.ArchiveReceipt("verified-test", 4, "etag"))
+    monkeypatch.setattr(menu_archive, "archive_copy", copy)
+    monkeypatch.setattr(menu_archive, "configured", lambda: True)
+    await menu_archive_auto.run_batch(crm.factory, tmp_path, now=now)
+    copy.assert_not_called()
+    async with crm.factory() as session:
+        await menu_archive_auto.save_policy(session, True, 4)
+        await session.commit()
+    await menu_archive_auto.run_batch(crm.factory, tmp_path, now=now)
+    copy.assert_not_called()
+    async with crm.factory() as session:
+        await menu_archive_auto.save_policy(session, True, 2)
+        await session.commit()
+    await menu_archive_auto.run_batch(crm.factory, tmp_path, now=now)
+    await menu_archive_auto.run_batch(crm.factory, tmp_path, now=now)
+    copy.assert_called_once_with(tmp_path, "generated/1/food_porn_menu_1_A3_print.pdf")
+    assert len(list(tmp_path.glob("generated/*/*.pdf"))) == 5
+    async with crm.factory() as session:
+        assert await session.scalar(text("SELECT COUNT(*) FROM crm_storage_artifacts")) == 1
+        log = await session.scalar(select(Audit).where(Audit.action == "storage.menu.archive_auto_verified"))
+        assert log is not None

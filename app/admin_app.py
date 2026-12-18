@@ -15,6 +15,7 @@ from sqladmin.authentication import AuthenticationBackend
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import get_settings
+from app.crm import menu_archive_auto
 from app.crm.models import initialize_schema
 from app.crm.omni_attention import router as omni_attention_router
 from app.crm.omni_finance import router as omni_finance_router
@@ -209,7 +210,8 @@ async def application_lifespan(_app):
             )
         )
     await load_runtime_settings(async_session_maker)
-    yield
+    async with menu_archive_auto.worker(async_session_maker, settings.storage_root):
+        yield
 
 
 app = FastAPI(title="Food_Porn Mini CRM", version="3.1", lifespan=application_lifespan)
