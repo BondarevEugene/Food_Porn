@@ -672,6 +672,17 @@
       '<label>'+esc(label)+'<input name="'+key+'" required autocomplete="off" placeholder="'+esc(label)+'"></label>').join('')+
       '</div><button type="submit">＋ Добавить подключение</button></form>'+
       '<p class="sub">Сохранение обновляет только реестр в Neon. Подключения Railway и Little Legend сохраняются.</p></details>';
+    const policy = data.archive_auto;
+    const automaticArchive = policy ? '<section class="panel storage-panel"><h2>Автоархив меню</h2>'+
+      '<p class="sub">Копирует один готовый печатный PDF на заказ. Проверяет копию в R2. Оригиналы не удаляет.</p>'+
+      (policy.configured?'':'<p role="status">Архив R2 не подключён. Можно сохранить срок, но нельзя включить копирование.</p>')+
+      '<form id="menu-archive-policy-form">'+
+      '<label><input type="checkbox" name="enabled" '+(policy.enabled?'checked ':'')+
+      (!policy.configured&&!policy.enabled?'disabled':'')+'> Копировать автоматически</label>'+
+      '<label>Дней после завершения или последнего изменения заказа / PDF'+
+      '<input type="number" name="days" min="1" max="365" step="1" required value="'+esc(policy.days)+'"></label>'+
+      '<button type="submit">Сохранить настройки архива</button></form>'+
+      '<small>Проверка каждые 15 минут. Уже начатая копия может завершиться после выключения.</small></section>' : '';
     const scratch = data.scratch||{};
     const disk = '<details class="panel storage-panel"><summary>⚙ Локальный диск и очистка</summary>'+
       '<p>Свободно: '+bytes(data.free_bytes)+' · Проверено временных файлов: '+num(scratch.examined)+
@@ -681,7 +692,7 @@
     return heading('Контроль подключений, объёма и файлов по ботам.')+
       '<div class="storage-dashboard">'+tabs+metrics+
       (data.cloud_error?'<p role="alert">⚠ Не удалось получить инвентаризацию облака.</p>':'')+
-      (selected==='all'||selected==='food_porn'?localFileSection(data,selected==='food_porn')+disk:'')+
+      (selected==='all'||selected==='food_porn'?automaticArchive+localFileSection(data,selected==='food_porn')+disk:'')+
       table+chart+genericCloudSection+reconcilePanel+bookSection+
       historySection+bucketSection+connectionEditor+'</div>';
   }
@@ -1066,6 +1077,13 @@
         state.localStorageSort=data.sort;
         state.localStoragePage=1;
         await refreshLocalFiles();return;
+      }
+      if(form.id==='menu-archive-policy-form'){
+        if(!state.owner)return;
+        const days=Number(data.days);
+        if(!Number.isInteger(days)||days<1||days>365)return;
+        await write('/storage/menu-archive-policy','PUT',{enabled:data.enabled==='on',days});
+        toast('Настройки автоархива сохранены.');await render();return;
       }
       if(type==='menu-order-archive'){
         if(!state.owner)return;

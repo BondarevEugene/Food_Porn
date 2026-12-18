@@ -32,6 +32,7 @@ from app.crm import (
     integrations,
     local_storage,
     menu_archive,
+    menu_archive_auto,
     menu_operations,
     openai_balance,
     profitability,
@@ -205,7 +206,10 @@ async def storage_overview(identity: Identity):
     root = get_settings().storage_root.resolve()
     total, used, free = shutil.disk_usage(root)
     preview = cleanup_scratch(root, max_age_hours=24, dry_run=True)
+    async with async_session_maker() as session:
+        enabled, days = await menu_archive_auto.policy(session)
     return {
+        "archive_auto": {"enabled": enabled, "days": days, "configured": menu_archive.configured()},
         "total_bytes": total,
         "used_bytes": used,
         "free_bytes": free,
@@ -218,6 +222,24 @@ async def storage_overview(identity: Identity):
         },
         "note": "Disk usage includes the whole filesystem, not just Food_Porn files.",
     }
+
+
+class MenuArchivePolicy(Payload):
+    enabled: Annotated[bool, Field(strict=True)]
+    days: Annotated[int, Field(strict=True, ge=1, le=menu_archive_auto.MAX_DAYS)]
+
+
+@router.put("/api/storage/menu-archive-policy")
+async def update_menu_archive_policy(payload: MenuArchivePolicy, identity: Identity):
+    require_owner(identity)
+    connected = menu_archive.configured()
+    if payload.enabled and not connected:
+        raise HTTPException(409, "Сначала подключите архив R2.")
+    async with async_session_maker() as session:
+        await menu_archive_auto.save_policy(session, payload.enabled, payload.days)
+        service.audit(session, identity["actor"], "storage.menu.archive_policy", payload.model_dump())
+        await session.commit()
+    return {**payload.model_dump(), "configured": connected}
 
 
 @router.get("/api/storage/local")
