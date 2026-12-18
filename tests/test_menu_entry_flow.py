@@ -145,7 +145,8 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
         set_state=AsyncMock(), update_data=AsyncMock(), get_data=AsyncMock(), get_state=AsyncMock(),
     )
     monkeypatch.setattr(managed_menu_steps, "current_plan", lambda: managed_menu_steps.MenuPlan(
-        1, ("appearance", "mood", "dishes", "spread", "cover", "review"),
+        1, ("mood", "appearance", "dishes", "cover", "spread", "review"),
+        ("appearance", "mood", "cuisine", "spread", "cover", "review"),
     ))
     try:
         async with engine.begin() as connection:
@@ -161,6 +162,17 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
         appearance = menu.MenuAction.unpack(options[0])
         assert appearance.action == "set_treatment"
         order = appearance.menu_id
+        callback.data = "menu_new:breakfast"
+        await menu.create_meal_menu(callback, state, factory)
+        breakfast_options = callback_values(message.answer.await_args.kwargs["reply_markup"])
+        breakfast = menu.MenuAction.unpack(breakfast_options[0])
+        assert breakfast.action == "set_mood"
+        assert breakfast.menu_id != order
+        async with factory() as session:
+            morning = await session.get(Menu, breakfast.menu_id)
+            assert morning.managed_photo_first == "cover"
+            assert morning.managed_dish_entry is None
+        callback.data = "menu_new:dinner"
         mood = menu.MenuAction(action="set_mood", menu_id=order, category="family")
         before = message.answer.await_count
         await menu.select_menu_mood(callback, mood, factory)
@@ -174,7 +186,12 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
         assert menu.MenuAction.unpack(options[0]).action == "set_mood"
         await menu.select_menu_mood(callback, mood, factory)
         options = callback_values(message.answer.await_args.kwargs["reply_markup"])
-        assert menu.MenuAction.unpack(options[0]).action == "bulk_items"
+        assert [menu.MenuAction.unpack(option).action for option in options[:2]] == ["choose_cuisine", "bulk_items"]
+        await menu.choose_cuisine(callback, menu.MenuAction(action="choose_cuisine", menu_id=order), factory)
+        cuisine_actions = callback_values(message.edit_text.await_args.kwargs["reply_markup"])
+        await menu.apply_cuisine(callback, menu.MenuAction.unpack(cuisine_actions[0]), factory)
+        assert "Блюда в подборке" not in message.edit_text.await_args.args[0]
+        assert menu.MenuAction.unpack(callback_values(message.edit_text.await_args.kwargs["reply_markup"])[0]).action == "req_spread"
         await menu.prompt_menu_plan(callback, menu.MenuAction(action="bulk_items", menu_id=order), state, factory)
         state.get_data.return_value = state.update_data.await_args.kwargs
         message.text = "Омлет\nКофе"
@@ -205,6 +222,7 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
             saved = await session.get(Menu, order)
             assert saved.managed_menu_step is None
             assert saved.managed_photo_first == "spread"
+            assert saved.managed_dish_entry == "cuisine"
             assert saved.cover_photo_path == "cover.jpg" and saved.spread_photo_path == "spread.jpg"
             assert saved.portrait_ai_consent is None
             assert saved.visual_style == appearance.category and saved.menu_mood == "family"
@@ -215,6 +233,7 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
         await menu.create_meal_menu(callback, state, factory)
         new_id = state.update_data.await_args.kwargs["menu_id"]
         async with factory() as session:
-            assert (await session.get(Menu, new_id)).managed_photo_first is None
+            new = await session.get(Menu, new_id)
+            assert new.managed_photo_first is None and new.managed_dish_entry is None
     finally:
         await engine.dispose()

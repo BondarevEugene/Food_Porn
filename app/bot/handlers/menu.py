@@ -356,6 +356,7 @@ async def create_meal_menu(
         return
     meal = callback.data.split(":", 1)[1]
     plan = managed_menu_steps.current_plan()
+    plan = plan.for_meal(meal) if plan else None
     stage = plan.entry_stage if plan else None
     async with session_factory() as session:
         customer = await current_customer(session, callback.from_user.id)
@@ -368,6 +369,7 @@ async def create_meal_menu(
             visual_style="premium_light" if meal == "breakfast" else "premium_dark",
             managed_menu_step=stage,
             managed_photo_first=plan.photo_first if plan else None,
+            managed_dish_entry="cuisine" if plan and plan.prefers_cuisine else None,
         )
         lang = getattr(customer.language, "value", customer.language) or "ru"
     await state.set_state(None)
@@ -574,6 +576,9 @@ def format_premium_dashboard(menu: Menu) -> str:
     }
     if menu.status in statuses:
         next_step = statuses[menu.status]
+    elif not count and getattr(menu, "managed_dish_entry", None) == "cuisine":
+        next_step = ("Оберіть кухню або введіть свої страви.", "Выберите кухню или введите свои блюда.",
+                     "Choose a cuisine or enter your own dishes.")
     elif not count:
         next_step = ("Напишіть страви, кожну з нового рядка.", "Напишите блюда, каждое с новой строки.", "List your dishes, one per line.")
     elif _next_missing_photo(menu) == "cover":
@@ -607,6 +612,9 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     is_kids = bool(kids_theme(menu))
     can_generate = _kids_ready(menu)
     if not count:
+        if not is_kids and getattr(menu, "managed_dish_entry", None) == "cuisine" and not getattr(menu, "is_paid", False):
+            builder.button(text=text_for(language, "🌍 Обрати кухню", "🌍 Выбрать кухню", "🌍 Choose a cuisine"),
+                           callback_data=MenuAction(action="choose_cuisine", menu_id=menu.id))
         builder.button(text=text_for(language, "✍️ Додати страви", "✍️ Написать блюда", "✍️ Add dishes"),
                        callback_data=MenuAction(action="bulk_items", menu_id=menu.id))
     elif not is_kids and _next_missing_photo(menu) == "cover":
@@ -1394,6 +1402,12 @@ async def apply_cuisine(
             entries=[(entry.meal_slot, entry.title, entry.category) for entry in entries],
         )
         menu = await repo.get(stable_menu_id, full=True)
+    if getattr(menu, "managed_dish_entry", None) == "cuisine":
+        await callback.message.edit_text(
+            format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
+        )
+        await callback.answer(text_for(language, "Добірку додано", "Подборка добавлена", "Selection added"))
+        return
     selection_title = text_for(language, "Страви в добірці", "Блюда в подборке", "Selected dishes")
     selection = "\n".join("• " + escape_title(entry.title) for entry in entries)
     hint = text_for(

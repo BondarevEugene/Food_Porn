@@ -142,9 +142,12 @@ class MenuRepository:
         visual_style: str | None = None,
         managed_menu_step: str | None = None,
         managed_photo_first: str | None = None,
+        managed_dish_entry: str | None = None,
     ) -> Menu:
         if managed_photo_first not in (None, "cover", "spread"):
             raise ValueError("Invalid managed photo order")
+        if managed_dish_entry not in (None, "cuisine"):
+            raise ValueError("Invalid managed dish entry")
         menu = Menu(
             customer_id=customer.id,
             status=MenuStatus.DRAFT,
@@ -153,6 +156,7 @@ class MenuRepository:
             visual_style=visual_style,
             managed_menu_step=managed_menu_step,
             managed_photo_first=managed_photo_first,
+            managed_dish_entry=managed_dish_entry,
         )
         self.session.add(menu)
         await self._commit()

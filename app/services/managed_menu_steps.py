@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 ORIGIN = "https://omnifactory.up.railway.app"
 PATH = "/internal/owned-bots/food-porn/menu-steps/v1"
 EXTENDED_PATH = "/internal/owned-bots/food-porn/menu-steps/v2"
+ROUTES_PATH = "/internal/owned-bots/food-porn/menu-steps/v3"
 ORDERS = (("mood", "appearance", "dishes"), ("appearance", "mood", "dishes"))
 PHOTO_CHAINS = (("cover", "spread", "review"), ("spread", "cover", "review"))
 TTL_SECONDS = 180
@@ -24,6 +25,16 @@ TTL_SECONDS = 180
 class MenuPlan:
     version: int
     sequence: tuple[str, ...]
+    dinner_sequence: tuple[str, ...] | None = None
+
+    def for_meal(self, meal: str) -> MenuPlan:
+        if meal == "dinner" and self.dinner_sequence is not None:
+            return MenuPlan(self.version, self.dinner_sequence)
+        return self
+
+    @property
+    def prefers_cuisine(self) -> bool:
+        return self.sequence[2] == "cuisine"
 
     @property
     def entry_stage(self) -> str:
@@ -45,7 +56,7 @@ def current_plan() -> MenuPlan | None:
 
 async def refresh(
     client: httpx.AsyncClient, *, origin: str, key: str, secret: str, telegram_id: int,
-    prefer_extended: bool = False,
+    prefer_extended: bool = False, prefer_routes: bool = False,
 ) -> None:
     # For third-party Fleet origins, keep telemetry only. Never send a read
     # signature or consume instructions from an arbitrary connected registry.
@@ -54,8 +65,9 @@ async def refresh(
     global _cached
     now = str(int(time.time()))
     nonce = uuid4().hex
-    path = EXTENDED_PATH if prefer_extended else PATH
-    domain = b"MENU-V2\n" if prefer_extended else b"MENU-V1\n"
+    protocol = 3 if prefer_routes else (2 if prefer_extended else 1)
+    path = (PATH, EXTENDED_PATH, ROUTES_PATH)[protocol - 1]
+    domain = f"MENU-V{protocol}\n".encode()
     intent = f"GET\n{path}\n{now}\n{nonce}\n{telegram_id}".encode()
     legacy_fallback = False
     try:
@@ -64,7 +76,7 @@ async def refresh(
             "X-Signature": hmac.new(secret.encode(), intent, hashlib.sha256).hexdigest(),
         }) as answer:
             if answer.status_code == 404:
-                if not prefer_extended:
+                if protocol == 1:
                     _cached = None
                     return
                 legacy_fallback = True
@@ -81,21 +93,41 @@ async def refresh(
                 if not hmac.compare_digest(signature.encode(), verified.encode()):
                     raise ValueError("Invalid plan signature")
         if legacy_fallback:
-            await refresh(client, origin=origin, key=key, secret=secret, telegram_id=telegram_id)
+            await refresh(
+                client, origin=origin, key=key, secret=secret, telegram_id=telegram_id,
+                prefer_extended=protocol == 3,
+            )
             return
-        payload = json.loads(raw)
-        if not isinstance(payload, dict) or set(payload) != {"version", "steps"}:
-            raise ValueError("Invalid plan shape")
-        version, steps = payload["version"], payload["steps"]
-        supported = ORDERS + tuple(prefix + photos for prefix in ORDERS for photos in PHOTO_CHAINS)
-        if (type(version) is not int or not 0 <= version < 2**31 or not isinstance(steps, list)
-                or tuple(steps) not in (supported if prefer_extended else ORDERS)
-                or (version == 0 and tuple(steps) != ORDERS[0])):
-            raise ValueError("Invalid plan version or step list")
-        _cached = (MenuPlan(version, tuple(steps)), time.monotonic()) if version else None
+        plan = _decode_plan(json.loads(raw), protocol)
+        _cached = (plan, time.monotonic()) if plan.version else None
     except (httpx.HTTPError, TimeoutError, ValueError) as exc:
         logger.warning("Menu path refresh unavailable (%s); last verified plan has a short expiry",
                        type(exc).__name__)
+
+
+def _decode_plan(payload: object, protocol: int) -> MenuPlan:
+    field = "routes" if protocol == 3 else "steps"
+    if not isinstance(payload, dict) or set(payload) != {"version", field}:
+        raise ValueError("Invalid plan shape")
+    version = payload["version"]
+    if type(version) is not int or not 0 <= version < 2**31:
+        raise ValueError("Invalid plan version")
+    native = ORDERS + tuple(prefix + photos for prefix in ORDERS for photos in PHOTO_CHAINS)
+    cuisine = tuple(prefix[:2] + ("cuisine",) + photos for prefix in ORDERS for photos in PHOTO_CHAINS)
+
+    def parse(steps: object, allowed: tuple[tuple[str, ...], ...]) -> tuple[str, ...]:
+        if (not isinstance(steps, list) or tuple(steps) not in allowed
+                or (version == 0 and tuple(steps) != ORDERS[0])):
+            raise ValueError("Invalid step list")
+        return tuple(steps)
+
+    if protocol == 3:
+        routes = payload[field]
+        if not isinstance(routes, dict) or set(routes) != {"breakfast", "dinner"}:
+            raise ValueError("Both meal routes are required")
+        return MenuPlan(version, parse(routes["breakfast"], native + cuisine),
+                        parse(routes["dinner"], native + cuisine))
+    return MenuPlan(version, parse(payload[field], ORDERS if protocol == 1 else native))
 
 
 STAGES = {

@@ -119,6 +119,7 @@ class Menu(TimestampMixin, Base):
     menu_mood: Mapped[str] = mapped_column(String(24), default="romantic", nullable=False)
     managed_menu_step: Mapped[str | None] = mapped_column(String(40), nullable=True)
     managed_photo_first: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    managed_dish_entry: Mapped[str | None] = mapped_column(String(8), nullable=True)
     include_drinks: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     include_dessert: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     cover_photo_path: Mapped[str | None] = mapped_column(Text, nullable=True)

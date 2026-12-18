@@ -79,7 +79,7 @@ class FleetHeartbeat:
                     ident = await self.send_once(bot, client)
                     await managed_menu_steps.refresh(
                         client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
-                        prefer_extended=True,
+                        prefer_routes=True,
                     )
                 except (httpx.HTTPError, TelegramAPIError, TimeoutError, ValueError) as exc:
                     logger.warning("Fleet heartbeat not confirmed (%s)", type(exc).__name__)
