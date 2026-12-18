@@ -93,18 +93,41 @@ jobs:
           python -c "from alembic.config import Config; from alembic.script import ScriptDirectory; s=ScriptDirectory.from_config(Config('alembic.ini')); assert len(s.get_heads()) == 1, 'Multiple Alembic heads'"
 
       - name: Open the Telegram admin panel against the migrated database
+        env:
+          ADMIN_TELEGRAM_IDS: "42"
+          MINIAPP_URL: "https://example.test/crm"
         run: |
           python - <<'PY'
           import asyncio
+          from types import SimpleNamespace
+          from unittest.mock import AsyncMock
 
-          from app.bot.handlers.admin import summary_text
+          from app.bot.handlers.admin import admin_home_callback, admin_panel_command
+          from app.crm.models import initialize_schema
           from app.database import engine
+
+          def check(response):
+              text = response.args[0]
+              assert "Food_Porn · Mini CRM" in text
+              assert "За последние 30 дней" in text, "Admin summary fell back after a database error"
+              assert any(
+                  button.callback_data == "crm_secure_login"
+                  for row in response.kwargs["reply_markup"].inline_keyboard for button in row
+              )
 
           async def main():
               try:
-                  text = await summary_text()
-                  assert "Food_Porn · Mini CRM" in text
-                  assert "За последние 30 дней" in text, "Admin summary fell back after a database error"
+                  # Web admin startup creates only CRM-owned tables. The new
+                  # exchange-rate table must already exist from Alembic.
+                  await initialize_schema(engine)
+                  state = SimpleNamespace(clear=AsyncMock())
+                  owner = SimpleNamespace(id=42)
+                  message = SimpleNamespace(from_user=owner, answer=AsyncMock(), edit_text=AsyncMock())
+                  callback = SimpleNamespace(from_user=owner, message=message, answer=AsyncMock())
+                  await admin_panel_command(message, state)
+                  check(message.answer.await_args)
+                  await admin_home_callback(callback, state)
+                  check(message.edit_text.await_args)
               finally:
                   await engine.dispose()
 
