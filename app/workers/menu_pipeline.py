@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
 from app.bot.menu_customer_ui import completed_order_keyboard, completed_order_text
-from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_label, look_text
+from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_text
 from app.config import Settings
 from app.database.models import (
     Customer,
@@ -307,7 +307,6 @@ class MenuPipeline:
                             ]),
                         )
                         return
-                automatic_choices = {}
                 portrait_paths = {}
                 if not theme and menu_scene_enabled(self.settings, menu):
                     for role in ROLES:
@@ -326,7 +325,6 @@ class MenuPipeline:
                         )
                         if portrait_mode == "auto":
                             choices = automatic_appearance(menu.meal_period, menu.menu_mood, role)
-                            automatic_choices[role] = choices
                             prompt += "\n" + build_appearance_prompt(choices)
                         if portrait_mode == "manual" and setup == "ready":
                             prompt += "\n" + build_appearance_prompt(initial_appearance.get(role, {}), initial_notes.get(role, ""))
@@ -373,13 +371,6 @@ class MenuPipeline:
                     portrait_paths = {role: Path(path) for role, path in review.selected.items()}
                     if not all(path.is_file() for path in portrait_paths.values()):
                         raise MenuPortraitUnavailable("Approved portrait unavailable")
-                if automatic_choices:
-                    lines = [look_text(language, "✨ Ваш образ создан", "✨ Ваш образ створено", "✨ Your look is ready")]
-                    for role, choices in automatic_choices.items():
-                        lines.append(look_text(language, "Обложка", "Обкладинка", "Cover") if role == "cover" else look_text(language, "Разворот", "Розворот", "Inside spread"))
-                        lines.extend(f"✓ {look_label(key, language)}: {look_label(value, language)}" for key, value in choices.items())
-                    lines.append(look_text(language, "Параметры художественного задания. Продолжаем создание меню.", "Параметри художнього завдання. Продовжуємо створення меню.", "Art direction parameters. Continuing your menu."))
-                    await self.bot.send_message(customer_telegram_id, "\n".join(lines))
                 # Шаг 1: Генерация изображений блюд с защитой от дублирования
                 dishes_total = sum(1 for item in menu.items if item.title != "—")
                 dishes_done = 0
@@ -486,7 +477,6 @@ class MenuPipeline:
                 # Шаг 3: Агрегация списка покупок
                 shopping_list = aggregate_shopping_list(menu_details)
                 shopping_sections = aggregate_shopping_sections(menu_details)
-                shopping_text = self._format_shopping_list(shopping_list, language)
 
                 # Рецепты и список продуктов выдаются вместе с оплаченным PDF.
                 # Resolve every ORM attribute on the event loop before the
@@ -585,8 +575,6 @@ class MenuPipeline:
                             document=FSInputFile(str(recipe_path)),
                             request_timeout=180,
                         )
-
-                        await self.bot.send_message(chat_id=chat_id, text=shopping_text, parse_mode="HTML")
 
                         if is_vip and self.settings.portmone_test_mode:
                             await send_portmone_sandbox_offer(
@@ -907,20 +895,3 @@ class MenuPipeline:
                         logger.exception(
                             "Could not notify customer about failed menu %s", menu_id
                         )
-
-    @staticmethod
-    def _format_shopping_list(shopping_list: dict | list, language: str) -> str:
-        is_uk = str(language).lower() in ("uk", "ukrainian")
-        shop_title = "🛒 <b>Список необхідних продуктів:</b>" if is_uk else "🛒 <b>Список необходимых продуктов:</b>"
-        lines = [shop_title]
-
-        if isinstance(shopping_list, dict):
-            for category, items in shopping_list.items():
-                lines.append(f"\n<b>{category}</b>")
-                for item in items:
-                    lines.append(f"• {item}")
-        elif isinstance(shopping_list, list):
-            for item in shopping_list:
-                lines.append(f"• {item}")
-
-        return "\n".join(lines)
