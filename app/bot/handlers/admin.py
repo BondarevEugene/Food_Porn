@@ -12,6 +12,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
+    InaccessibleMessage,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -328,6 +329,10 @@ async def crm_secure_login_callback(callback: CallbackQuery):
 
 @router.callback_query(F.data.in_({"admin_home", "admin_stats"}))
 async def admin_home_callback(callback: CallbackQuery, state: FSMContext):
+    message = callback.message
+    if message is None or isinstance(message, InaccessibleMessage):
+        await callback.answer("Откройте панель командой /admin в личном чате.", show_alert=True)
+        return
     await callback.answer()
     await state.clear()
     caller = getattr(callback, "from_user", None)
@@ -335,17 +340,22 @@ async def admin_home_callback(callback: CallbackQuery, state: FSMContext):
         await issue_crm_login_url(async_session_maker, caller.id)
         if caller is not None else None
     )
+    text = await summary_text()
+    keyboard = get_admin_main_keyboard(secure_url) if secure_url else get_admin_main_keyboard()
+    # The shop menu can be attached to a photo caption. Editing that message
+    # as text fails in Telegram and would otherwise hide the admin entry point.
+    if isinstance(message, Message) and message.text is None:
+        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+        return
     try:
-        await callback.message.edit_text(
-            await summary_text(),
-            reply_markup=(get_admin_main_keyboard(secure_url) if secure_url else get_admin_main_keyboard()),
-            parse_mode="HTML"
-        )
+        await message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
     except TelegramBadRequest as exc:
-        # A repeated click can result in identical text and keyboard. Telegram
-        # returns an error for a no-op edit; other API errors must still surface.
-        if "message is not modified" not in str(exc).lower():
+        reason = str(exc).lower()
+        if "message is not modified" in reason:
+            return
+        if "there is no text in the message to edit" not in reason:
             raise
+        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
 
 
 @router.callback_query(F.data == "admin_finance")
