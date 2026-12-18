@@ -134,7 +134,10 @@ def inventory(root: Path, *, page: int = 1, search: str = "", category: str = "a
                 errors += 1
         except OSError:
             errors += 1
-    matches.sort(key=lambda row: (-(row[3] if sort == "date" else row[2]), row[0]))
+    if sort == "oldest":
+        matches.sort(key=lambda row: (row[3], row[0]))
+    else:
+        matches.sort(key=lambda row: (-(row[3] if sort == "date" else row[2]), row[0]))
     total = len(matches)
     page = min(page, max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE))
     offset = (page - 1) * PAGE_SIZE
@@ -148,6 +151,7 @@ def inventory(root: Path, *, page: int = 1, search: str = "", category: str = "a
         "page": page,
         "limit": PAGE_SIZE,
         "total": total,
+        "matched_bytes": sum(row[2] for row in matches),
         "items": [
             {
                 "path": path, "category": kind, "bytes": size,
