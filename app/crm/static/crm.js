@@ -60,6 +60,9 @@
       '<div class="form-footer">'+
       (a.retry?'<button class="primary" data-action="menu-order-retry" data-id="'+esc(data.id)+'">Продолжить сборку</button>':'')+
       (a.resend?'<button class="secondary" data-action="menu-order-resend" data-id="'+esc(data.id)+'">Переотправить PDF</button>':'')+
+      (data.can_archive?(data.archive_configured?
+        '<button class="secondary" data-action="menu-order-archive" data-id="'+esc(data.id)+'">Копия в R2</button>':
+        '<span class="sub">Архив заказов в R2 не подключён</span>'):'')+
       '</div>';
   }
   function scopeNotice(scope, metrics, production){
@@ -863,6 +866,16 @@
         const details=await get('/orders/menu/'+encodeURIComponent(el.dataset.id));
         showDialog(menuOrderDetails(details));return;
       }
+      if(action==='menu-order-archive'){
+        if(!state.owner)return;
+        const menuId=Number(el.dataset.id);
+        if(!Number.isSafeInteger(menuId)||menuId<1)return;
+        showDialog('<h2>Копия печатного PDF сета #'+num(menuId)+'</h2>'+
+          '<p>Один готовый PDF будет скопирован в закрытый архив заказов R2 и проверен скачиванием. Локальный файл останется на месте.</p>'+
+          '<form data-form="menu-order-archive" data-id="'+esc(menuId)+'">'+
+          '<label>Введите АРХИВИРОВАТЬ <input name="confirmation" required pattern="АРХИВИРОВАТЬ" autocomplete="off"></label>'+
+          '<button class="primary" type="submit">Скопировать и проверить</button></form>');return;
+      }
       if(action==='menu-order-retry'||action==='menu-order-resend'){
         const retry=action==='menu-order-retry';
         const id=encodeURIComponent(el.dataset.id);
@@ -1053,6 +1066,15 @@
         state.localStorageSort=data.sort;
         state.localStoragePage=1;
         await refreshLocalFiles();return;
+      }
+      if(type==='menu-order-archive'){
+        if(!state.owner)return;
+        const menuId=Number(form.dataset.id);
+        if(!Number.isSafeInteger(menuId)||menuId<1)return;
+        const result=await write('/orders/menu/'+menuId+'/archive','POST',{confirmation:data.confirmation});
+        closeDialog();
+        toast('Копия проверена: '+storageBytes(result.bytes)+'. Оригинал сохранён.');
+        return;
       }
       if(form.id==='storage-connection-form'){
         const entries=[...(state.data?.connectionList||[]),data];
