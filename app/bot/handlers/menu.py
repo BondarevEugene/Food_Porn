@@ -63,6 +63,7 @@ from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
 from app.database.models import Customer, FileKind, ItemCategory, Menu, MenuStatus
 from app.database.repositories import MenuRepository
+from app.services import managed_menu_steps
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.kids_menu import (
     THEMES,
@@ -354,6 +355,7 @@ async def create_meal_menu(
         await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
     meal = callback.data.split(":", 1)[1]
+    stage = managed_menu_steps.start_stage()
     async with session_factory() as session:
         customer = await current_customer(session, callback.from_user.id)
         if customer is None:
@@ -363,14 +365,24 @@ async def create_meal_menu(
         created = await repo.create(
             customer, meal_period=meal,
             visual_style="premium_light" if meal == "breakfast" else "premium_dark",
+            managed_menu_step=stage,
         )
+        lang = getattr(customer.language, "value", customer.language) or "ru"
     await state.set_state(None)
     await state.update_data(menu_id=created.id)
+    first, _ = managed_menu_steps.transition(stage)
     await callback.answer()
-    await callback.message.answer(
+    if first == "appearance":
+        await _show_treatment(callback.message, created, language=lang)
+        return
+    await _show_menu_mood(callback.message, created.id)
+
+
+async def _show_menu_mood(message: Message, menu_id: int) -> None:
+    await message.answer(
         "🎭 <b>Выберите настроение меню</b>\\n\\n"
         "Одежду, интерьер, позы и оформление система подберёт сама.",
-        reply_markup=_menu_mood_keyboard(created.id),
+        reply_markup=_menu_mood_keyboard(menu_id),
         parse_mode="HTML",
     )
 
@@ -406,18 +418,23 @@ async def select_menu_mood(
         return
     async with session_factory() as session:
         repo = MenuRepository(session)
-        menu = await repo.get(callback_data.menu_id, full=True)
+        menu = await repo.get(callback_data.menu_id, full=True, for_update=True)
         if not _owned_by(menu, callback.from_user.id):
             await callback.answer("Заказ не найден.", show_alert=True)
             return
+        current, next_step = managed_menu_steps.transition(getattr(menu, "managed_menu_step", None))
+        if current and current != "mood":
+            await callback.answer("Используйте кнопки текущего шага.", show_alert=True)
+            return
         try:
-            await repo.set_premium_preferences(menu.id, menu_mood=mood)
+            changes = {"managed_menu_step": next_step} if current else {}
+            await repo.set_premium_preferences(menu.id, menu_mood=mood, **changes)
         except ValueError:
             await callback.answer("Готовый заказ нельзя изменить.", show_alert=True)
             return
         menu = await repo.get(menu.id, full=True)
     await callback.answer("Тематика сохранена")
-    if menu.visual_style not in TREATMENTS:
+    if next_step == "appearance_final" or (not current and menu.visual_style not in TREATMENTS):
         await _show_treatment(callback.message, menu)
         return
     await callback.message.answer(
@@ -426,8 +443,8 @@ async def select_menu_mood(
     )
 
 
-async def _show_treatment(message: Message, menu: Menu) -> None:
-    language = str(menu.customer.language)
+async def _show_treatment(message: Message, menu: Menu, *, language: str | None = None) -> None:
+    language = language or str(menu.customer.language)
     choices = (
         ("light", text_for(language, "Світла", "Светлая", "Light")),
         ("dark", text_for(language, "Темна", "Тёмная", "Dark")),
@@ -450,12 +467,16 @@ async def select_menu_treatment(
 ) -> None:
     async with session_factory() as session:
         repo = MenuRepository(session)
-        menu = await repo.get(callback_data.menu_id, full=True)
+        menu = await repo.get(callback_data.menu_id, full=True, for_update=True)
         if not _owned_by(menu, callback.from_user.id):
             await callback.answer("Заказ не найден.", show_alert=True)
             return
         if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
             await callback.answer("Готовый заказ нельзя изменить.", show_alert=True)
+            return
+        current, next_step = managed_menu_steps.transition(getattr(menu, "managed_menu_step", None))
+        if current and current != "appearance":
+            await callback.answer("Используйте кнопки текущего шага.", show_alert=True)
             return
         if callback_data.action == "choose_treatment":
             await callback.answer()
@@ -465,12 +486,16 @@ async def select_menu_treatment(
             await callback.answer("Неизвестное оформление.", show_alert=True)
             return
         try:
-            await repo.set_premium_preferences(menu.id, visual_style=callback_data.category)
+            changes = {"managed_menu_step": next_step} if current else {}
+            await repo.set_premium_preferences(menu.id, visual_style=callback_data.category, **changes)
         except ValueError:
             await callback.answer("Готовый заказ нельзя изменить.", show_alert=True)
             return
         menu = await repo.get(menu.id, full=True)
     await callback.answer()
+    if next_step == "mood_final":
+        await _show_menu_mood(callback.message, menu.id)
+        return
     await callback.message.answer(
         format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu), parse_mode="HTML",
     )

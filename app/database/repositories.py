@@ -140,6 +140,7 @@ class MenuRepository:
         source_channel: str | None = None,
         meal_period: str | None = None,
         visual_style: str | None = None,
+        managed_menu_step: str | None = None,
     ) -> Menu:
         menu = Menu(
             customer_id=customer.id,
@@ -147,6 +148,7 @@ class MenuRepository:
             source_channel=source_channel or customer.source_channel or "telegram",
             meal_period=meal_period,
             visual_style=visual_style,
+            managed_menu_step=managed_menu_step,
         )
         self.session.add(menu)
         await self._commit()
@@ -267,7 +269,7 @@ class MenuRepository:
         """Save an editable menu configuration; never mutate paid orders."""
         allowed = {
             "selection_mode", "selected_cuisine", "visual_style", "servings", "output_format",
-            "menu_mood", "include_drinks", "include_dessert", "kids_display_name",
+            "menu_mood", "include_drinks", "include_dessert", "kids_display_name", "managed_menu_step",
         }
         if not changes or set(changes) - allowed:
             raise ValueError("Invalid menu preference keys")
@@ -276,6 +278,13 @@ class MenuRepository:
             raise LookupError(f"Menu {menu_id} not found")
         if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
             raise ValueError("Paid or processing menu preferences cannot be changed")
+        if "managed_menu_step" in changes:
+            from app.services.managed_menu_steps import transition
+
+            current, next_step = transition(menu.managed_menu_step)
+            field = {"mood": "menu_mood", "appearance": "visual_style"}.get(current)
+            if not field or field not in changes or changes["managed_menu_step"] != next_step:
+                raise ValueError("Managed menu is at a different step")
         if "servings" in changes and (
             type(changes["servings"]) is not int
             or not 1 <= changes["servings"] <= 12

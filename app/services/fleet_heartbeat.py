@@ -17,6 +17,8 @@ import httpx
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 
+from app.services import managed_menu_steps
+
 logger = logging.getLogger(__name__)
 INTERVAL_SECONDS = 60
 
@@ -49,7 +51,7 @@ class FleetHeartbeat:
             return None
         return cls(url.rstrip("/"), key, secret)
 
-    async def send_once(self, bot: Bot, client: httpx.AsyncClient) -> None:
+    async def send_once(self, bot: Bot, client: httpx.AsyncClient) -> int:
         identity = await bot.get_me(request_timeout=5)
         data = {
             "type": "bot.fleet_heartbeat",
@@ -68,12 +70,16 @@ class FleetHeartbeat:
         result = response.json()
         if not isinstance(result, dict) or result.get("ok") is not True:
             raise ValueError("Fleet signal not acknowledged")
+        return identity.id
 
     async def run(self, bot: Bot) -> None:
         async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
             while True:
                 try:
-                    await self.send_once(bot, client)
+                    ident = await self.send_once(bot, client)
+                    await managed_menu_steps.refresh(
+                        client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
+                    )
                 except (httpx.HTTPError, TelegramAPIError, TimeoutError, ValueError) as exc:
                     logger.warning("Fleet heartbeat not confirmed (%s)", type(exc).__name__)
                 await asyncio.sleep(INTERVAL_SECONDS)
