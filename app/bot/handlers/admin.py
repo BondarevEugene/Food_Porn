@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from html import escape
 
@@ -16,6 +17,7 @@ from aiogram.types import (
     Message,
     WebAppInfo,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
 from app.crm import service
@@ -24,6 +26,7 @@ from app.database import async_session_maker
 from app.services.admin_access import crm_url, has_admin_access
 from app.services.settings_service import get_paid_test_user_ids
 
+logger = logging.getLogger(__name__)
 router = Router(name="admin")
 
 
@@ -247,8 +250,15 @@ async def show_settings(target: Message, *, owner_id: int | None, edit: bool) ->
 
 
 async def summary_text() -> str:
-    async with async_session_maker() as session:
-        stats = await service.dashboard(session, 30)
+    try:
+        async with async_session_maker() as session:
+            stats = await service.dashboard(session, 30)
+    except SQLAlchemyError as exc:
+        logger.warning("Telegram Mini CRM summary unavailable: %s", type(exc).__name__)
+        return (
+            "✦ <b>Food_Porn · Mini CRM</b>\n\n"
+            "Сводка временно недоступна. Можно открыть Mini CRM или выбрать раздел ниже."
+        )
     return (
         f"✦ <b>Food_Porn · Mini CRM</b>\nЗа последние 30 дней\n\n"
         f"👥 Активных клиентов: <b>{stats['customers']}</b> · всего в базе: <b>{stats['customers_total']}</b>\n"

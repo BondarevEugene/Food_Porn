@@ -91,3 +91,22 @@ jobs:
         run: |
           python -m alembic current
           python -c "from alembic.config import Config; from alembic.script import ScriptDirectory; s=ScriptDirectory.from_config(Config('alembic.ini')); assert len(s.get_heads()) == 1, 'Multiple Alembic heads'"
+
+      - name: Open the Telegram admin panel against the migrated database
+        run: |
+          python - <<'PY'
+          import asyncio
+
+          from app.bot.handlers.admin import summary_text
+          from app.database import engine
+
+          async def main():
+              try:
+                  text = await summary_text()
+                  assert "Food_Porn · Mini CRM" in text
+                  assert "За последние 30 дней" in text, "Admin summary fell back after a database error"
+              finally:
+                  await engine.dispose()
+
+          asyncio.run(main())
+          PY
