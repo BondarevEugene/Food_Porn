@@ -14,12 +14,13 @@ from typing import Annotated
 
 from aiogram.types import InlineQueryResultArticle, InputTextMessageContent
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from PIL import Image
 from sqlalchemy import func, select
 
 from app.bot.handlers.wallpaper import make_preview, parse_five_goals, save_photo
 from app.config import get_settings
+from app.crm import menu_archive, menu_archive_read
 from app.crm.service import dashboard as crm_dashboard
 from app.crm.service import save_settings as crm_save_settings
 from app.database.models import (
@@ -1640,7 +1641,7 @@ async def verify_menu(menu_id: int, user: Annotated[dict, Depends(current_user)]
 
 
 @router.get("/api/menus/{menu_id}/files/{kind}")
-async def menu_file(menu_id: int, kind: str, user: Annotated[dict, Depends(current_user)]) -> FileResponse:
+async def menu_file(menu_id: int, kind: str, user: Annotated[dict, Depends(current_user)]) -> Response:
     menu = await _own_menu(menu_id, user["id"])
     if menu.status in (MenuStatus.FAILED, MenuStatus.QUEUED) and kind != "preview":
         raise HTTPException(409, "The print file is being repaired or is incomplete")
@@ -1649,6 +1650,18 @@ async def menu_file(menu_id: int, kind: str, user: Annotated[dict, Depends(curre
     if kind not in allowed or (kind != "preview" and not menu.is_paid):
         raise HTTPException(403)
     item = next((file for file in menu.files if file.kind == allowed[kind]), None)
+    if item is not None and kind == "pdf" and not Path(item.path).is_file():
+        async with async_session_maker() as session:
+            archive = await menu_archive_read.find_pdf(session, menu, get_settings().storage_root)
+        if archive:
+            try:
+                data = await menu_archive_read.read_pdf(archive)
+            except menu_archive.ArchiveUnavailable as exc:
+                raise HTTPException(503, str(exc)) from None
+            return Response(data, media_type="application/pdf", headers={
+                "Cache-Control": "private, no-store",
+                "Content-Disposition": f'attachment; filename="{archive.name}"',
+            })
     if item is None or not Path(item.path).is_file():
         raise HTTPException(404)
     return FileResponse(item.path, filename=Path(item.path).name if kind != "preview" else None,

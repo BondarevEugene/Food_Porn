@@ -815,6 +815,86 @@ async def test_local_storage_files_are_owner_only(crm, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_archive_read_owner_and_paid_customer_without_local_pdf(crm, tmp_path, monkeypatch):
+    from io import BytesIO
+
+    from aiogram.types import Chat, Message
+
+    from app.bot.handlers import menu as menu_handler
+    from app.crm import menu_archive, storage_artifacts
+
+    await seed(crm)
+    crm.settings.storage_root = tmp_path
+    raw = b"%PDF-1.6\n" + b"x" * 1200
+    name = "food_porn_menu_1_A3_print.pdf"
+    path = tmp_path / "generated" / "1" / name
+    key = f"food-porn/menu/v1/1/{hashlib.sha256(raw).hexdigest()}/{name}"
+    async with crm.engine.begin() as connection:
+        await connection.run_sync(storage_artifacts.metadata.create_all)
+    async with crm.factory() as session:
+        session.add(GeneratedFile(menu_id=1, kind=FileKind.PRINT_PDF, path=str(path)))
+        await session.commit()
+        now = datetime.now(UTC)
+        await session.execute(storage_artifacts.artifacts.insert().values(
+            id=1, bot_id="food_porn", connection=menu_archive.CONNECTION,
+            bucket=menu_archive.BUCKET, object_key=key, order_type="menu", order_id="1",
+            kind="print_pdf", bytes=len(raw), etag="test",
+            state="protected", retention_hold=True, registered_at=now, updated_at=now,
+        ))
+        await session.commit()
+
+    class Body(BytesIO):
+        def iter_chunks(self, chunk_size):
+            while chunk := self.read(chunk_size):
+                yield chunk
+
+    class Store:
+        calls = 0
+        corrupt = False
+
+        def get_object(self, Bucket, Key):
+            assert Bucket == menu_archive.BUCKET and Key == key
+            self.calls += 1
+            data = raw[:-1] + b"?" if self.corrupt else raw
+            return {"Body": Body(data), "ContentLength": len(data), "ETag": '"test"'}
+
+    remote = Store()
+    monkeypatch.setattr(menu_archive, "_client", lambda: remote)
+    monkeypatch.setattr(menu_archive, "configured", lambda: True)
+    monkeypatch.setattr(menu_handler, "get_settings", lambda: crm.settings)
+    admin_path = "/crm/api/orders/menu/1/archive/pdf"
+    web_path = "/miniapp/api/menus/1/files/pdf"
+    assert (await crm.client.get(admin_path)).status_code == 401
+    assert (await crm.client.get(admin_path, headers=signed(10))).status_code == 403
+    assert (await crm.client.get(web_path, headers=signed(19))).status_code == 404
+    assert remote.calls == 0
+    for url, uid in ((admin_path, 42), (web_path, 10)):
+        result = await crm.client.get(url, headers=signed(uid))
+        assert result.status_code == 200 and result.content == raw
+        assert result.headers["Cache-Control"] == "private, no-store"
+    callback = SimpleNamespace(
+        from_user=SimpleNamespace(id=10),
+        message=Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=10, type="private")),
+        answer=AsyncMock(), bot=SimpleNamespace(send_document=AsyncMock()),
+    )
+    await menu_handler.open_order_material(
+        callback, menu_handler.MenuAction(action="download_menu", menu_id=1), crm.factory,
+    )
+    assert callback.bot.send_document.await_args.kwargs["document"].data == raw
+    assert callback.bot.send_document.await_args.kwargs["chat_id"] == 10
+    assert not path.exists()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"%PDF-1.6\nlocal original")
+    result = await crm.client.get(admin_path, headers=signed())
+    assert result.content == raw
+    assert path.read_bytes().endswith(b"local original")
+    remote.corrupt = True
+    result = await crm.client.get(admin_path, headers=signed())
+    assert result.status_code == 503
+    assert b"%PDF-" not in result.content
+
+
+@pytest.mark.asyncio
 async def test_local_print_delete_protects_completed_menu_without_verified_archive(crm, tmp_path):
     await seed(crm)
     crm.settings.storage_root = tmp_path / "volume"
