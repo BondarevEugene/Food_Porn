@@ -2140,3 +2140,56 @@ async def test_collage_reentry_recovers_durable_draft_and_protects_new_photos(cr
     finally:
         await dispatcher.fsm.close()
         await bot.session.close()
+
+
+async def test_archive_requires_owner_and_exact_confirmation(crm, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.crm import menu_archive
+
+    copy = Mock()
+    monkeypatch.setattr(menu_archive, "archive_copy", copy)
+    endpoint = "/crm/api/orders/menu/145/archive"
+    payload = {"confirmation": "АРХИВИРОВАТЬ"}
+    owner_header = signed()
+    vip_header = signed(777, "VipPerson")
+    assert (await crm.client.post(endpoint, json=payload)).status_code == 401
+    assert (await crm.client.post(endpoint, headers=vip_header, json=payload)).status_code == 403
+    assert (await crm.client.post(endpoint, headers=owner_header, json={"confirmation": "yes"})).status_code == 422
+    monkeypatch.setattr(menu_archive, "configured", lambda: False)
+    assert (await crm.client.post(endpoint, headers=owner_header, json=payload)).status_code == 503
+    copy.assert_not_called()
+
+
+async def test_archives_only_registered_completed_menu_pdf(crm, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from app.crm import menu_archive, storage_artifacts
+    from app.database.models import FileKind, GeneratedFile
+
+    await seed(crm)
+    monkeypatch.setattr(crm.settings, "storage_root", tmp_path)
+    pdf = tmp_path / "generated/1/food_porn_menu_1_A3_print.pdf"
+    pdf.parent.mkdir(parents=True)
+    original = b"%PDF-1.6\n" + b"t" * 1100
+    pdf.write_bytes(original)
+    async with crm.factory() as session:
+        session.add(GeneratedFile(menu_id=1, kind=FileKind.PRINT_PDF, path=str(pdf)))
+        await session.commit()
+    monkeypatch.setattr(menu_archive, "configured", lambda: True)
+    copy = Mock(return_value=menu_archive.ArchiveReceipt("verified", len(original), "etag"))
+    register = AsyncMock(return_value=1)
+    monkeypatch.setattr(menu_archive, "archive_copy", copy)
+    monkeypatch.setattr(storage_artifacts, "register", register)
+    payload = {"confirmation": "АРХИВИРОВАТЬ"}
+
+    draft = await crm.client.post("/crm/api/orders/menu/4/archive", headers=signed(), json=payload)
+    assert draft.status_code == 409
+    copy.assert_not_called()
+    result = await crm.client.post("/crm/api/orders/menu/1/archive", headers=signed(), json=payload)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"status": "verified", "bytes": len(original), "local_preserved": True}
+    copy.assert_called_once_with(tmp_path, "generated/1/food_porn_menu_1_A3_print.pdf")
+    assert register.await_args.kwargs["order_id"] == "1"
+    assert register.await_args.kwargs["bucket"] == menu_archive.BUCKET
+    assert pdf.read_bytes() == original

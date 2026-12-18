@@ -31,6 +31,7 @@ from app.crm import (
     finance_plans,
     integrations,
     local_storage,
+    menu_archive,
     menu_operations,
     openai_balance,
     profitability,
@@ -793,6 +794,53 @@ async def orders(
         return await service.orders_page(session, days, product, payment, search, page)
 
 
+class MenuArchiveRequest(Payload):
+    confirmation: Literal["АРХИВИРОВАТЬ"]
+
+
+@router.post("/api/orders/menu/{menu_id}/archive")
+async def archive_completed_menu(menu_id: int, payload: MenuArchiveRequest, identity: Identity):
+    """Owner-confirmed upload of one completed PDF, never a local/remote delete."""
+    require_owner(identity)
+    if not menu_archive.configured():
+        raise HTTPException(503, "Архив заказов ещё не подключён.")
+    root = get_settings().storage_root
+    async with async_session_maker() as session:
+        repo = MenuRepository(session)
+        menu = await repo.get(menu_id, full=True)
+        if menu is None:
+            raise HTTPException(404, "Сет не найден.")
+        try:
+            canonical = menu_archive.menu_pdf_path(menu, root)
+        except menu_archive.ArchiveUnavailable as exc:
+            raise HTTPException(409, str(exc)) from None
+    try:
+        receipt = await asyncio.to_thread(menu_archive.archive_copy, root, canonical)
+    except menu_archive.ArchiveUnavailable as exc:
+        raise HTTPException(409, str(exc)) from None
+    except Exception as exc:
+        logger.warning("Order archive write or read-back unavailable: %s", type(exc).__name__)
+        raise HTTPException(502, "Архив не подтвердил копию. Локальный файл сохранён.") from None
+    try:
+        async with async_session_maker() as session:
+            # Register only if this exact path is still the completed order's PDF.
+            menu = await MenuRepository(session).get(menu_id, full=True, for_update=True)
+            if menu is None or menu_archive.menu_pdf_path(menu, root) != canonical:
+                raise menu_archive.ArchiveUnavailable("Привязка файла изменилась.")
+            await storage_artifacts.register(
+                session, bot_id="food_porn", connection=menu_archive.CONNECTION,
+                bucket=menu_archive.BUCKET, object_key=receipt.key, order_type="menu",
+                order_id=str(menu_id), kind="print_pdf", bytes_count=receipt.size, etag=receipt.etag,
+            )
+            service.audit(session, identity["actor"], "storage.menu.archive_verified", {
+                "menu_id": menu_id, "bytes": receipt.size,
+            })
+            await session.commit()
+    except (menu_archive.ArchiveUnavailable, IntegrityError, PermissionError):
+        raise HTTPException(409, "Регистрация копии не подтверждена. Локальный файл сохранён.") from None
+    return {"status": "verified", "bytes": receipt.size, "local_preserved": True}
+
+
 class MenuOrderAction(Payload):
     action: Literal["retry", "resend"]
     confirmation: Literal["ПОВТОРИТЬ", "ОТПРАВИТЬ"]
@@ -806,6 +854,11 @@ async def menu_order_details(menu_id: int, identity: Identity):
         if menu is None:
             raise HTTPException(404, "Сет не найден.")
         details, _ = await menu_operations.inspect_order(session, menu, get_settings())
+        details["archive_configured"] = menu_archive.configured()
+        try:
+            details["can_archive"] = bool(menu_archive.menu_pdf_path(menu, get_settings().storage_root))
+        except menu_archive.ArchiveUnavailable:
+            details["can_archive"] = False
         return details
 
 
