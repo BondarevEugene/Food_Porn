@@ -692,6 +692,13 @@
         '<button type="submit" class="secondary">'+(data.archive_disk_release?'Выключить освобождение места':'Включить освобождение места')+
         '</button></form>' : '')+'</section>' : '';
     const scratch = data.scratch||{};
+    const diskWarning = data.disk_warning;
+    const diskWarningPanel = diskWarning ? '<section class="panel storage-panel"><h2>Оповещения о диске</h2>'+
+      '<p class="sub">Одно сообщение в Telegram, когда заполнение превышает порог. Пока диск остаётся заполненным, уведомления не повторяются.</p>'+
+      '<form id="disk-warning-form"><label><input type="checkbox" name="enabled" '+(diskWarning.enabled?'checked':'')+
+      '> Уведомлять в Telegram</label><label>Порог заполнения, %'+
+      '<input type="number" name="threshold" min="1" max="99" step="1" required value="'+esc(diskWarning.threshold_percent)+'"></label>'+
+      '<button class="secondary" type="submit">Сохранить порог</button></form></section>' : '';
     const disk = '<details class="panel storage-panel"><summary>⚙ Локальный диск и очистка</summary>'+
       '<p>Свободно: '+bytes(data.free_bytes)+' · Проверено временных файлов: '+num(scratch.examined)+
       ' · Можно освободить: '+bytes(scratch.reclaimable_bytes)+'</p>'+
@@ -703,7 +710,7 @@
     return heading('Контроль подключений, объёма и файлов по ботам.')+
       '<div class="storage-dashboard">'+tabs+metrics+
       (data.cloud_error?'<p role="alert">⚠ Не удалось получить инвентаризацию облака.</p>':'')+
-      (selected==='all'||selected==='food_porn'?automaticArchive+localFileSection(data,selected==='food_porn')+disk:'')+
+      (selected==='all'||selected==='food_porn'?diskWarningPanel+automaticArchive+localFileSection(data,selected==='food_porn')+disk:'')+
       table+chart+genericCloudSection+reconcilePanel+bookSection+
       historySection+bucketSection+connectionEditor+'</div>';
   }
@@ -1115,6 +1122,13 @@
         state.localStorageSort=data.sort;
         state.localStoragePage=1;
         await refreshLocalFiles();return;
+      }
+      if(form.id==='disk-warning-form'){
+        if(!state.owner)return;
+        const threshold_percent=Number(data.threshold);
+        if(!Number.isInteger(threshold_percent)||threshold_percent<1||threshold_percent>99)return;
+        await write('/storage/disk-warning','PUT',{enabled:data.enabled==='on',threshold_percent});
+        toast('Порог оповещения сохранён.');await render();return;
       }
       if(form.id==='menu-archive-disk-release-form'){
         if(!state.owner)return;

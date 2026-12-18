@@ -347,7 +347,9 @@ async def main() -> None:
             watchdog.start()
 
 
-        storage_monitor = FactoryStorageMonitor(bot, settings.storage_root, settings.admin_telegram_ids)
+        storage_monitor = FactoryStorageMonitor(
+            bot, settings.storage_root, settings.admin_telegram_ids, session_factory=database.session_factory,
+        )
         resources.push_async_callback(close_resource, "factory storage monitor", storage_monitor.stop)
         await storage_monitor.start()
 

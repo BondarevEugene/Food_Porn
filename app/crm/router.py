@@ -64,6 +64,7 @@ from app.database.repositories import MenuRepository
 from app.database.session import async_session_maker
 from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
+from app.services.factory_monitor import DiskAlertPolicy, disk_alert_policy, save_disk_alert_policy
 from app.services.gift_cleanup import cleanup_scratch
 from app.services.menu_delivery import telegram_document
 from app.services.payment import PaymentService
@@ -213,7 +214,9 @@ async def storage_overview(identity: Identity):
     async with async_session_maker() as session:
         enabled, days = await menu_archive_auto.policy(session)
         release_since = await menu_archive_evict.opt_in_since(session)
+        warning = await disk_alert_policy(session)
     return {
+        "disk_warning": {"enabled": warning.enabled, "threshold_percent": warning.threshold_percent},
         "archive_disk_release": enabled and release_since is not None,
         "archive_auto": {"enabled": enabled, "days": days, "configured": menu_archive.configured()},
         "total_bytes": total,
@@ -228,6 +231,21 @@ async def storage_overview(identity: Identity):
         },
         "note": "Disk usage includes the whole filesystem, not just Food_Porn files.",
     }
+
+
+class DiskWarningPolicy(Payload):
+    enabled: Annotated[bool, Field(strict=True)]
+    threshold_percent: Annotated[int, Field(strict=True, ge=1, le=99)]
+
+
+@router.put("/api/storage/disk-warning")
+async def update_disk_warning(payload: DiskWarningPolicy, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        await save_disk_alert_policy(session, DiskAlertPolicy(payload.enabled, payload.threshold_percent))
+        service.audit(session, identity["actor"], "storage.disk.warning_policy", payload.model_dump())
+        await session.commit()
+    return payload
 
 
 class MenuArchivePolicy(Payload):

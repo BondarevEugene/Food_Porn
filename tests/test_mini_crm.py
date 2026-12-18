@@ -2519,3 +2519,21 @@ async def test_archive_offload_guards_and_order_delivery(crm, tmp_path, monkeypa
     assert await scheduled_delivery.ScheduledDeliveryWorker(crm.factory).run_due() == 1
     assert emailed.await_count == 2
     assert not booklet.exists()
+
+
+@pytest.mark.asyncio
+async def test_disk_warning_threshold_settings_default_and_owner_only(crm, tmp_path):
+    crm.settings.storage_root = tmp_path
+    settings_path = "/crm/api/storage/disk-warning"
+    overview = "/crm/api/storage"
+    default = await crm.client.get(overview, headers=signed())
+    assert default.json()["disk_warning"] == {"enabled": True, "threshold_percent": 75}
+    config = {"enabled": False, "threshold_percent": 82}
+    assert (await crm.client.put(settings_path, json=config)).status_code == 401
+    vip = signed(51, username="VipPerson")
+    assert (await crm.client.put(settings_path, headers=vip, json=config)).status_code == 403
+    for invalid in (True, 0, 100, "80", 80.0):
+        reply = await crm.client.put(settings_path, headers=signed(), json={**config, "threshold_percent": invalid})
+        assert reply.status_code == 422
+    assert (await crm.client.put(settings_path, headers=signed(), json=config)).json() == config
+    assert (await crm.client.get(overview, headers=signed())).json()["disk_warning"] == config
