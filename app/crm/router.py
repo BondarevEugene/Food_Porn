@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
 
+import app.crm.menu_archive_read as menu_archive_read
 from app.config import get_settings
 from app.crm import (
     ad_drafts,
@@ -32,7 +33,6 @@ from app.crm import (
     integrations,
     local_storage,
     menu_archive,
-    menu_archive_read,
     menu_operations,
     openai_balance,
     profitability,
