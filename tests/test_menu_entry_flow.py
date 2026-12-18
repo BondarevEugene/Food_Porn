@@ -130,3 +130,56 @@ async def test_food_product_walkthrough(monkeypatch, tmp_path, meal, style) -> N
             assert [item.title for item in saved.items] == ["Омлет", "Кофе"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_untouched(tmp_path, monkeypatch):
+    from app.services import managed_menu_steps
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'managed-menu.db'}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    user = SimpleNamespace(id=245)
+    message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), from_user=user)
+    callback = SimpleNamespace(answer=AsyncMock(), from_user=user, message=message, data="menu_new:dinner")
+    state = SimpleNamespace(set_state=AsyncMock(), update_data=AsyncMock())
+    monkeypatch.setattr(managed_menu_steps, "current_plan", lambda: managed_menu_steps.MenuPlan(
+        1, ("appearance", "mood", "dishes"),
+    ))
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            session.add(Customer(
+                telegram_user_id=user.id, language=Language.RU, name="Guest",
+                phone="+380123456789", country="Ukraine", city="Kyiv",
+            ))
+            await session.commit()
+        await menu.create_meal_menu(callback, state, factory)
+        options = callback_values(message.answer.await_args.kwargs["reply_markup"])
+        appearance = menu.MenuAction.unpack(options[0])
+        assert appearance.action == "set_treatment"
+        order = appearance.menu_id
+        mood = menu.MenuAction(action="set_mood", menu_id=order, category="family")
+        before = message.answer.await_count
+        await menu.select_menu_mood(callback, mood, factory)
+        assert message.answer.await_count == before
+        assert callback.answer.await_args.kwargs["show_alert"]
+
+        # A published rollback/restart must not reorder already open drafts.
+        monkeypatch.setattr(managed_menu_steps, "current_plan", lambda: None)
+        await menu.select_menu_treatment(callback, appearance, factory)
+        options = callback_values(message.answer.await_args.kwargs["reply_markup"])
+        assert menu.MenuAction.unpack(options[0]).action == "set_mood"
+        await menu.select_menu_mood(callback, mood, factory)
+        options = callback_values(message.answer.await_args.kwargs["reply_markup"])
+        assert menu.MenuAction.unpack(options[0]).action == "bulk_items"
+        async with factory() as session:
+            saved = await session.get(Menu, order)
+            assert saved.managed_menu_step is None
+            assert saved.visual_style == appearance.category and saved.menu_mood == "family"
+            saved.is_paid = True
+            await session.commit()
+        await menu.select_menu_treatment(callback, appearance, factory)
+        assert callback.answer.await_args.kwargs["show_alert"]
+    finally:
+        await engine.dispose()
