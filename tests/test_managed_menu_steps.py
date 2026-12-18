@@ -94,8 +94,19 @@ async def test_meal_graph_requires_two_valid_signed_routes(monkeypatch):
         b'"dinner":["appearance","mood","cuisine","spread","cover","review"]}}'
     )
     valid = True
+    receipts = []
+    receipt_status = 204
 
     def response(request):
+        if request.method == "POST":
+            assert request.url.path == graph.RECEIPT_PATH
+            assert request.content == b'{"bot_id":100,"version":5}'
+            raw = request.headers["X-Timestamp"].encode() + b"\n" + request.content
+            assert request.headers["X-Signature"] == hmac.digest(secret.encode(), b"MENU-RECEIPT-V1\n" + raw,
+                                                                "sha256").hex()
+            assert graph.current_plan().version == 5
+            receipts.append(request.content)
+            return httpx.Response(receipt_status)
         assert request.url.path == graph.ROUTES_PATH
         nonce = request.headers["X-Nonce"]
         body = steps if valid else steps.replace(b'"cuisine"', b'"unsupported"')
@@ -110,6 +121,13 @@ async def test_meal_graph_requires_two_valid_signed_routes(monkeypatch):
         assert not initial.for_meal("breakfast").prefers_cuisine
         assert initial.for_meal("dinner").entry_stage == "appearance_then_mood"
         assert initial.for_meal("dinner").photo_first == "spread" and initial.for_meal("dinner").prefers_cuisine
+        assert len(receipts) == 1
         valid = False
         await graph.refresh(client, **opts)
-        assert graph.current_plan() is initial
+        assert graph.current_plan() is initial and len(receipts) == 1
+        valid = True
+        for status in (404, 503):
+            receipt_status = status
+            await graph.refresh(client, **opts)
+            assert graph.current_plan() == initial
+        assert len(receipts) == 3

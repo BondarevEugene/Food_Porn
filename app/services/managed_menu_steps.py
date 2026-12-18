@@ -18,6 +18,8 @@ EXTENDED_PATH = "/internal/owned-bots/food-porn/menu-steps/v2"
 ROUTES_PATH = "/internal/owned-bots/food-porn/menu-steps/v3"
 ORDERS = (("mood", "appearance", "dishes"), ("appearance", "mood", "dishes"))
 PHOTO_CHAINS = (("cover", "spread", "review"), ("spread", "cover", "review"))
+RECEIPT_PATH = ROUTES_PATH + "/receipt"
+RECEIPT_DOMAIN = b"MENU-RECEIPT-V1\n"
 TTL_SECONDS = 180
 
 
@@ -100,9 +102,29 @@ async def refresh(
             return
         plan = _decode_plan(json.loads(raw), protocol)
         _cached = (plan, time.monotonic()) if plan.version else None
+        if protocol == 3:
+            await _report_receipt(client, secret=secret, telegram_id=telegram_id, version=plan.version)
     except (httpx.HTTPError, TimeoutError, ValueError) as exc:
         logger.warning("Menu path refresh unavailable (%s); last verified plan has a short expiry",
                        type(exc).__name__)
+
+
+async def _report_receipt(client: httpx.AsyncClient, *, secret: str, telegram_id: int, version: int) -> None:
+    """Only acknowledge a validated v3 plan, after making it available to new orders."""
+    stamp = str(int(time.time()))
+    raw = json.dumps({"bot_id": telegram_id, "version": version}, separators=(",", ":")).encode()
+    signature = hmac.digest(secret.encode(), RECEIPT_DOMAIN + stamp.encode() + b"\n" + raw,
+                            "sha256").hex()
+    try:
+        response = await client.post(
+            ORIGIN + RECEIPT_PATH, content=raw, follow_redirects=False,
+            headers={"X-Timestamp": stamp, "X-Signature": signature, "Content-Type": "application/json"},
+        )
+        # Old portals do not accept receipts yet; this does not invalidate the plan.
+        if response.status_code not in (404, 405):
+            response.raise_for_status()
+    except (httpx.HTTPError, TimeoutError) as exc:
+        logger.warning("Menu route receipt not delivered (%s)", type(exc).__name__)
 
 
 def _decode_plan(payload: object, protocol: int) -> MenuPlan:
