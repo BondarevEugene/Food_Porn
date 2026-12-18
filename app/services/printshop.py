@@ -19,6 +19,7 @@ from pathlib import Path
 import aiosmtplib
 
 from app.config import Settings
+from app.crm.menu_archive_read import ArchivedPDF
 
 logger = logging.getLogger(__name__)
 
@@ -27,13 +28,13 @@ class PrintshopService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    async def dispatch_to_printshop(self, menu_id: int, pdf_path: Path, customer_info: str) -> bool:
+    async def dispatch_to_printshop(self, menu_id: int, pdf_path: Path | ArchivedPDF, customer_info: str) -> bool:
         """Отправляет готовый чистый PDF в типографию по электронной почте."""
         if not self.settings.printshop_email:
             logger.warning("Printshop email is not configured in settings. Skipping dispatch.")
             return False
 
-        if not pdf_path.exists():
+        if isinstance(pdf_path, Path) and not pdf_path.is_file():
             logger.error(f"Printshop dispatch failed: PDF file not found at {pdf_path}")
             return False
 
@@ -56,9 +57,8 @@ class PrintshopService:
 
         # Прикрепляем PDF-файл
         try:
-            with open(pdf_path, "rb") as f:
-                file_data = f.read()
-                file_name = pdf_path.name
+            file_data = pdf_path.read_bytes() if isinstance(pdf_path, Path) else await pdf_path.read()
+            file_name = pdf_path.name
             message.add_attachment(file_data, maintype="application", subtype="pdf", filename=file_name)
         except Exception as e:
             logger.error(f"Failed to attach PDF for printshop: {e}")

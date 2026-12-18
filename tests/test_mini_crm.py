@@ -2387,3 +2387,135 @@ async def test_auto_archive_selects_old_ready_pdf_preserves_files_and_records_on
         assert await session.scalar(text("SELECT COUNT(*) FROM crm_storage_artifacts")) == 1
         log = await session.scalar(select(Audit).where(Audit.action == "storage.menu.archive_auto_verified"))
         assert log is not None
+
+
+@pytest.mark.asyncio
+async def test_archive_offload_guards_and_order_delivery(crm, tmp_path, monkeypatch):
+    from datetime import timedelta
+    from io import BytesIO
+
+    from app.crm import menu_archive, menu_archive_evict, storage_artifacts
+    from app.database.models import ScheduledDelivery, ShareLink
+    from app.services import scheduled_delivery
+
+    await seed(crm)
+    crm.settings.storage_root = tmp_path
+    menu_folder = tmp_path / "generated" / "1"
+    menu_folder.mkdir(parents=True)
+    booklet = menu_folder / "food_porn_menu_1_A3_print.pdf"
+    recipe = menu_folder / "food_porn_recipe_sheet_1.pdf"
+    raw = b"%PDF-1.6\n" + b"a" * 1200
+    booklet.write_bytes(raw)
+    recipe.write_bytes(raw.replace(b"a", b"b"))
+    key = f"food-porn/menu/v1/1/{hashlib.sha256(raw).hexdigest()}/{booklet.name}"
+    token = "t" * 32
+    now = datetime.now(UTC)
+    pulse = now + timedelta(days=3)
+    async with crm.engine.begin() as connection:
+        await connection.run_sync(storage_artifacts.metadata.create_all)
+    async with crm.factory() as session:
+        menu = await session.get(Menu, 1)
+        menu.created_at = menu.updated_at = now
+        menu.source_channel = "telegram"
+        session.add_all([
+            GeneratedFile(menu_id=1, kind=FileKind.PRINT_PDF, path=str(booklet), updated_at=now),
+            GeneratedFile(menu_id=1, kind=FileKind.RECIPE_SHEET, path=str(recipe), updated_at=now),
+            ShareLink(token=token, kind="menu", reference_id="1", owner_telegram_id=10),
+        ])
+        await session.execute(storage_artifacts.artifacts.insert().values(
+            id=1, bot_id="food_porn", connection=menu_archive.CONNECTION,
+            bucket=menu_archive.BUCKET, object_key=key, order_type="menu", order_id="1",
+            kind="print_pdf", bytes=len(raw), etag="trusted",
+            state="protected", retention_hold=True, registered_at=now, updated_at=now,
+        ))
+        await session.commit()
+
+    class Body(BytesIO):
+        def iter_chunks(self, chunk_size):
+            while chunk := self.read(chunk_size):
+                yield chunk
+
+    class Store:
+        corrupt = False
+
+        def get_object(self, Bucket, Key):
+            assert Bucket == menu_archive.BUCKET and Key == key
+            data = raw[:-1] + b"?" if self.corrupt else raw
+            return {"Body": Body(data), "ContentLength": len(data), "ETag": '"trusted"'}
+
+    remote = Store()
+    monkeypatch.setattr(menu_archive, "_client", lambda: remote)
+    monkeypatch.setattr(menu_archive, "configured", lambda: True)
+    settings_path = "/crm/api/storage/menu-archive-disk-release"
+    confirmation = {"enabled": True, "confirmation": "ОСВОБОЖДАТЬ ДИСК"}
+    assert (await crm.client.put(settings_path, headers=signed(), json=confirmation)).status_code == 409
+    assert (await crm.client.put("/crm/api/storage/menu-archive-policy", headers=signed(),
+                                json={"enabled": True, "days": 2})).status_code == 200
+    assert (await crm.client.put(settings_path, headers=signed(10), json=confirmation)).status_code == 403
+    assert (await crm.client.put(settings_path, headers=signed(), json={"enabled": True})).status_code == 422
+    assert (await crm.client.put(settings_path, headers=signed(), json=confirmation)).status_code == 200
+    # An order already present when the user opts in remains local.
+    await menu_archive_evict.run_batch(crm.factory, tmp_path, now=pulse)
+    assert booklet.read_bytes() == raw
+    async with crm.factory() as session:
+        menu = await session.get(Menu, 1)
+        menu.created_at = menu.updated_at = now + timedelta(seconds=1)
+        await session.commit()
+    await menu_archive_evict.run_batch(crm.factory, tmp_path, now=now + timedelta(days=1))
+    assert booklet.exists()
+    remote.corrupt = True
+    await menu_archive_evict.run_batch(crm.factory, tmp_path, now=pulse)
+    assert booklet.read_bytes() == raw
+    remote.corrupt = False
+    booklet.write_bytes(raw[:-1] + b"!")
+    await menu_archive_evict.run_batch(crm.factory, tmp_path, now=pulse)
+    assert booklet.read_bytes().endswith(b"!")
+    booklet.write_bytes(raw)
+
+    await menu_archive_evict.run_batch(crm.factory, tmp_path, now=pulse)
+    await menu_archive_evict.run_batch(crm.factory, tmp_path, now=pulse)
+    assert not booklet.exists() and recipe.exists()
+    async with crm.factory() as session:
+        assert await session.get(Menu, 1) is not None
+        assert await session.scalar(select(func.count(Audit.id)).where(
+            Audit.action == "storage.menu.local_released",
+        )) == 1
+
+    assert (await crm.client.get("/miniapp/api/menus/1/files/pdf", headers=signed(10))).content == raw
+    assert (await crm.client.get("/miniapp/api/menus/1/files/pdf", headers=signed(11))).status_code == 404
+    shared = await crm.client.get(f"/miniapp/open/{token}/media/download")
+    assert shared.status_code == 200 and shared.content == raw
+    details = await crm.client.get("/crm/api/orders/menu/1", headers=signed())
+    assert details.json()["actions"]["resend"] is True
+    send = AsyncMock()
+    monkeypatch.setattr(main.app.state, "bot", SimpleNamespace(send_media_group=send), raising=False)
+    resend = await crm.client.post("/crm/api/orders/menu/1/action", headers=signed(),
+                                   json={"action": "resend", "confirmation": "ОТПРАВИТЬ"})
+    assert resend.status_code == 200, resend.text
+    assert send.await_args.kwargs["media"][0].media.data == raw
+
+    async def check_email(address, subject, documents):
+        assert (await documents[0].read()) == raw
+        assert documents[1] == recipe
+
+    emailed = AsyncMock(side_effect=check_email)
+    monkeypatch.setattr(api, "send_ready_order_email", emailed)
+    email = await crm.client.post("/miniapp/api/menus/1/email", headers=signed(10),
+                                  json={"email": "test@example.com"})
+    assert email.status_code == 200, email.text
+    emailed.assert_awaited_once()
+
+    scheduled = await crm.client.post("/miniapp/api/deliveries/schedule", headers=signed(10), json={
+        "kind": "menu", "reference_id": "1", "email": "test@example.com",
+        "send_at": (now + timedelta(hours=1)).isoformat(),
+    })
+    assert scheduled.status_code == 200, scheduled.text
+    async with crm.factory() as session:
+        delivery = await session.get(ScheduledDelivery, scheduled.json()["id"])
+        delivery.send_at = now - timedelta(seconds=1)
+        await session.commit()
+    monkeypatch.setattr(scheduled_delivery, "get_settings", lambda: crm.settings)
+    monkeypatch.setattr(scheduled_delivery, "send_ready_order_email", emailed)
+    assert await scheduled_delivery.ScheduledDeliveryWorker(crm.factory).run_due() == 1
+    assert emailed.await_count == 2
+    assert not booklet.exists()

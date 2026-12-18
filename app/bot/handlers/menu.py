@@ -1052,7 +1052,15 @@ async def reprint_menu_pdf(
         await message.answer("Собираю свежий PDF из сохранённых фото. Повторной оплаты не будет.")
         try:
             with TemporaryDirectory(prefix="menu-reprint-") as output:
-                pdf = await asyncio.to_thread(reprint_paid_menu, menu, settings, Path(output))
+                try:
+                    paid_menu_document(menu, FileKind.PRINT_PDF)
+                    archived = False
+                except MenuDeliveryUnavailable:
+                    await _archived_menu_upload(menu, session_factory)
+                    archived = True
+                pdf = await asyncio.to_thread(
+                    reprint_paid_menu, menu, settings, Path(output), archived_pdf_verified=archived,
+                )
                 await message.bot.send_document(
                     chat_id=message.from_user.id,
                     document=FSInputFile(pdf, filename=f"Меню-{menu.id}-новая-вёрстка.pdf"),

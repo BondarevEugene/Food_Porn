@@ -16,8 +16,10 @@ from aiogram.types import (
 
 from app.bot.handlers.wallpaper import language_for, send_paid_wallpaper_files, text_for
 from app.config import get_settings
+from app.crm.menu_archive_read import find_pdf
 from app.database.models import FileKind, Menu, WallpaperOrder
 from app.database.session import async_session_maker
+from app.services.menu_delivery import telegram_document
 from app.services.stars import parse_payload, payment_is_available, record_payment
 from app.services.video_story_render import (
     VideoStoryAlreadyProcessing,
@@ -72,14 +74,19 @@ async def stars_success(message: Message) -> None:
             menu = await session.get(Menu, ref.order_id)
             await session.refresh(menu, ["files"])
             paths = {file.kind: Path(file.path) for file in menu.files}
+            pdf = paths.get(FileKind.PRINT_PDF)
+            if pdf and not pdf.is_file():
+                archive = await find_pdf(session, menu, get_settings().storage_root)
+                if archive:
+                    paths[FileKind.PRINT_PDF] = archive
         await message.answer("Оплата Stars подтверждена. Полный заказ открыт в Мастерской 💛")
         for kind in (FileKind.PRINT_PDF, FileKind.RECIPE_SHEET):
             path = paths.get(kind)
-            if path and path.is_file():
+            if path and (not isinstance(path, Path) or path.is_file()):
                 try:
-                    await message.answer_document(FSInputFile(str(path)))
+                    await message.answer_document(await telegram_document(path))
                 except Exception:
-                    logger.exception("Could not send paid menu file %s", path)
+                    logger.exception("Could not send paid menu file %s for order %s", kind, ref.order_id)
     elif ref.kind == "video_story":
         await message.answer("Оплата відеоісторії підтверджена 💛 Створюю MP4.")
         try:

@@ -97,10 +97,11 @@ async def test_paid_share_opens_envelope_and_only_the_saved_media(tmp_path: Path
     picture = tmp_path / "outside.jpg"
     picture.write_bytes(b"jpeg preview")
     pdf = tmp_path / "menu.pdf"
-    pdf.write_bytes(b"%PDF-1.7")
+    raw = b"%PDF-1.7\n" + b"x" * 1024
+    pdf.write_bytes(raw)
     link = SimpleNamespace(kind="menu", reference_id="45", owner_telegram_id=42)
     menu = SimpleNamespace(is_paid=True, status=MenuStatus.COMPLETED,
-                           customer=SimpleNamespace(language=Language.RU),
+                           customer=SimpleNamespace(language=Language.RU, telegram_user_id=42),
                            files=[SimpleNamespace(kind=FileKind.PREVIEW_OUTSIDE, path=str(picture)),
                                   SimpleNamespace(kind=FileKind.PRINT_PDF, path=str(pdf))],
                            items=[SimpleNamespace(title="Ужин")])
@@ -117,8 +118,10 @@ async def test_paid_share_opens_envelope_and_only_the_saved_media(tmp_path: Path
         data = (await client.get(f"/miniapp/open/{token}/data")).json()
         assert data == {"kind": "menu", "language": "ru", "items": ["Ужин"], "has_inside": False}
         assert (await client.get(f"/miniapp/open/{token}/media/cover")).content == b"jpeg preview"
-        assert (await client.get(f"/miniapp/open/{token}/media/download")).content == b"%PDF-1.7"
+        assert (await client.get(f"/miniapp/open/{token}/media/download")).content == raw
         assert (await client.get(f"/miniapp/open/{token}/media/other")).status_code == 404
+        link.owner_telegram_id = 43
+        assert (await client.get(f"/miniapp/open/{token}/media/download")).status_code == 404
 
 
 @pytest.mark.asyncio

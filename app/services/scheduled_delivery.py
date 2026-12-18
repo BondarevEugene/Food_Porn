@@ -17,8 +17,11 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.database.models import ScheduledDelivery
+from app.config import get_settings
+from app.database.models import FileKind, MenuStatus, ScheduledDelivery
+from app.database.repositories import MenuRepository
 from app.services.email_service import send_ready_order_email
+from app.services.menu_delivery import MenuDeliveryUnavailable, saved_menu_document
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +75,22 @@ class ScheduledDeliveryWorker:
             sent = 0
             for row in rows:
                 row.attempts += 1
-                paths = [Path(value) for value in row.attachments]
-                if not paths or not all(path.is_file() for path in paths):
-                    row.status = "failed"
-                    row.error_message = "One or more attachments are unavailable"
-                    continue
                 try:
+                    if row.kind == "menu":
+                        menu = await MenuRepository(session).get(int(row.reference_id), full=True)
+                        if (menu is None or menu.customer.telegram_user_id != row.owner_user_id
+                                or not menu.is_paid or menu.status in (MenuStatus.QUEUED, MenuStatus.FAILED)):
+                            raise MenuDeliveryUnavailable("Menu is unavailable")
+                        paths = [
+                            await saved_menu_document(session, menu, kind, get_settings().storage_root)
+                            for kind in (FileKind.PRINT_PDF, FileKind.RECIPE_SHEET)
+                        ]
+                    else:
+                        paths = [Path(value) for value in row.attachments]
+                        if not paths or not all(path.is_file() for path in paths):
+                            row.status = "failed"
+                            row.error_message = "One or more attachments are unavailable"
+                            continue
                     await send_ready_order_email(row.recipient_email, row.subject, paths)
                     row.status = "sent"
                     row.sent_at = datetime.now(UTC)

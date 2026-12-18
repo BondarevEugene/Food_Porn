@@ -9,11 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.crm.menu_archive_read import ArchivedPDF, find_pdf
 from app.crm.models import Audit
 from app.crm.service import CASH_PROVIDERS, FREE_PROVIDERS
 from app.database.models import FileKind, GenerationStatus, Menu, MenuStatus, WayForPayPayment
 from app.services.kids_menu import THEMES, kids_photo_fields_empty, kids_text, kids_theme
-from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
+from app.services.menu_delivery import (
+    MenuDeliveryUnavailable,
+    paid_menu_document,
+    paid_menu_documents,
+)
 from app.services.menu_portrait_guard import (
     MenuPortraitUnavailable,
     rejected_portrait_role,
@@ -124,7 +129,7 @@ def _next_incomplete_stage(menu: Menu, images_done: int, recipes_done: int, tota
 
 async def inspect_order(
     session: AsyncSession, menu: Menu, settings: Settings,
-) -> tuple[dict, tuple[Path, Path] | None]:
+) -> tuple[dict, tuple[Path | ArchivedPDF, Path] | None]:
     now = datetime.now(UTC)
     lease_until = _aware(menu.processing_lease_until)
     active = bool(lease_until and lease_until > now)
@@ -138,6 +143,17 @@ async def inspect_order(
     booklet_available, recipes_available = booklet is not None, recipes is not None
     telegram = menu.source_channel == "telegram" and menu.customer.telegram_user_id > 0
     documents = _saved_documents(menu, (booklet, recipes)) if telegram and menu.is_paid else None
+
+    if not booklet_available and telegram and menu.is_paid and recipes_available:
+        archive = await find_pdf(session, menu, settings.storage_root)
+        if archive:
+            try:
+                paid_menu_document(menu, FileKind.RECIPE_SHEET)
+            except MenuDeliveryUnavailable:
+                pass
+            else:
+                documents = (archive, recipes)
+                booklet_available = True
 
     items = [item for item in menu.items if item.title != "—"]
     total = len(items)

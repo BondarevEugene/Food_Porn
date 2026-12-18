@@ -2,6 +2,9 @@
 
 from pathlib import Path
 
+from aiogram.types import BufferedInputFile, FSInputFile, InputFile
+
+from app.crm.menu_archive_read import ArchivedPDF, find_pdf
 from app.database.models import FileKind, Menu
 
 
@@ -36,3 +39,22 @@ def paid_menu_documents(menu: Menu) -> tuple[Path, Path]:
         paid_menu_document(menu, FileKind.PRINT_PDF),
         paid_menu_document(menu, FileKind.RECIPE_SHEET),
     )
+
+
+async def saved_menu_document(session, menu: Menu, kind: FileKind, root: Path) -> Path | ArchivedPDF:
+    """Resolve the current paid local document or its registered private archive version."""
+    try:
+        return paid_menu_document(menu, kind)
+    except MenuDeliveryUnavailable:
+        if kind != FileKind.PRINT_PDF:
+            raise
+        record = await find_pdf(session, menu, root)
+        if record is None:
+            raise
+        return record
+
+
+async def telegram_document(document: Path | ArchivedPDF) -> InputFile:
+    if isinstance(document, Path):
+        return FSInputFile(document)
+    return BufferedInputFile(await document.read(), filename=document.name)

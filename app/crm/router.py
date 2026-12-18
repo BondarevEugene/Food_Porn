@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from aiogram.types import FSInputFile, InputMediaDocument
+from aiogram.types import InputMediaDocument
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +35,7 @@ from app.crm import (
     local_storage,
     menu_archive,
     menu_archive_auto,
+    menu_archive_evict,
     menu_operations,
     openai_balance,
     profitability,
@@ -64,6 +65,7 @@ from app.database.session import async_session_maker
 from app.little_legend.retention_alert_state import alert_delivery_status
 from app.little_legend.retention_history import recent_retention_runs
 from app.services.gift_cleanup import cleanup_scratch
+from app.services.menu_delivery import telegram_document
 from app.services.payment import PaymentService
 from app.services.product_catalog import catalog_rows
 from app.services.settings_service import PRODUCT_KEYS, PRODUCT_MODES, product_modes
@@ -210,7 +212,9 @@ async def storage_overview(identity: Identity):
     preview = cleanup_scratch(root, max_age_hours=24, dry_run=True)
     async with async_session_maker() as session:
         enabled, days = await menu_archive_auto.policy(session)
+        release_since = await menu_archive_evict.opt_in_since(session)
     return {
+        "archive_disk_release": enabled and release_since is not None,
         "archive_auto": {"enabled": enabled, "days": days, "configured": menu_archive.configured()},
         "total_bytes": total,
         "used_bytes": used,
@@ -238,10 +242,35 @@ async def update_menu_archive_policy(payload: MenuArchivePolicy, identity: Ident
     if payload.enabled and not connected:
         raise HTTPException(409, "Сначала подключите архив R2.")
     async with async_session_maker() as session:
+        if not payload.enabled:
+            await menu_archive_evict.set_opt_in(session, False)
         await menu_archive_auto.save_policy(session, payload.enabled, payload.days)
         service.audit(session, identity["actor"], "storage.menu.archive_policy", payload.model_dump())
         await session.commit()
     return {**payload.model_dump(), "configured": connected}
+
+
+class MenuArchiveDiskRelease(Payload):
+    enabled: Annotated[bool, Field(strict=True)]
+    confirmation: Literal["ОСВОБОЖДАТЬ ДИСК"] | None = None
+
+
+@router.put("/api/storage/menu-archive-disk-release")
+async def update_menu_archive_disk_release(payload: MenuArchiveDiskRelease, identity: Identity):
+    require_owner(identity)
+    async with async_session_maker() as session:
+        enabled, _ = await menu_archive_auto.policy(session)
+        if payload.enabled:
+            if payload.confirmation != "ОСВОБОЖДАТЬ ДИСК":
+                raise HTTPException(422, "Подтвердите перенос без локальной копии.")
+            if not enabled or not menu_archive.configured() or not local_storage.supports_delete():
+                raise HTTPException(409, "Сначала включите автоматическое копирование в R2.")
+        await menu_archive_evict.set_opt_in(session, payload.enabled)
+        service.audit(session, identity["actor"], "storage.menu.archive_disk_release", {
+            "enabled": payload.enabled,
+        })
+        await session.commit()
+    return {"enabled": payload.enabled}
 
 
 @router.get("/api/storage/local")
@@ -980,12 +1009,16 @@ async def menu_order_action(menu_id: int, payload: MenuOrderAction, request: Req
 
     if documents is None:
         raise HTTPException(409, "Готовые документы недоступны.")
+    try:
+        media = [InputMediaDocument(media=await telegram_document(doc)) for doc in documents]
+    except menu_archive.ArchiveUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
     # A single Telegram request for the two already-saved PDFs. Do not try
     # another send on a network timeout: Telegram might already have accepted it.
     try:
         await asyncio.wait_for(runtime.send_media_group(
             chat_id=recipient,
-            media=[InputMediaDocument(media=FSInputFile(path)) for path in documents],
+            media=media,
         ), timeout=45)
     except Exception as exc:
         logger.exception("CRM could not confirm resend of menu %s", menu_id)

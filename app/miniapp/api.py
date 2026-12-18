@@ -53,6 +53,7 @@ from app.services.email_service import normalize_recipient, send_ready_order_ema
 from app.services.free_access import has_free_generation_access
 from app.services.gift_pricing import checkout_price_uah
 from app.services.goal_story import GoalScenePlanner
+from app.services.menu_delivery import MenuDeliveryUnavailable, saved_menu_document
 from app.services.payment import PaymentService
 from app.services.print_bundle import create_print_bundle
 from app.services.printshop import PrintshopService
@@ -187,7 +188,7 @@ def _public_job(job: dict) -> dict:
     return {key: job.get(key) for key in ("id", "status", "style", "goals", "price", "stars", "invoice", "order_id", "error", "progress")}
 
 
-async def _shared_gift(token: str) -> tuple[dict, dict[str, Path | None]]:
+async def _shared_gift(token: str) -> tuple[dict, dict[str, Path | menu_archive_read.ArchivedPDF | None]]:
     """A share token is a bearer grant to finished gift media only."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
         raise HTTPException(404, "Gift not found")
@@ -201,12 +202,18 @@ async def _shared_gift(token: str) -> tuple[dict, dict[str, Path | None]]:
                     (MenuStatus.DRAFT, MenuStatus.QUEUED, MenuStatus.FAILED)):
                 raise HTTPException(404, "Gift not ready")
             await session.refresh(menu, ["files", "items", "customer"])
+            if menu.customer.telegram_user_id != link.owner_telegram_id:
+                raise HTTPException(404, "Gift not found")
             paths = {file.kind: Path(file.path) for file in menu.files}
+            try:
+                download = await saved_menu_document(session, menu, FileKind.PRINT_PDF, get_settings().storage_root)
+            except MenuDeliveryUnavailable:
+                download = None
             return ({"kind": "menu", "language": menu.customer.language.value if menu.customer else "uk",
                      "items": [item.title for item in menu.items if item.title != "—"]},
                     {"cover": paths.get(FileKind.PREVIEW_OUTSIDE),
                      "inside": paths.get(FileKind.PREVIEW_INSIDE),
-                     "download": paths.get(FileKind.PRINT_PDF)})
+                     "download": download})
         if link.kind == "gift":
             try:
                 job = _read_job(link.owner_telegram_id, link.reference_id)
@@ -255,17 +262,19 @@ async def open_present(token: str) -> FileResponse:
 @router.get("/open/{token}/data")
 async def shared_gift_data(token: str) -> dict:
     info, paths = await _shared_gift(token)
-    if not paths["cover"] or not paths["cover"].is_file():
+    if not isinstance(paths["cover"], Path) or not paths["cover"].is_file():
         raise HTTPException(404, "Gift image unavailable")
-    return {**info, "has_inside": bool(paths.get("inside") and paths["inside"].is_file())}
+    return {**info, "has_inside": bool(isinstance(paths.get("inside"), Path) and paths["inside"].is_file())}
 
 
 @router.get("/open/{token}/media/{kind}")
-async def shared_gift_media(token: str, kind: str) -> FileResponse:
+async def shared_gift_media(token: str, kind: str) -> Response:
     _, paths = await _shared_gift(token)
     if kind not in {"cover", "inside", "download"}:
         raise HTTPException(404)
     path = paths.get(kind)
+    if isinstance(path, menu_archive_read.ArchivedPDF):
+        return await _archived_pdf_response(path)
     if path is None or not path.is_file():
         raise HTTPException(404, "Gift image unavailable")
     return FileResponse(path, filename=path.name if kind == "download" else None,
@@ -657,7 +666,7 @@ async def _own_wallpaper(order_id: int, uid: int) -> WallpaperOrder:
     return order
 
 
-async def _deliver_email(uid: int, kind: str, ref: str, email: str, paths: list[Path]) -> dict:
+async def _deliver_email(uid: int, kind: str, ref: str, email: str, paths: list[Path | menu_archive_read.ArchivedPDF]) -> dict:
     try:
         address = normalize_recipient(email)
     except ValueError as exc:
@@ -706,8 +715,7 @@ async def schedule_delivery(
         menu = await _own_menu(int(reference), user["id"])
         if not menu.is_paid:
             raise HTTPException(403, "Complete the order before scheduling")
-        files = {item.kind: Path(item.path) for item in menu.files}
-        paths = [files.get(FileKind.PRINT_PDF), files.get(FileKind.RECIPE_SHEET)]
+        paths = await _saved_email_menu_documents(menu)
     elif kind == "wallpaper":
         order = await _own_wallpaper(int(reference), user["id"])
         if not order.paid:
@@ -724,8 +732,9 @@ async def schedule_delivery(
     else:
         raise HTTPException(422, "Unknown delivery kind")
     attachments = [path for path in paths if path is not None]
-    if len(attachments) != len(paths) or not all(path.is_file() for path in attachments):
+    if len(attachments) != len(paths) or not all(isinstance(path, menu_archive_read.ArchivedPDF) or path.is_file() for path in attachments):
         raise HTTPException(409, "Complete files are not ready")
+    # Menu attachments are looked up again with ownership and payment checks at send time.
     async with async_session_maker() as session:
         delivery = ScheduledDelivery(
             owner_user_id=user["id"],
@@ -733,7 +742,7 @@ async def schedule_delivery(
             reference_id=reference,
             recipient_email=email,
             subject="Food Porn · для вас подготовлен особенный подарок",
-            attachments=[str(path) for path in attachments],
+            attachments=[] if kind == "menu" else [str(path) for path in attachments],
             send_at=send_at,
             status="pending",
         )
@@ -783,11 +792,19 @@ async def email_menu(menu_id: int, payload: dict,
     menu = await _own_menu(menu_id, user["id"])
     if not menu.is_paid or menu.status in (MenuStatus.QUEUED, MenuStatus.FAILED):
         raise HTTPException(403, "Complete files are not available")
-    files = {file.kind: Path(file.path) for file in menu.files}
-    if any(kind not in files for kind in (FileKind.PRINT_PDF, FileKind.RECIPE_SHEET)):
-        raise HTTPException(409, "Полный заказ пока не собран")
     return await _deliver_email(user["id"], "menu", str(menu_id), str(payload.get("email", "")),
-                                [files[kind] for kind in (FileKind.PRINT_PDF, FileKind.RECIPE_SHEET)])
+                                await _saved_email_menu_documents(menu))
+
+
+async def _saved_email_menu_documents(menu):
+    async with async_session_maker() as session:
+        try:
+            return [
+                await saved_menu_document(session, menu, kind, get_settings().storage_root)
+                for kind in (FileKind.PRINT_PDF, FileKind.RECIPE_SHEET)
+            ]
+        except MenuDeliveryUnavailable as exc:
+            raise HTTPException(409, "Полный заказ пока не готов") from exc
 
 
 @router.post("/api/menus/{menu_id}/share")
@@ -1627,8 +1644,12 @@ async def verify_menu(menu_id: int, user: Annotated[dict, Depends(current_user)]
                 await MenuRepository(session).mark_as_paid(menu.id, verified.payment_id, "portmone")
             menu.is_paid = True
     if menu.payment_system != "telegram_stars" and menu.status != MenuStatus.SENT_TO_PRINTSHOP:
-        pdf = next((Path(item.path) for item in menu.files if item.kind == FileKind.PRINT_PDF), None)
-        if pdf and pdf.is_file():
+        async with async_session_maker() as session:
+            try:
+                pdf = await saved_menu_document(session, menu, FileKind.PRINT_PDF, get_settings().storage_root)
+            except MenuDeliveryUnavailable:
+                pdf = None
+        if pdf:
             try:
                 sent = await PrintshopService(get_settings()).dispatch_to_printshop(
                     menu.id, pdf, f"Telegram User ID: {user['id']}")
@@ -1654,18 +1675,24 @@ async def menu_file(menu_id: int, kind: str, user: Annotated[dict, Depends(curre
         async with async_session_maker() as session:
             archive = await menu_archive_read.find_pdf(session, menu, get_settings().storage_root)
         if archive:
-            try:
-                data = await menu_archive_read.read_pdf(archive)
-            except menu_archive.ArchiveUnavailable as exc:
-                raise HTTPException(503, str(exc)) from None
-            return Response(data, media_type="application/pdf", headers={
-                "Cache-Control": "private, no-store",
-                "Content-Disposition": f'attachment; filename="{archive.name}"',
-            })
+            return await _archived_pdf_response(archive)
     if item is None or not Path(item.path).is_file():
         raise HTTPException(404)
     return FileResponse(item.path, filename=Path(item.path).name if kind != "preview" else None,
                         headers={"Cache-Control": "private, no-store"})
+
+
+async def _archived_pdf_response(archive: menu_archive_read.ArchivedPDF) -> Response:
+    try:
+        data = await archive.read()
+    except menu_archive.ArchiveUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
+    return Response(data, media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": f'attachment; filename="{archive.name}"',
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    })
 
 
 @router.get("/api/menus/{menu_id}/evening")
