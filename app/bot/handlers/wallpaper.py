@@ -33,6 +33,7 @@ from app.config import Settings, get_settings
 from app.crm.ad_drafts import attribute_collage_for_payment
 from app.crm.models import GiftPaymentReceipt, GiftPurchase
 from app.database.repositories import WallpaperOrderRepository, WayForPayPaymentRepository
+from app.services.critical_operations import ai_failure_reason, report_terminal_ai
 from app.services.free_access import has_free_generation_access
 from app.services.gift_delivery import deliver_paid_gift
 from app.services.gift_drafts import delete_gift_draft, load_gift_draft, store_gift_draft
@@ -1468,8 +1469,9 @@ async def generate_wallpapers(message: Message, state: FSMContext, settings: Set
                                           "The service declined an input photo or wording. Your 5 to 9 goals and style are saved. Choose another photo or revise the goals 💛"),
                                  reply_markup=safety_recovery_keyboard(lang, len(photos)))
         return
-    except Exception:
+    except Exception as exc:
         logger.exception("Wallpaper rendering failed for user %s", message.from_user.id)
+        await report_terminal_ai("gift", ai_failure_reason(exc))
         await state.set_state(WallpaperStates.waiting_for_goals)
         await message.answer(text_for(lang,
                                       "Вибачте, не вдалося завершити візуалізацію. Фото й цілі збережено; повторно надішліть цілі трохи пізніше або /start, щоб почати заново.",

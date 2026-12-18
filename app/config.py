@@ -169,6 +169,7 @@ class Settings(BaseSettings):
     )
 
     admin_telegram_ids: Annotated[tuple[int, ...], NoDecode] = ()
+    critical_alert_telegram_id: int = Field(default=0, ge=0)
     crm_vip_telegram_ids: Annotated[tuple[int, ...], NoDecode] = ()
     free_generation_telegram_ids: Annotated[tuple[int, ...], NoDecode] = ()
     default_vip_users: list[str] = Field(default_factory=lambda: ["Voloshka0602", "MenuDishesForLove", "bondarev_e"])

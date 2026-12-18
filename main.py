@@ -29,6 +29,7 @@ from app.admin_app import engine as admin_engine
 from app.api.wayforpay import router as wayforpay_api_router
 from app.bot.handlers import gift_history, little_legend, menu, payment, registration, stars, start
 from app.bot.handlers.admin import router as admin_router
+from app.bot.handlers.critical_alerts import router as critical_alerts_router
 from app.bot.handlers.portmone_sandbox import router as portmone_sandbox_router
 from app.bot.handlers.wallpaper import router as wallpaper_router
 from app.bot.handlers.wayforpay import router as wayforpay_bot_router
@@ -37,6 +38,13 @@ from app.config import Settings, get_settings
 from app.database.session import Database
 from app.little_legend.router import router as little_legend_web_router
 from app.miniapp.api import router as miniapp_router
+from app.services.critical_operations import (
+    DatabaseWatchdog,
+    bind_critical_notifier,
+    check_database,
+    critical_recipient,
+    needs_active_database_probe,
+)
 from app.services.emergency_storage import prune_before
 from app.services.factory_alerts import FactoryAlertNotifier
 from app.services.factory_monitor import FactoryStorageMonitor
@@ -129,6 +137,7 @@ def create_dispatcher(settings: Settings, database: Database, pipeline: MenuPipe
     dispatcher["pipeline"] = pipeline
     # Порядок важен: сохраняем приоритет обработчиков действующего бота.
     dispatcher.include_routers(
+        critical_alerts_router,
         admin_router,
         start.router,
         gift_history.router,
@@ -325,6 +334,19 @@ async def main() -> None:
         )
         resources.push_async_callback(close_resource, "Telegram session", bot.session.close)
 
+        critical_ids = critical_recipient(settings)
+        logger.info("Personal critical alerts: %s", "enabled" if critical_ids else "disabled")
+        critical = FactoryAlertNotifier(lambda uid, msg: bot.send_message(uid, msg), critical_ids)
+        resources.enter_context(bind_critical_notifier(critical))
+        if critical_ids and needs_active_database_probe(getattr(settings, "database_url", "")):
+            db_notifier = FactoryAlertNotifier(
+                lambda uid, msg: bot.send_message(uid, msg), critical_ids, cooldown_seconds=60,
+            )
+            watchdog = DatabaseWatchdog(lambda: check_database(database.session_factory), db_notifier)
+            resources.push_async_callback(close_resource, "database watchdog", watchdog.stop)
+            watchdog.start()
+
+
         storage_monitor = FactoryStorageMonitor(bot, settings.storage_root, settings.admin_telegram_ids)
         resources.push_async_callback(close_resource, "factory storage monitor", storage_monitor.stop)
         await storage_monitor.start()
@@ -386,13 +408,9 @@ async def main() -> None:
         try:
             await run_services(server, listener, bot, dispatcher, fleet=FleetHeartbeat.from_settings(settings))
         except Exception:
-            notifier = FactoryAlertNotifier(
-                lambda uid, message: bot.send_message(uid, message),
-                settings.admin_telegram_ids,
-            )
             try:
                 async with asyncio.timeout(5):
-                    await notifier.notify(
+                    await critical.notify(
                         "service:critical",
                         "🚨 Food_Porn: Telegram polling or web service stopped unexpectedly. "
                         "Check Railway logs and Mini CRM.",

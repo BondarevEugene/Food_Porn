@@ -42,10 +42,16 @@ from app.database.models import (
 from app.database.repositories import MenuRepository
 from app.render.booklet import BookletRenderer, menu_render_snapshot
 from app.render.recipes import render_recipe_sheet
+from app.services.critical_operations import ai_failure_reason, report_terminal_ai
 from app.services.evening_plan import build_evening_plan, save_evening_plan
 from app.services.free_access import has_free_generation_access
 from app.services.gift_purchases import db_price
-from app.services.image_generation import ImageGenerationService, PortraitInputRejected
+from app.services.image_generation import (
+    ImageGenerationService,
+    PortraitInputRejected,
+    QuotaExhaustedError,
+    RetryableImageGenerationError,
+)
 from app.services.kids_menu import kids_photo_fields_empty, kids_theme, theme_art
 from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
@@ -226,6 +232,7 @@ class MenuPipeline:
                 return
 
             language = menu.customer.language
+            image_ai_failure = None
             try:
                 theme = await self._prepare_menu_inputs(menu, repo)
                 description = f"{'Kids Menu' if theme else 'Food Porn digital menu'} #{menu.id}"
@@ -424,12 +431,21 @@ class MenuPipeline:
                             )
                     except Exception as img_exc:
                         logger.error(f"Image generation failed for item {item.id}: {img_exc}")
+                        reason = ai_failure_reason(img_exc)
+                        if isinstance(img_exc, QuotaExhaustedError):
+                            reason = "quota"
+                        elif reason is None and isinstance(img_exc, RetryableImageGenerationError):
+                            reason = "unavailable"
+                        if reason and (image_ai_failure is None or reason == "quota"):
+                            image_ai_failure = reason
                         await lease.assert_owned()
                         await repo.set_item_failed(item, str(img_exc))
 
                 failed_titles = [item.title for item in menu.items if item.title != "—" and
                                  (item.generation_status != GenerationStatus.DONE or not item.image_path
                                   or not Path(item.image_path).is_file())]
+                if not failed_titles:
+                    image_ai_failure = None
                 if failed_titles:
                     raise RuntimeError(f"Menu images are incomplete: {', '.join(failed_titles[:3])}")
                 validate_menu_artwork(menu, placeholder)
@@ -837,6 +853,11 @@ class MenuPipeline:
                         menu_id,
                     )
                     return
+
+                provider_failure = ai_failure_reason(proc_exc) or image_ai_failure
+                if provider_failure is None and isinstance(proc_exc, MenuRecipesUnavailable):
+                    provider_failure = "empty"
+                await report_terminal_ai("menu", provider_failure)
 
                 if source_channel == "telegram":
                     await self._notify_menu_progress(
