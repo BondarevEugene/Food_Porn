@@ -31,6 +31,7 @@ from app.crm import (
     finance_periods,
     finance_plans,
     integrations,
+    legacy_menu_cleanup,
     local_storage,
     menu_archive,
     menu_archive_auto,
@@ -325,6 +326,43 @@ class StorageConnection(Payload):
 
 class StorageConnectionsUpdate(Payload):
     connections: list[StorageConnection] = Field(max_length=30)
+
+
+class LegacyMenuCleanupRequest(Payload):
+    manifest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    confirmation: Literal["УДАЛИТЬ СТАРЫЕ ФАЙЛЫ"]
+
+
+@router.get("/api/storage/legacy-menu-cleanup")
+async def legacy_menu_cleanup_preview(identity: Identity):
+    require_owner(identity)
+    root = get_settings().storage_root
+    try:
+        async with async_session_maker() as session:
+            protected, linked = await legacy_menu_cleanup.protected_orders_and_files(session, root)
+        return legacy_menu_cleanup.preview(
+            await asyncio.to_thread(legacy_menu_cleanup.candidates, root, protected, linked),
+        )
+    except (legacy_menu_cleanup.CleanupUnavailable, OSError) as exc:
+        raise HTTPException(409, "Не удалось безопасно проверить старые файлы.") from exc
+
+
+@router.post("/api/storage/legacy-menu-cleanup")
+async def legacy_menu_cleanup_apply(payload: LegacyMenuCleanupRequest, identity: Identity):
+    require_owner(identity)
+    root = get_settings().storage_root
+    try:
+        async with async_session_maker() as session:
+            protected, linked = await legacy_menu_cleanup.protected_orders_and_files(session, root, lock=True)
+            rows = await asyncio.to_thread(legacy_menu_cleanup.candidates, root, protected, linked)
+            if legacy_menu_cleanup.preview(rows)["manifest"] != payload.manifest:
+                raise HTTPException(409, "Список изменился. Проверьте его заново.")
+            result = legacy_menu_cleanup.remove_batch(root, rows)
+            service.audit(session, identity["actor"], "storage.menu.legacy_cleanup", result)
+            await session.commit()
+        return result
+    except (legacy_menu_cleanup.CleanupUnavailable, OSError) as exc:
+        raise HTTPException(409, "Не удалось безопасно завершить очистку. Обновите список.") from exc
 
 
 @router.get("/api/storage/connections")

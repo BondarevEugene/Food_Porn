@@ -689,7 +689,10 @@
       '<p>Свободно: '+bytes(data.free_bytes)+' · Проверено временных файлов: '+num(scratch.examined)+
       ' · Можно освободить: '+bytes(scratch.reclaimable_bytes)+'</p>'+
       '<button class="secondary" data-action="storage-cleanup" '+(!scratch.eligible?'disabled':'')+
-      '>🧹 Очистить временные файлы</button></details>';
+      '>🧹 Очистить временные файлы</button></details>'+
+      '<section class="panel storage-panel"><h2>Старые тестовые меню</h2>'+
+      '<p class="sub">Только готовые файлы меню до смены базы. Заказы текущей базы, фото, коллажи и архив R2 не затрагиваются.</p>'+
+      '<button class="secondary" data-action="storage-legacy-menu-preview">Проверить, сколько места можно освободить</button></section>';
     return heading('Контроль подключений, объёма и файлов по ботам.')+
       '<div class="storage-dashboard">'+tabs+metrics+
       (data.cloud_error?'<p role="alert">⚠ Не удалось получить инвентаризацию облака.</p>':'')+
@@ -1000,6 +1003,21 @@
           '</ul><p>Это объём выборки, не обещание освободить место. Удаление файлов заказов в этом окне недоступно.</p>'+
           '<button type="button" class="secondary" data-action="close-dialog">Закрыть</button>');return;
       }
+      if(action==='storage-legacy-menu-preview'){
+        if(!state.owner)return;
+        el.disabled=true;
+        const plan=await get('/storage/legacy-menu-cleanup');
+        if(!plan.total_files){toast('Старых файлов для очистки не найдено.');return;}
+        showDialog('<h2>Очистка старых меню</h2>'+
+          '<p>Всего: '+num(plan.total_files)+' файлов · '+storageBytes(plan.total_bytes)+'.</p>'+
+          '<p>В этой партии: '+num(plan.batch_files)+' файлов · '+storageBytes(plan.batch_bytes)+
+          '. Удаление с Railway необратимо. Записи заказов и архив R2 не меняются.</p>'+
+          '<ul class="storage-delete-preview">'+plan.examples.map(path=>'<li>'+esc(path)+'</li>').join('')+'</ul>'+
+          '<form data-form="storage-legacy-menu-cleanup" data-manifest="'+esc(plan.manifest)+'">'+
+          '<label>Введи УДАЛИТЬ СТАРЫЕ ФАЙЛЫ<input required name="confirmation" autocomplete="off"></label>'+
+          '<button type="submit">Удалить эту партию</button></form>');
+        return;
+      }
       if(action==='storage-cleanup'){if(!window.confirm('Удалить только временные файлы gift_scratch старше 24 часов?'))return;const result=await write('/storage/cleanup','POST',{});toast('Удалено временных файлов: '+result.deleted);await render();return;}
       if(action==='prev'||action==='next'){state.page+=action==='next'?1:-1;await render();return;}
       if(action==='close-dialog'){closeDialog();return;}
@@ -1106,6 +1124,19 @@
         closeDialog();
         toast('Копия проверена: '+storageBytes(result.bytes)+'. Оригинал сохранён.');
         return;
+      }
+      if(type==='storage-legacy-menu-cleanup'){
+        if(!state.owner)return;
+        if(data.confirmation.trim().toUpperCase()!=='УДАЛИТЬ СТАРЫЕ ФАЙЛЫ'){
+          toast('Введи УДАЛИТЬ СТАРЫЕ ФАЙЛЫ.',true);return;
+        }
+        const result=await write('/storage/legacy-menu-cleanup','POST',{
+          manifest:form.dataset.manifest,confirmation:'УДАЛИТЬ СТАРЫЕ ФАЙЛЫ',
+        });
+        closeDialog();
+        toast('Удалено: '+num(result.deleted)+' · '+storageBytes(result.bytes)+
+          (result.skipped?' · защищено при повторной проверке: '+num(result.skipped):''));
+        await render();return;
       }
       if(form.id==='storage-connection-form'){
         const entries=[...(state.data?.connectionList||[]),data];

@@ -798,6 +798,38 @@ async def test_secure_telegram_crm_ticket_expiration(crm, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_legacy_cleanup_checks_owner_preview_and_existing_orders(crm, tmp_path):
+    import os
+
+    from app.crm import legacy_menu_cleanup
+
+    await seed(crm)
+    crm.settings.storage_root = tmp_path
+    for index in (1, 143):
+        file = tmp_path / f"generated/{index}/food_porn_menu_{index}_A3_print.pdf"
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"legacy")
+        old = legacy_menu_cleanup.CUTOFF.timestamp() - 10
+        os.utime(file, (old, old))
+    url = "/crm/api/storage/legacy-menu-cleanup"
+    assert (await crm.client.get(url)).status_code == 401
+    assert (await crm.client.get(url, headers=signed(10))).status_code == 403
+    resp = await crm.client.get(url, headers=signed())
+    assert resp.status_code == 200
+    payload = {"manifest": resp.json()["manifest"], "confirmation": "УДАЛИТЬ СТАРЫЕ ФАЙЛЫ"}
+    assert resp.json()["total_files"] == 1
+    assert (await crm.client.post(url, headers=signed(10), json=payload)).status_code == 403
+    assert (await crm.client.post(url, headers=signed(), json={**payload, "manifest": "1"*64})).status_code == 409
+    result = await crm.client.post(url, headers=signed(), json=payload)
+    assert result.json() == {"deleted": 1, "bytes": 6, "skipped": 0}
+    assert (tmp_path / "generated/1/food_porn_menu_1_A3_print.pdf").exists()
+    assert not (tmp_path / "generated/143/food_porn_menu_143_A3_print.pdf").exists()
+    async with crm.factory() as session:
+        assert (await session.get(Menu, 1)).is_paid
+        assert await session.scalar(select(Audit).where(Audit.action == "storage.menu.legacy_cleanup"))
+
+
+@pytest.mark.asyncio
 async def test_local_storage_files_are_owner_only(crm, tmp_path):
     crm.settings.storage_root = tmp_path / "volume"
     path = crm.settings.storage_root / "generated" / "144" / "menu.pdf"
