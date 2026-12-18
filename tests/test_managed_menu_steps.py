@@ -83,3 +83,33 @@ async def test_extended_plan_uses_separate_signature_and_falls_back_only_on_miss
         await graph.refresh(client, **opts)
         assert paths == [graph.EXTENDED_PATH, graph.PATH]
         assert graph.current_plan().photo_first is None
+
+
+@pytest.mark.asyncio
+async def test_meal_graph_requires_two_valid_signed_routes(monkeypatch):
+    secret = "k" * 64
+    monkeypatch.setattr(graph, "_cached", None)
+    steps = (
+        b'{"version":5,"routes":{"breakfast":["mood","appearance","dishes","cover","spread","review"],'
+        b'"dinner":["appearance","mood","cuisine","spread","cover","review"]}}'
+    )
+    valid = True
+
+    def response(request):
+        assert request.url.path == graph.ROUTES_PATH
+        nonce = request.headers["X-Nonce"]
+        body = steps if valid else steps.replace(b'"cuisine"', b'"unsupported"')
+        signature = hmac.digest(secret.encode(), b"MENU-V3\n" + nonce.encode() + b"\n" + body, "sha256").hex()
+        return httpx.Response(200, content=body, headers={"X-Graph-Signature": signature})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        opts = dict(origin=graph.ORIGIN, key="food_porn", secret=secret, telegram_id=100, prefer_routes=True)
+        await graph.refresh(client, **opts)
+        initial = graph.current_plan()
+        assert initial.for_meal("breakfast").entry_stage == "mood_then_appearance"
+        assert not initial.for_meal("breakfast").prefers_cuisine
+        assert initial.for_meal("dinner").entry_stage == "appearance_then_mood"
+        assert initial.for_meal("dinner").photo_first == "spread" and initial.for_meal("dinner").prefers_cuisine
+        valid = False
+        await graph.refresh(client, **opts)
+        assert graph.current_plan() is initial
