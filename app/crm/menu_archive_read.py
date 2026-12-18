@@ -27,12 +27,15 @@ class ArchivedPDF:
     size: int
     etag: str
 
+    async def read(self) -> bytes:
+        return await read_pdf(self)
+
 
 async def find_pdf(session, menu, root: Path) -> ArchivedPDF | None:
     if not menu_archive.configured():
         return None
     try:
-        relative = menu_archive.menu_pdf_path(menu, root)
+        relative = menu_archive.menu_pdf_path(menu, root, for_read=True)
     except menu_archive.ArchiveUnavailable:
         return None
     name = Path(relative).name

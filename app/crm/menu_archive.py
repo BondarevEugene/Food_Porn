@@ -15,7 +15,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from app.crm.local_storage import print_pdf_order
+from app.crm.local_storage import _revision, print_pdf_order
 from app.database.models import FileKind, MenuStatus
 
 BUCKET = "food-porn-order-archive"
@@ -62,8 +62,9 @@ def _client():
     )
 
 
-def menu_pdf_path(menu, root: Path) -> str:
-    if menu.status != MenuStatus.COMPLETED or not menu.is_paid or menu.processing_token:
+def menu_pdf_path(menu, root: Path, *, for_read: bool = False) -> str:
+    statuses = (MenuStatus.COMPLETED, MenuStatus.SENT_TO_PRINTSHOP) if for_read else (MenuStatus.COMPLETED,)
+    if menu.status not in statuses or not menu.is_paid or menu.processing_token:
         raise ArchiveUnavailable("Копировать можно только завершённый сет с готовыми файлами.")
     paths = [Path(file.path) for file in menu.files if file.kind == FileKind.PRINT_PDF]
     if len(paths) != 1:
@@ -79,7 +80,7 @@ def menu_pdf_path(menu, root: Path) -> str:
     return relative
 
 
-def _read_managed_pdf(root: Path, relative: str) -> bytes:
+def read_managed_version(root: Path, relative: str) -> tuple[bytes, str]:
     if print_pdf_order(relative) is None or not hasattr(os, "O_NOFOLLOW"):
         raise ArchiveUnavailable("Не удалось безопасно прочитать печатный PDF.")
     flags = os.O_RDONLY | os.O_NOFOLLOW
@@ -107,12 +108,16 @@ def _read_managed_pdf(root: Path, relative: str) -> bytes:
                 or (info.st_mtime_ns, info.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)
             ):
                 raise ArchiveUnavailable("Файл изменился или не является PDF.")
-            return payload
+            return payload, _revision(after)
     except OSError as exc:
         raise ArchiveUnavailable("Печатный PDF отсутствует или не читается.") from exc
     finally:
         for descriptor in reversed(descriptors):
             os.close(descriptor)
+
+
+def _read_managed_pdf(root: Path, relative: str) -> bytes:
+    return read_managed_version(root, relative)[0]
 
 
 def archive_copy(root: Path, relative: str) -> ArchiveReceipt:

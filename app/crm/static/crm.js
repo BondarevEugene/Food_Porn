@@ -675,7 +675,7 @@
       '<p class="sub">Сохранение обновляет только реестр в Neon. Подключения Railway и Little Legend сохраняются.</p></details>';
     const policy = data.archive_auto;
     const automaticArchive = policy ? '<section class="panel storage-panel"><h2>Автоархив меню</h2>'+
-      '<p class="sub">Копирует один готовый печатный PDF на заказ. Проверяет копию в R2. Оригиналы не удаляет.</p>'+
+      '<p class="sub">Копирует и проверяет печатный PDF в закрытом R2. Без отдельной настройки оригинал остаётся на Railway.</p>'+
       (policy.configured?'':'<p role="status">Архив R2 не подключён. Можно сохранить срок, но нельзя включить копирование.</p>')+
       '<form id="menu-archive-policy-form">'+
       '<label><input type="checkbox" name="enabled" '+(policy.enabled?'checked ':'')+
@@ -683,7 +683,14 @@
       '<label>Дней после завершения или последнего изменения заказа / PDF'+
       '<input type="number" name="days" min="1" max="365" step="1" required value="'+esc(policy.days)+'"></label>'+
       '<button type="submit">Сохранить настройки архива</button></form>'+
-      '<small>Проверка каждые 15 минут. Уже начатая копия может завершиться после выключения.</small></section>' : '';
+      '<small>Проверка каждые 15 минут.</small>'+
+      (policy.enabled && policy.configured ? '<hr><h3>Освобождение места на Railway</h3>'+
+        '<p class="sub">Только печатные PDF новых меню, созданных после включения. После проверки копии PDF остаётся доступен из R2. Рецепты, фото, коллажи, книги и записи заказов не удаляются.</p>'+
+        '<form id="menu-archive-disk-release-form" data-release="'+(data.archive_disk_release?'off':'on')+'">'+
+        (data.archive_disk_release?'<p>Освобождение места включено.</p>':
+          '<label>Для включения введи ОСВОБОЖДАТЬ ДИСК<input name="confirmation" required autocomplete="off"></label>')+
+        '<button type="submit" class="secondary">'+(data.archive_disk_release?'Выключить освобождение места':'Включить освобождение места')+
+        '</button></form>' : '')+'</section>' : '';
     const scratch = data.scratch||{};
     const disk = '<details class="panel storage-panel"><summary>⚙ Локальный диск и очистка</summary>'+
       '<p>Свободно: '+bytes(data.free_bytes)+' · Проверено временных файлов: '+num(scratch.examined)+
@@ -1108,6 +1115,16 @@
         state.localStorageSort=data.sort;
         state.localStoragePage=1;
         await refreshLocalFiles();return;
+      }
+      if(form.id==='menu-archive-disk-release-form'){
+        if(!state.owner)return;
+        const enabled=form.dataset.release==='on';
+        if(enabled && (data.confirmation||'').trim().toUpperCase()!=='ОСВОБОЖДАТЬ ДИСК'){
+          toast('Введи ОСВОБОЖДАТЬ ДИСК.',true);return;
+        }
+        await write('/storage/menu-archive-disk-release','PUT',{enabled,confirmation:enabled?'ОСВОБОЖДАТЬ ДИСК':null});
+        toast(enabled?'Освобождение места включено для новых меню.':'Освобождение места выключено.');
+        await render();return;
       }
       if(form.id==='menu-archive-policy-form'){
         if(!state.owner)return;

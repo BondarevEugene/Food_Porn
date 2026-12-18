@@ -6,10 +6,14 @@ import hashlib
 from pathlib import Path
 
 from app.config import Settings
-from app.database.models import ItemCategory, Menu
+from app.database.models import FileKind, ItemCategory, Menu
 from app.render.booklet import BookletRenderer, menu_render_snapshot
 from app.services.kids_menu import kids_photo_fields_empty, kids_theme
-from app.services.menu_delivery import MenuDeliveryUnavailable, paid_menu_documents
+from app.services.menu_delivery import (
+    MenuDeliveryUnavailable,
+    paid_menu_document,
+    paid_menu_documents,
+)
 from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_portrait_guard import (
@@ -26,8 +30,13 @@ def editorial_scene_path(source: Path, brief: str, folder: Path, role: str) -> P
     return folder / f"editorial_{identity.hexdigest()[:24]}_{role}.jpg"
 
 
-def reprint_paid_menu(menu: Menu, settings: Settings, output: Path) -> Path:
-    paid_menu_documents(menu)
+def reprint_paid_menu(menu: Menu, settings: Settings, output: Path, *, archived_pdf_verified: bool = False) -> Path:
+    if not menu.is_paid:
+        raise MenuDeliveryUnavailable("Order is unpaid")
+    if archived_pdf_verified:
+        paid_menu_document(menu, FileKind.RECIPE_SHEET)
+    else:
+        paid_menu_documents(menu)
     if kids_theme(menu):
         if not kids_photo_fields_empty(menu):
             raise MenuDeliveryUnavailable("Kids menus do not accept personal photos")

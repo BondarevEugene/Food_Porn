@@ -139,11 +139,14 @@ async def run_batch(sessions, root, after=0, *, now=None) -> int:
 
 
 async def _run(sessions, root):
-    cursor = 0
+    from app.crm import menu_archive_evict
+
+    cursor = eviction_cursor = 0
     while True:
         await asyncio.sleep(INTERVAL)
         try:
             cursor = await run_batch(sessions, root, cursor)
+            eviction_cursor = await menu_archive_evict.run_batch(sessions, root, eviction_cursor)
         except Exception as exc:
             logger.warning("Automatic menu archive worker: %s", type(exc).__name__)
 

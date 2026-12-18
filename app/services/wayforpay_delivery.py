@@ -13,8 +13,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.crm.menu_archive_read import find_pdf
 from app.database.models import FileKind, WayForPayPayment
 from app.database.repositories import MenuRepository, WallpaperOrderRepository
+from app.services.menu_delivery import telegram_document
 from app.services.print_bundle import create_print_bundle
 from app.services.wayforpay import WAYFORPAY_AUTO_DELIVERY_PRODUCTS, wayforpay_entitlement_is_active
 
@@ -42,10 +44,12 @@ async def _documents(
             return []
         files = {file.kind: Path(file.path) for file in menu.files if file.path}
         pdf, recipe = files.get(FileKind.PRINT_PDF), files.get(FileKind.RECIPE_SHEET)
-        if not (pdf and recipe and pdf.is_file() and recipe.is_file()):
+        if pdf and not pdf.is_file():
+            pdf = await find_pdf(session, menu, settings.storage_root)
+        if not (pdf and recipe and recipe.is_file()):
             return []
         return [
-            _document(pdf, "Ваш готовий електронний буклет 💛"),
+            InputMediaDocument(media=await telegram_document(pdf), caption="Ваш готовий електронний буклет 💛"),
             _document(recipe, "Рецепти та список покупок"),
         ]
 

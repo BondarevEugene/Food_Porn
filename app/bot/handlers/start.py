@@ -37,10 +37,12 @@ from app.bot.public_prices import render_prices
 from app.bot.states.wallpaper import WallpaperStates
 from app.config import get_settings
 from app.crm.ad_drafts import campaign_product, record_create_click, record_start
+from app.crm.menu_archive_read import ArchivedPDF, find_pdf
 from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
 from app.services.admin_access import has_admin_access
+from app.services.menu_delivery import telegram_document
 from app.services.settings_service import product_access, product_available, product_modes
 
 router = Router(name="start")
@@ -71,11 +73,14 @@ async def open_shared_gift(message: Message) -> None:
             await message.answer("Посилання на подарунок недійсне.")
             return
         path = None
-        attachments: list[Path] = []
+        attachments: list[Path | ArchivedPDF] = []
         if link.kind == "menu":
             menu = await session.get(Menu, int(link.reference_id))
             if menu and menu.is_paid and menu.status not in (MenuStatus.FAILED, MenuStatus.QUEUED):
-                await session.refresh(menu, ["files"])
+                await session.refresh(menu, ["files", "customer"])
+                if menu.customer.telegram_user_id != link.owner_telegram_id:
+                    await message.answer("Посилання на подарунок недійсне.")
+                    return
                 path = next(
                     (
                         Path(file.path)
@@ -84,11 +89,16 @@ async def open_shared_gift(message: Message) -> None:
                     ),
                     None,
                 )
-                attachments = [
-                    Path(file.path)
-                    for file in menu.files
-                    if file.kind in (FileKind.PRINT_PDF, FileKind.RECIPE_SHEET)
-                ]
+                for file in menu.files:
+                    if file.kind not in (FileKind.PRINT_PDF, FileKind.RECIPE_SHEET):
+                        continue
+                    local = Path(file.path)
+                    if local.is_file():
+                        attachments.append(local)
+                    elif file.kind == FileKind.PRINT_PDF:
+                        archive = await find_pdf(session, menu, get_settings().storage_root)
+                        if archive:
+                            attachments.append(archive)
         elif link.kind == "gift":
             from app.miniapp.api import _read_job
 
@@ -160,12 +170,12 @@ async def open_shared_gift(message: Message) -> None:
         reply_markup=keyboard,
     )
     for attachment in attachments:
-        if attachment.is_file():
+        if isinstance(attachment, ArchivedPDF) or attachment.is_file():
             try:
-                await message.answer_document(FSInputFile(str(attachment)))
+                await message.answer_document(await telegram_document(attachment))
             except Exception:
                 # Keep the share link valid; Telegram may reject an unusually large file.
-                logging.getLogger(__name__).exception("Could not send shared file %s", attachment)
+                logging.getLogger(__name__).exception("Could not send shared gift file")
 
 
 @router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? adv_[A-Za-z0-9_-]{16}$"))
