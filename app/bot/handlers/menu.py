@@ -355,7 +355,8 @@ async def create_meal_menu(
         await callback.answer("Недоступно / Unavailable", show_alert=True)
         return
     meal = callback.data.split(":", 1)[1]
-    stage = managed_menu_steps.start_stage()
+    plan = managed_menu_steps.current_plan()
+    stage = plan.entry_stage if plan else None
     async with session_factory() as session:
         customer = await current_customer(session, callback.from_user.id)
         if customer is None:
@@ -366,6 +367,7 @@ async def create_meal_menu(
             customer, meal_period=meal,
             visual_style="premium_light" if meal == "breakfast" else "premium_dark",
             managed_menu_step=stage,
+            managed_photo_first=plan.photo_first if plan else None,
         )
         lang = getattr(customer.language, "value", customer.language) or "ru"
     await state.set_state(None)
@@ -518,6 +520,16 @@ async def upgrade_legacy_menu_setup(
     await callback.answer("Выберите тип меню")
 
 
+def _next_missing_photo(menu: Menu) -> str | None:
+    roles = ("spread", "cover") if getattr(menu, "managed_photo_first", None) == "spread" else ("cover", "spread")
+    return next((role for role in roles if not getattr(menu, f"{role}_photo_path", None)), None)
+
+
+def _photo_step_blocked(menu: Menu, role: str) -> bool:
+    first = getattr(menu, "managed_photo_first", None)
+    return first is not None and role != first and not getattr(menu, f"{first}_photo_path", None)
+
+
 def format_premium_dashboard(menu: Menu) -> str:
     """Compact order card with an explicit next step and truthful completion state."""
     language = getattr(getattr(menu, "customer", None), "language", "ru")
@@ -564,9 +576,9 @@ def format_premium_dashboard(menu: Menu) -> str:
         next_step = statuses[menu.status]
     elif not count:
         next_step = ("Напишіть страви, кожну з нового рядка.", "Напишите блюда, каждое с новой строки.", "List your dishes, one per line.")
-    elif not cover:
+    elif _next_missing_photo(menu) == "cover":
         next_step = ("Додайте фото для обкладинки.", "Добавьте фото для обложки.", "Add a cover photo.")
-    elif not spread:
+    elif _next_missing_photo(menu) == "spread":
         next_step = ("Додайте друге фото, для розвороту.", "Добавьте второе фото, для разворота.", "Add a second photo for the inside spread.")
     elif menu.status == MenuStatus.FAILED:
         next_step = ("Не вдалося зібрати меню. Перевірте замовлення.", "Создание не удалось. Проверьте заказ.", "We couldn’t finish the menu. Review your order.")
@@ -597,10 +609,10 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     if not count:
         builder.button(text=text_for(language, "✍️ Додати страви", "✍️ Написать блюда", "✍️ Add dishes"),
                        callback_data=MenuAction(action="bulk_items", menu_id=menu.id))
-    elif not is_kids and not menu.cover_photo_path:
+    elif not is_kids and _next_missing_photo(menu) == "cover":
         builder.button(text=text_for(language, "📷 Додати фото обкладинки", "📷 Добавить фото обложки", "📷 Add cover photo"),
                        callback_data=MenuAction(action="req_cover", menu_id=menu.id))
-    elif not is_kids and not menu.spread_photo_path:
+    elif not is_kids and _next_missing_photo(menu) == "spread":
         builder.button(text=text_for(language, "📖 Додати фото розвороту", "📖 Добавить фото разворота", "📖 Add inside photo"),
                        callback_data=MenuAction(action="req_spread", menu_id=menu.id))
     elif can_generate and menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED):
@@ -855,6 +867,8 @@ async def show_menu_edit_options(
         ("🖼️ Заменить обложку" if menu.cover_photo_path else "🖼️ Добавить обложку", "req_cover"),
         ("📖 Заменить разворот" if menu.spread_photo_path else "📖 Добавить разворот", "req_spread"),
     ):
+        if action in {"req_cover", "req_spread"} and _photo_step_blocked(menu, action[4:]):
+            continue
         builder.button(text=label, callback_data=MenuAction(action=action, menu_id=menu.id))
     if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
         builder.button(
@@ -1526,6 +1540,15 @@ async def prompt_photo(
         await callback.answer("Для детского меню загрузка фото отключена.", show_alert=True)
         return
     is_cover = callback_data.action == "req_cover"
+    if _photo_step_blocked(menu, "cover" if is_cover else "spread"):
+        first = _next_missing_photo(menu)
+        language = getattr(menu.customer.language, "value", menu.customer.language)
+        await callback.answer(text_for(
+            language, "Спочатку додайте фото обкладинки.", "Сначала добавьте фото обложки.", "Add the cover photo first.",
+        ) if first == "cover" else text_for(
+            language, "Спочатку додайте фото розвороту.", "Сначала добавьте фото разворота.", "Add the inside photo first.",
+        ), show_alert=True)
+        return
     target_state = PremiumMenuStates.waiting_for_cover if is_cover else PremiumMenuStates.waiting_for_spread
     role_name = "обложки" if is_cover else "разворота"
 
@@ -1584,6 +1607,12 @@ async def receive_photo(
     if kids_theme(existing):
         await state.clear()
         await message.answer("Для детского меню фото не принимаются.")
+        return
+    if _photo_step_blocked(existing, role):
+        await state.set_state(None)
+        await message.answer(
+            format_premium_dashboard(existing), reply_markup=build_dashboard_kb(existing), parse_mode="HTML",
+        )
         return
 
     try:

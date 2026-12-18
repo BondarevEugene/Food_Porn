@@ -141,9 +141,11 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
     user = SimpleNamespace(id=245)
     message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), from_user=user)
     callback = SimpleNamespace(answer=AsyncMock(), from_user=user, message=message, data="menu_new:dinner")
-    state = SimpleNamespace(set_state=AsyncMock(), update_data=AsyncMock())
+    state = SimpleNamespace(
+        set_state=AsyncMock(), update_data=AsyncMock(), get_data=AsyncMock(), get_state=AsyncMock(),
+    )
     monkeypatch.setattr(managed_menu_steps, "current_plan", lambda: managed_menu_steps.MenuPlan(
-        1, ("appearance", "mood", "dishes"),
+        1, ("appearance", "mood", "dishes", "spread", "cover", "review"),
     ))
     try:
         async with engine.begin() as connection:
@@ -173,13 +175,46 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
         await menu.select_menu_mood(callback, mood, factory)
         options = callback_values(message.answer.await_args.kwargs["reply_markup"])
         assert menu.MenuAction.unpack(options[0]).action == "bulk_items"
+        await menu.prompt_menu_plan(callback, menu.MenuAction(action="bulk_items", menu_id=order), state, factory)
+        state.get_data.return_value = state.update_data.await_args.kwargs
+        message.text = "Омлет\nКофе"
+        await menu.receive_dish_list(message, state, factory)
+        options = callback_values(message.answer.await_args.kwargs["reply_markup"])
+        assert menu.MenuAction.unpack(options[0]).action == "req_spread"
+        await menu.prompt_photo(callback, menu.MenuAction(action="req_cover", menu_id=order), state, factory)
+        assert callback.answer.await_args.kwargs["show_alert"]
+        async with factory() as session:
+            repo = MenuRepository(session)
+            with pytest.raises(ValueError, match="First photo"):
+                await repo.set_photos(order, cover="cover.jpg")
+        for role, next_action in (("spread", "req_cover"), ("cover", "review_order")):
+            await menu.prompt_photo(callback, menu.MenuAction(action=f"req_{role}", menu_id=order), state, factory)
+            waiting = getattr(menu.PremiumMenuStates, f"waiting_for_{role}")
+            state.set_state.assert_awaited_with(waiting)
+            state.get_state.return_value = waiting.state
+            state.get_data.return_value = {"menu_id": order}
+            message.photo = [SimpleNamespace(file_id=role)]
+            message.answer.return_value = SimpleNamespace(message_id=11)
+            monkeypatch.setattr(menu, "StorageService", lambda settings, role=role: SimpleNamespace(
+                save_telegram_photo=AsyncMock(return_value=f"{role}.jpg"),
+            ))
+            await menu.receive_photo(message, state, None, None, factory)
+            options = callback_values(message.answer.await_args.kwargs["reply_markup"])
+            assert menu.MenuAction.unpack(options[0]).action == next_action
         async with factory() as session:
             saved = await session.get(Menu, order)
             assert saved.managed_menu_step is None
+            assert saved.managed_photo_first == "spread"
+            assert saved.cover_photo_path == "cover.jpg" and saved.spread_photo_path == "spread.jpg"
+            assert saved.portrait_ai_consent is None
             assert saved.visual_style == appearance.category and saved.menu_mood == "family"
             saved.is_paid = True
             await session.commit()
         await menu.select_menu_treatment(callback, appearance, factory)
         assert callback.answer.await_args.kwargs["show_alert"]
+        await menu.create_meal_menu(callback, state, factory)
+        new_id = state.update_data.await_args.kwargs["menu_id"]
+        async with factory() as session:
+            assert (await session.get(Menu, new_id)).managed_photo_first is None
     finally:
         await engine.dispose()

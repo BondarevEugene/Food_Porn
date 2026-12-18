@@ -45,3 +45,41 @@ async def test_food_porn_refresh_consumes_only_current_signed_release(monkeypatc
         raw = b'{"version":0,"steps":["mood","appearance","dishes"]}'
         await graph.refresh(client, origin=graph.ORIGIN, **opts)
         assert graph.current_plan() is None
+
+
+@pytest.mark.asyncio
+async def test_extended_plan_uses_separate_signature_and_falls_back_only_on_missing_route(monkeypatch):
+    secret = "y" * 64
+    monkeypatch.setattr(graph, "_cached", None)
+    paths = []
+    state = "extended"
+
+    def response(request):
+        path = request.url.path
+        paths.append(path)
+        extended = path == graph.EXTENDED_PATH
+        if state == "old_server" and extended:
+            return httpx.Response(404)
+        nonce, stamp = request.headers["X-Nonce"], request.headers["X-Timestamp"]
+        intent = f"GET\n{path}\n{stamp}\n{nonce}\n100".encode()
+        assert request.headers["X-Signature"] == hmac.digest(secret.encode(), intent, "sha256").hex()
+        raw = (b'{"version":2,"steps":["mood","appearance","dishes","spread","cover","review"]}'
+               if extended else b'{"version":1,"steps":["appearance","mood","dishes"]}')
+        domain = b"MENU-V2\n" if extended and state != "wrong_signature" else b"MENU-V1\n"
+        signature = hmac.digest(secret.encode(), domain + nonce.encode() + b"\n" + raw, "sha256").hex()
+        return httpx.Response(200, content=raw, headers={"X-Graph-Signature": signature})
+
+    opts = dict(origin=graph.ORIGIN, key="food_porn", secret=secret, telegram_id=100, prefer_extended=True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        await graph.refresh(client, **opts)
+        assert graph.current_plan().photo_first == "spread"
+        state = "wrong_signature"
+        paths.clear()
+        await graph.refresh(client, **opts)
+        assert paths == [graph.EXTENDED_PATH]
+        assert graph.current_plan().photo_first == "spread"
+        state = "old_server"
+        paths.clear()
+        await graph.refresh(client, **opts)
+        assert paths == [graph.EXTENDED_PATH, graph.PATH]
+        assert graph.current_plan().photo_first is None
