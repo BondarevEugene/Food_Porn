@@ -46,6 +46,8 @@ async def test_attention_endpoint_rejects_missing_stale_and_wrong_purpose(crm, m
 @pytest.mark.asyncio
 async def test_counts_never_disclose_customers_and_ignore_test_or_already_sent(crm, monkeypatch):  # noqa: F811
     configure(crm, monkeypatch)
+    monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", "a" * 40)
+    monkeypatch.setenv("RAILWAY_DEPLOYMENT_ID", "12345678-abcd-abcd-abcd-123456789abc")
     now = datetime.now(UTC)
     old = now - timedelta(minutes=20)
     async with crm.engine.begin() as conn:
@@ -68,11 +70,14 @@ async def test_counts_never_disclose_customers_and_ignore_test_or_already_sent(c
         ):
             db.add(Menu(id=idx, customer_id=1, status=MenuStatus.FAILED.value if idx == 1 else "paid",
                         is_paid=True, payment_system="wayforpay",
-                        payment_id=reference if idx != 4 else "replaced-ref", error_message="private error text"))
+                        payment_id=reference if idx != 4 else "replaced-ref", error_message="private error text",
+                        created_at=old, updated_at=old))
             db.add(WayForPayPayment(telegram_user_id=777, product="menu", reference_id=str(idx),
                                     order_reference=reference, checkout_token=reference, amount=Decimal(200),
                                     currency="UAH", description="private payment memo", status="approved",
                                     test_mode=test_mode, paid_at=old, delivery_due_at=old, delivery_sent_at=sent))
+        db.add(Menu(id=10, customer_id=1, status=MenuStatus.COMPLETED.value, created_at=now - timedelta(days=1)))
+        db.add(Menu(id=11, customer_id=1, status=MenuStatus.COMPLETED.value, created_at=now - timedelta(days=8)))
         await db.commit()
     out = await crm.client.get(report.PATH, headers=headers())
     assert out.status_code == 200, out.text
@@ -80,5 +85,13 @@ async def test_counts_never_disclose_customers_and_ignore_test_or_already_sent(c
     assert out.json()["counts"] == {
         "wayforpay_overdue": 1, "menu_failed_7d": 1, "gift_delivery_error": 0, "book_delivery_review": 1,
     }
+    assert out.json()["passport"] == {
+        "menus_7d": {"created": 5, "ready": 1},
+        "build": {"git_sha": "a" * 40, "deployment_id": "12345678-abcd-abcd-abcd-123456789abc"},
+    }
+    monkeypatch.setenv("RAILWAY_DEPLOYMENT_ID", "not-a-deployment-private-value")
+    next_report = await crm.client.get(report.PATH, headers=headers())
+    assert next_report.json()["passport"]["build"]["deployment_id"] is None
+    assert "not-a-deployment-private-value" not in next_report.text
     for private in ("Private Person", "private error text", "private-ref", "private payment memo"):
         assert private not in out.text
