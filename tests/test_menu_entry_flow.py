@@ -237,3 +237,60 @@ async def test_published_menu_steps_are_pinned_on_new_orders_and_paid_orders_unt
             assert new.managed_photo_first is None and new.managed_dish_entry is None
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_flexible_intake_can_skip_choices_and_download_a_public_file(tmp_path, monkeypatch):
+    from app.services import managed_menu_steps
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'flexible-menu.db'}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    user = SimpleNamespace(id=246)
+    message = SimpleNamespace(answer=AsyncMock(), answer_document=AsyncMock(), from_user=user)
+    callback = SimpleNamespace(answer=AsyncMock(), from_user=user, message=message, data="menu_new:breakfast")
+    state = SimpleNamespace(set_state=AsyncMock(), update_data=AsyncMock())
+    plan = managed_menu_steps.MenuPlan(
+        1, ("dishes", "cover", "spread", "review"), ("appearance", "cuisine", "spread", "cover", "review"),
+        intro=("file", "Скачать пример"), dinner_intro=("text", "<b>Пример текста</b>"),
+    )
+    monkeypatch.setattr(managed_menu_steps, "current_plan", lambda: plan)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            session.add(Customer(
+                telegram_user_id=user.id, language=Language.RU, name="Guest",
+                phone="+380123456789", country="Ukraine", city="Kyiv",
+            ))
+            await session.commit()
+        await menu.create_meal_menu(callback, state, factory)
+        button = message.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard[0][0]
+        assert button.text == "Скачать пример"
+        sample = menu.MenuAction.unpack(button.callback_data)
+        assert sample.action == "managed_sample"
+        assert "Напишите блюда" in message.answer.await_args.args[0]
+        message.answer_document.assert_not_awaited()
+        async with factory() as session:
+            draft = await session.get(Menu, sample.menu_id)
+            assert (draft.managed_menu_step, draft.menu_mood, draft.visual_style) == (None, "romantic", "light")
+        await menu.send_managed_menu_sample(callback, sample, factory)
+        assert message.answer_document.await_args.args[0].filename == "Food-Porn-menu-example.jpg"
+        callback.from_user = SimpleNamespace(id=247)
+        message.answer_document.reset_mock()
+        await menu.send_managed_menu_sample(callback, sample, factory)
+        message.answer_document.assert_not_awaited()
+        callback.from_user = user
+        callback.data = "menu_new:dinner"
+        message.answer.reset_mock()
+        await menu.create_meal_menu(callback, state, factory)
+        assert message.answer.await_args_list[0].args[0] == "<b>Пример текста</b>"
+        assert message.answer.await_args_list[0].kwargs["parse_mode"] is None
+        assert menu.MenuAction.unpack(callback_values(message.answer.await_args.kwargs["reply_markup"])[0]).action == (
+            "set_treatment"
+        )
+        option = menu.MenuAction.unpack(callback_values(message.answer.await_args.kwargs["reply_markup"])[0])
+        monkeypatch.setattr(managed_menu_steps, "current_plan", lambda: None)
+        await menu.select_menu_treatment(callback, option, factory)
+        assert "Выберите кухню" in message.answer.await_args.args[0]
+    finally:
+        await engine.dispose()

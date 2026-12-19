@@ -41,6 +41,7 @@ from app.crm.menu_archive_read import ArchivedPDF, find_pdf
 from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
+from app.services import managed_storefront
 from app.services.admin_access import has_admin_access
 from app.services.menu_delivery import telegram_document
 from app.services.settings_service import product_access, product_available, product_modes
@@ -301,7 +302,7 @@ async def get_user_products_menu_keyboard(user: object, lang: str = "uk") -> Inl
             if mode == "test":
                 row[0].text += " · 🧪 TEST"
         rows.append(row)
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return InlineKeyboardMarkup(inline_keyboard=managed_storefront.apply_order(rows))
 
 
 
