@@ -276,6 +276,25 @@ async def summary_text() -> str:
     )
 
 
+@router.message(F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? fleet_recovery_(payments|menu)$"))
+async def fleet_recovery_entry(message: Message):
+    """Open a fixed owner view without clearing any pending customer dialog."""
+    if not is_owner(message.from_user.id):
+        await message.answer("Очередь заказов доступна только владельцу.")
+        return
+    url = await issue_crm_login_url(async_session_maker, message.from_user.id)
+    if not url:
+        await message.answer("Не удалось создать ссылку. Попробуйте открыть Mini CRM через /admin.")
+        return
+    queue = (message.text or "").rsplit("_", 1)[-1]
+    await message.answer(
+        "Food_Porn · проблемные заказы\nПодтвердите вход в Mini CRM. Ссылка действует 2 минуты.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Открыть очередь", web_app=WebAppInfo(url=f"{url}?view={queue}")),
+        ]]),
+    )
+
+
 @router.message(F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? fleet_crm$"))
 @router.message(F.text.in_({"/admin", "👑 Админка", "✦ Mini CRM"}))
 async def admin_panel_command(message: Message, state: FSMContext):

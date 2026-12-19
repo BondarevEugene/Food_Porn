@@ -37,6 +37,7 @@ from app.crm import (
     menu_archive_auto,
     menu_archive_evict,
     menu_operations,
+    omni_attention,
     openai_balance,
     profitability,
     r2_book_inventory,
@@ -152,12 +153,13 @@ async def crm_telegram_entry_confirmation():
 
 
 @router.post("/entry/{ticket}", include_in_schema=False)
-async def crm_telegram_entry(ticket: str, request: Request):
+async def crm_telegram_entry(ticket: str, request: Request, view: Literal["payments", "menu"] | None = None):
     """Establish a signed CRM session after explicit confirmation."""
+    target = f"/crm#recovery-{view}" if view else "/crm"
     telegram_id = await consume_crm_login_ticket(async_session_maker, ticket)
     if telegram_id is None:
         if _crm_session_identity(request, get_settings()) is not None:
-            return RedirectResponse("/crm", status_code=303, headers=_ENTRY_HEADERS)
+            return RedirectResponse(target, status_code=303, headers=_ENTRY_HEADERS)
         return _crm_entry_page("Ссылка устарела. Вернитесь в бот и откройте Mini CRM заново через /admin.")
     request.session.pop("admin_authenticated", None)
     request.session.pop("admin_login_at", None)
@@ -165,7 +167,7 @@ async def crm_telegram_entry(ticket: str, request: Request):
     request.session["crm_telegram_issued"] = int(datetime.now(UTC).timestamp())
     request.session["crm_csrf"] = secrets.token_urlsafe(32)
     return RedirectResponse(
-        "/crm", status_code=303,
+        target, status_code=303,
         headers={
             "Cache-Control": "no-store, private",
             "Referrer-Policy": "no-referrer",
@@ -900,6 +902,14 @@ async def orders(
 ):
     async with async_session_maker() as session:
         return await service.orders_page(session, days, product, payment, search, page)
+
+
+@router.get("/api/order-recovery")
+async def order_recovery(response: Response, identity: Identity, queue: Literal["payments", "menu"], page: Page = 1):
+    require_owner(identity)
+    response.headers["Cache-Control"] = "private, no-store"
+    async with async_session_maker() as session:
+        return await omni_attention.order_recovery(session, queue=queue, page=page, now=datetime.now(UTC))
 
 
 class MenuArchiveRequest(Payload):

@@ -9,7 +9,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import String, and_, cast, func, literal, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
@@ -43,7 +43,7 @@ def verify(request: Request) -> None:
         raise HTTPException(403, "Denied", headers=HEADERS)
 
 
-async def counts(session, *, now: datetime) -> dict[str, int]:
+def overdue_payment_conditions(now: datetime):
     current_menu = select(Menu.id).join(Customer, Customer.id == Menu.customer_id).where(
         cast(Menu.id, String) == WayForPayPayment.reference_id,
         Customer.telegram_user_id == WayForPayPayment.telegram_user_id,
@@ -56,15 +56,59 @@ async def counts(session, *, now: datetime) -> dict[str, int]:
         WallpaperOrder.paid.is_(True), WallpaperOrder.payment_system == "wayforpay",
         WallpaperOrder.payment_id == WayForPayPayment.order_reference,
     ).exists()
-    overdue = select(func.count()).select_from(WayForPayPayment).where(
+    return (
         WayForPayPayment.status == "approved", WayForPayPayment.test_mode.is_(False),
         WayForPayPayment.grants_entitlement.is_(True), WayForPayPayment.delivery_due_at.is_not(None),
         WayForPayPayment.delivery_sent_at.is_(None), WayForPayPayment.paid_at <= now - timedelta(minutes=15),
         or_(and_(WayForPayPayment.product == "menu", current_menu),
             and_(WayForPayPayment.product == "wallpaper", current_collage)),
+    )
+
+
+def failed_menu_conditions(now: datetime):
+    return Menu.status == MenuStatus.FAILED.value, Menu.updated_at >= now - timedelta(days=7)
+
+
+async def order_recovery(session, *, queue: str, page: int, now: datetime) -> dict:
+    """Owner-only drill-down for exactly the same predicates as the fleet counters."""
+    if queue == "payments":
+        source = select(
+            WayForPayPayment.reference_id.label("id"),
+            WayForPayPayment.product.label("product"),
+            WayForPayPayment.paid_at.label("since"),
+            WayForPayPayment.id.label("sort_id"),
+        ).where(*overdue_payment_conditions(now))
+    elif queue == "menu":
+        source = select(
+            cast(Menu.id, String).label("id"),
+            literal("menu").label("product"),
+            Menu.updated_at.label("since"),
+            Menu.id.label("sort_id"),
+        ).where(*failed_menu_conditions(now))
+    else:
+        raise ValueError("Unknown recovery queue")
+    rows = source.subquery()
+    total = await session.scalar(select(func.count()).select_from(rows))
+    values = (await session.execute(
+        select(rows.c.id, rows.c.product, rows.c.since).order_by(rows.c.since, rows.c.sort_id)
+        .offset((page - 1) * 25).limit(25)
+    )).mappings().all()
+    return {
+        "items": [
+            {"id": row["id"], "product": "gift" if queue == "payments" and row["product"] == "wallpaper" else "menu",
+             "since": row["since"].isoformat()}
+            for row in values
+        ],
+        "total": total or 0, "page": page, "limit": 25,
+    }
+
+
+async def counts(session, *, now: datetime) -> dict[str, int]:
+    overdue = select(func.count()).select_from(WayForPayPayment).where(
+        *overdue_payment_conditions(now),
     ).scalar_subquery().label("wayforpay_overdue")
     failed_menu = select(func.count()).select_from(Menu).where(
-        Menu.status == MenuStatus.FAILED.value, Menu.updated_at >= now - timedelta(days=7),
+        *failed_menu_conditions(now),
     ).scalar_subquery().label("menu_failed_7d")
     failed_gift = select(func.count()).select_from(GiftFulfillment).join(
         GiftPurchase, GiftPurchase.id == GiftFulfillment.purchase_id,
