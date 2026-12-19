@@ -26,7 +26,7 @@ STAMP = re.compile(r"[0-9]{10}")
 router = APIRouter(include_in_schema=False)
 
 
-def verify(request: Request) -> None:
+def verify(request: Request, *, path: str = PATH, domain: str = DOMAIN) -> None:
     settings = get_settings()
     secret = settings.omni_fleet_ingest_secret.get_secret_value()
     # Restrict access to the agreed directly paired destination, not an old fleet credential.
@@ -38,7 +38,7 @@ def verify(request: Request) -> None:
     if (request.scope["query_string"] or not STAMP.fullmatch(stamp)
             or abs(int(time.time()) - int(stamp)) > 60 or not HEX.fullmatch(sig)):
         raise HTTPException(403, "Denied", headers=HEADERS)
-    valid = hmac.new(secret.encode(), f"{DOMAIN}.{stamp}.GET.{PATH}".encode(), hashlib.sha256)
+    valid = hmac.new(secret.encode(), f"{domain}.{stamp}.GET.{path}".encode(), hashlib.sha256)
     if not hmac.compare_digest(sig, valid.hexdigest()):
         raise HTTPException(403, "Denied", headers=HEADERS)
 
