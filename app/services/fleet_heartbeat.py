@@ -80,7 +80,7 @@ class FleetHeartbeat:
                     await asyncio.gather(
                         managed_menu_steps.refresh(
                             client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
-                            prefer_routes=True,
+                            prefer_flexible=True,
                         ),
                         managed_storefront.refresh(
                             client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,

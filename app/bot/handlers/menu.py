@@ -25,7 +25,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError
 from aiogram.filters import Command, CommandObject
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
@@ -36,6 +36,7 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    LinkPreviewOptions,
     Message,
     WebAppInfo,
 )
@@ -366,20 +367,70 @@ async def create_meal_menu(
         repo = MenuRepository(session)
         created = await repo.create(
             customer, meal_period=meal,
-            visual_style="premium_light" if meal == "breakfast" else "premium_dark",
+            visual_style=(
+                ("light" if meal == "breakfast" else "dark") if plan and "appearance" not in plan.choices
+                else ("premium_light" if meal == "breakfast" else "premium_dark")
+            ),
             managed_menu_step=stage,
             managed_photo_first=plan.photo_first if plan else None,
             managed_dish_entry="cuisine" if plan and plan.prefers_cuisine else None,
         )
         lang = getattr(customer.language, "value", customer.language) or "ru"
+        if plan and not stage:
+            created = await repo.get(created.id, full=True)
     await state.set_state(None)
     await state.update_data(menu_id=created.id)
     first, _ = managed_menu_steps.transition(stage)
     await callback.answer()
+    if plan and plan.intro:
+        await _send_managed_intro(callback.message, created.id, plan.intro, lang)
+    if plan and first is None:
+        await callback.message.answer(format_premium_dashboard(created), reply_markup=build_dashboard_kb(created),
+                                      parse_mode="HTML")
+        return
     if first == "appearance":
         await _show_treatment(callback.message, created, language=lang)
         return
     await _show_menu_mood(callback.message, created.id)
+
+
+async def _send_managed_intro(message: Message, menu_id: int, intro: tuple[str, str], language: str) -> None:
+    kind, value = intro
+    try:
+        if kind == "text":
+            await message.answer(value, parse_mode=None, link_preview_options=LinkPreviewOptions(is_disabled=True))
+        elif kind == "file":
+            await message.answer(
+                text_for(language, "Приклад готового меню", "Пример готового меню", "Example menu"),
+                parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text=value, callback_data=MenuAction(
+                        action="managed_sample", menu_id=menu_id,
+                    ).pack()),
+                ]]),
+            )
+    except (TelegramAPIError, OSError):
+        logging.getLogger(__name__).warning("Managed menu intro unavailable; continuing intake")
+
+
+@router.callback_query(F.message.chat.type == "private", MenuAction.filter(F.action == "managed_sample"))
+async def send_managed_menu_sample(
+    callback: CallbackQuery, callback_data: MenuAction,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        menu = await MenuRepository(session).get(callback_data.menu_id, full=True)
+        if not _owned_by(menu, callback.from_user.id):
+            await callback.answer("Заказ не найден.", show_alert=True)
+            return
+        language = getattr(menu.customer.language, "value", menu.customer.language)
+    sample = Path(__file__).resolve().parents[1] / "help_assets" / "menu-light-spread.jpg"
+    try:
+        await callback.message.answer_document(FSInputFile(sample, filename="Food-Porn-menu-example.jpg"))
+    except (TelegramAPIError, OSError):
+        await callback.answer(text_for(language, "Файл тимчасово недоступний.", "Файл временно недоступен.",
+                                       "This file is temporarily unavailable."), show_alert=True)
+        return
+    await callback.answer()
 
 
 async def _show_menu_mood(message: Message, menu_id: int) -> None:

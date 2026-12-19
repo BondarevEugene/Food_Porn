@@ -131,3 +131,26 @@ async def test_meal_graph_requires_two_valid_signed_routes(monkeypatch):
             await graph.refresh(client, **opts)
             assert graph.current_plan() == initial
         assert len(receipts) == 3
+
+
+def test_flexible_protocol_validates_text_and_cannot_skip_required_photos():
+    payload = {
+        "version": 2,
+        "routes": {
+            "breakfast": ["mood", "dishes", "cover", "spread", "review"],
+            "dinner": ["cuisine", "spread", "cover", "review"],
+        },
+        "intros": {"breakfast": {"type": "file", "value": "Скачать пример"}, "dinner": None},
+    }
+    result = graph._decode_plan(payload, 4)
+    assert result.entry_stage == "mood_final"
+    assert result.intro == ("file", "Скачать пример")
+    assert result.for_meal("dinner").entry_stage is None
+    assert result.for_meal("dinner").photo_first == "spread"
+    payload["intros"]["breakfast"]["value"] = "a" * 65
+    with pytest.raises(ValueError):
+        graph._decode_plan(payload, 4)
+    payload["intros"]["breakfast"] = None
+    payload["routes"]["dinner"].remove("cover")
+    with pytest.raises(ValueError):
+        graph._decode_plan(payload, 4)
