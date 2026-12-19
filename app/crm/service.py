@@ -11,13 +11,13 @@ from sqlalchemy import String, case, cast, func, literal, or_, select, union, un
 
 from app.config import get_settings
 from app.crm.models import Audit, CustomerNote, Expense
+from app.crm.openai_project_cost import project_view
 from app.database.models import (
     AIGenerationLog,
     AppSetting,
     CurrencyRate,
     Customer,
     Menu,
-    ProviderCost,
     WallpaperOrder,
 )
 from app.services.product_catalog import BY_KEY, CURRENCIES
@@ -324,28 +324,24 @@ async def dashboard(session, days: int = 30) -> dict:
             ).where(AIGenerationLog.created_at >= begin, AIGenerationLog.created_at <= end)
         )
     ).one()
-    actual_usd = await session.scalar(
-        select(func.sum(ProviderCost.amount)).where(
-            ProviderCost.provider == "openai",
-            ProviderCost.currency == "usd",
-            ProviderCost.bucket_start >= begin,
-            ProviderCost.bucket_start <= end,
-        )
-    ) or Decimal(0)
+    project_cost = await project_view(session, get_settings(), begin, end)
+    actual_usd = Decimal(project_cost.amount_usd) if project_cost.amount_usd is not None else None
     latest_rate = await session.scalar(select(CurrencyRate.rate).order_by(CurrencyRate.date.desc()))
     exchange_rate = Decimal(latest_rate or str(get_settings().usd_exchange_rate))
     local_ai_usd = Decimal(ai_row[1] or 0)
     local_ai_uah = Decimal(ai_row[2] or 0)
-    actual_ai_uah = Decimal(actual_usd) * exchange_rate
-    selected_ai_uah = actual_ai_uah if actual_usd else local_ai_uah
+    actual_ai_uah = actual_usd * exchange_rate if actual_usd is not None else None
+    use_actual = project_cost.state == "complete" and actual_ai_uah is not None
+    selected_ai_uah = actual_ai_uah if use_actual else local_ai_uah
     result["ai_costs"] = {
         "operations": int(ai_row[0] or 0),
         "estimated_usd": money(local_ai_usd),
         "estimated_uah": money(local_ai_uah),
-        "actual_usd": money(actual_usd),
-        "actual_uah": money(actual_ai_uah),
+        "actual_usd": money(actual_usd) if actual_usd is not None else None,
+        "actual_uah": money(actual_ai_uah) if actual_ai_uah is not None else None,
+        "project_cost": project_cost.export(),
         "effective_uah": money(selected_ai_uah),
-        "source": "openai_actual" if actual_usd else "local_estimate",
+        "source": "openai_actual" if use_actual else "local_estimate",
     }
     manual_uah = Decimal(result["expenses"].get("UAH", "0"))
     result["expenses_total_uah"] = money(manual_uah + selected_ai_uah)
@@ -431,14 +427,11 @@ async def calendar_finance(session, period: str, year: int, index: int) -> dict:
         select(func.sum(AIGenerationLog.cost_uah))
         .where(AIGenerationLog.created_at >= begin, AIGenerationLog.created_at < end)
     ) or Decimal(0)
-    actual_ai_usd = await session.scalar(
-        select(func.sum(ProviderCost.amount))
-        .where(ProviderCost.provider == "openai", ProviderCost.currency == "usd",
-               ProviderCost.bucket_start >= begin, ProviderCost.bucket_start < end)
-    ) or Decimal(0)
+    project_cost = await project_view(session, get_settings(), begin, end)
     rate = await session.scalar(select(CurrencyRate.rate).order_by(CurrencyRate.date.desc()))
-    ai_uah = (Decimal(actual_ai_usd) * Decimal(rate or str(get_settings().usd_exchange_rate))
-              if actual_ai_usd else Decimal(local_ai))
+    use_actual = project_cost.state == "complete" and project_cost.amount_usd is not None
+    ai_uah = (Decimal(project_cost.amount_usd) * Decimal(rate or str(get_settings().usd_exchange_rate))
+              if use_actual else Decimal(local_ai))
     by_product = {product: money(amount) for product, amount in cash}
     revenue = sum((Decimal(amount or 0) for _, amount in cash), Decimal(0))
     manual = {currency: money(amount) for currency, amount in expenses}
@@ -449,7 +442,8 @@ async def calendar_finance(session, period: str, year: int, index: int) -> dict:
         "revenue_uah": money(revenue), "revenue_stars": int(stars or 0),
         "revenue_by_product": by_product, "expenses": manual,
         "ai_cost_uah": money(ai_uah),
-        "ai_cost_source": "openai_actual" if actual_ai_usd else "local_estimate",
+        "ai_cost_source": "openai_actual" if use_actual else "local_estimate",
+        "openai_project_cost": project_cost.export(),
         "expenses_total_uah": money(total_expenses),
         "balance_uah": money(revenue - total_expenses),
     }

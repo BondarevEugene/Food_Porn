@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     # is used only to import actual billed costs into the CRM.
     openai_admin_api_key: SecretStr = SecretStr("")
     openai_project_id: str = ""
+    # Set only when this project has been dedicated to Food_Porn since this UTC date.
+    openai_bot_cost_since: str = ""
     spoonacular_api_key: SecretStr = SecretStr("replace_me")
 
     # Generation Toggles
