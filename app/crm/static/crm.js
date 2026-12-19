@@ -111,7 +111,7 @@
     const explanation=state.recovery==='payments'
       ?'Подтверждённые оплаты WayForPay без отметки о выдаче больше 15 минут. Пока работает автоматическая выдача, повторная отправка из карточки заблокирована.'
       :'Сбои сборки меню за последние 7 дней. В карточке сета видно, можно ли продолжить сборку или отправить готовые PDF.';
-    return heading(explanation,'<button class="secondary" data-action="refresh">Обновить</button>')+
+    return heading(explanation)+
       '<section class="panel recovery-panel"><div class="recovery-tabs" aria-label="Причина сбоя">'+
       modes.map(([key,title])=>'<button class="secondary" data-action="recovery-filter" data-key="'+key+
         '" aria-pressed="'+(key===state.recovery)+'">'+title+'</button>').join('')+'</div>'+
