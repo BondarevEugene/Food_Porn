@@ -32,11 +32,14 @@ async def balance_report(session, synchronizer=None):
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     anchor_day = datetime.fromisoformat(config["date"]).replace(tzinfo=UTC) if row else None
     start = min(today - timedelta(days=29), anchor_day) if anchor_day else today - timedelta(days=29)
-    result = await session.execute(
-        select(ProviderCost.bucket_start, ProviderCost.amount, ProviderCost.line_item, ProviderCost.project_id)
-        .where(ProviderCost.provider == "openai", ProviderCost.currency == "usd",
-               ProviderCost.bucket_start >= start, ProviderCost.bucket_start <= now)
+    project = getattr(getattr(synchronizer, "settings", None), "openai_project_id", "").strip()
+    query = select(ProviderCost.bucket_start, ProviderCost.amount, ProviderCost.line_item, ProviderCost.project_id).where(
+        ProviderCost.provider == "openai", ProviderCost.currency == "usd",
+        ProviderCost.bucket_start >= start, ProviderCost.bucket_start <= now,
     )
+    if project:
+        query = query.where(ProviderCost.project_id == project)
+    result = await session.execute(query)
     daily = {}
     categories = {}
     projects = {}
@@ -54,7 +57,7 @@ async def balance_report(session, synchronizer=None):
               for i in range(29, -1, -1)]
     warning = Decimal(str(config.get("warning", 10)))
     critical = Decimal(str(config.get("critical", 5)))
-    remaining, status = estimate_balance(config.get("balance"), since_anchor, warning, critical)
+    remaining, status = estimate_balance(None if project else config.get("balance"), since_anchor, warning, critical)
     synced = getattr(synchronizer, "last_synced_at", None)
     average = sum((Decimal(str(x["usd"])) for x in series[-8:-1]), Decimal(0)) / 7
     return {
@@ -69,5 +72,5 @@ async def balance_report(session, synchronizer=None):
         "daily": series, "line_items": categories, "projects": projects,
         "last_sync": synced, "configured": bool(getattr(synchronizer, "configured", False)),
         "warning": warning, "critical": critical,
-        "scope": "organization", "estimate_only": True,
+        "scope": "project" if project else "organization", "estimate_only": True,
     }

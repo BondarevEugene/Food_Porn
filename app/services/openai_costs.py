@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.crm import openai_project_cost
 from app.crm.openai_balance import balance_report
 from app.database.models import ProviderCost
 from app.services.factory_alerts import FactoryAlertNotifier
@@ -115,11 +116,15 @@ class OpenAICostSynchronizer:
             hour=0, minute=0, second=0, microsecond=0,
         )
         buckets = await self._fetch(begin, end)
+        project_scope = openai_project_cost.scope(self.settings, end)
+        dated_costs = openai_project_cost.snapshot(project_scope, begin, end, buckets) if project_scope else None
         imported = 0
         async with self.session_factory() as session:
             for bucket in buckets:
                 for item in bucket.get("results") or []:
                     imported += await self._store(session, bucket, item)
+            if dated_costs is not None:
+                await openai_project_cost.store_snapshot(session, dated_costs)
             await session.commit()
         self.last_error = None
         self.last_synced_at = datetime.now(UTC)
@@ -151,6 +156,7 @@ class OpenAICostSynchronizer:
             params["project_ids"] = [project_id]
         output: list[dict[str, Any]] = []
         page: str | None = None
+        seen_pages: set[str] = set()
         client = AsyncOpenAI(
             admin_api_key=self.settings.openai_admin_api_key.get_secret_value(),
             timeout=30,
@@ -162,15 +168,18 @@ class OpenAICostSynchronizer:
                     params["page"] = page
                 response = await client.admin.organization.usage.costs(**params)
                 payload = response.model_dump()
-                data = payload.get("data", [])
-                if not isinstance(data, list):
+                data = payload.get("data")
+                if not isinstance(data, list) or type(payload.get("has_more")) is not bool:
                     raise RuntimeError("OpenAI costs response has no data list")
-                output.extend(item for item in data if isinstance(item, dict))
+                if any(not isinstance(item, dict) for item in data):
+                    raise RuntimeError("Invalid OpenAI Costs data")
+                output.extend(data)
                 if not payload.get("has_more"):
                     break
                 page = payload.get("next_page")
-                if not page:
-                    raise RuntimeError("OpenAI costs response has_more without next_page")
+                if not isinstance(page, str) or not page or page in seen_pages or len(seen_pages) >= 50:
+                    raise RuntimeError("Invalid OpenAI Costs pagination")
+                seen_pages.add(page)
         finally:
             await client.close()
         return output

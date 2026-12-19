@@ -37,7 +37,7 @@ PRODUCTS = {
     "menu": "Меню для любимого", "gift": "Карта желаний", "little_legend": "Little Legend",
     "unallocated": "Не распределено", "all": "Общие",
 }
-AI_SOURCES = {"openai_actual": "Фактический счёт OpenAI", "local_estimate": "Локальная оценка"}
+AI_SOURCES = {"openai_actual": "Списания выделенного проекта OpenAI", "local_estimate": "Локальная оценка"}
 CURRENCIES = {"UAH", "USD", "EUR"}
 HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 router = APIRouter(include_in_schema=False)
@@ -98,6 +98,25 @@ def currency_rows(expenses):
             if currency in CURRENCIES)
 
 
+PROJECT_COST_LABELS = {
+    "unconfigured": "Проект не подтверждён как выделенный",
+    "unavailable": "Нет проверенного импорта за период",
+    "partial": "Частичное покрытие периода",
+    "complete": "Весь период покрыт импортом",
+}
+
+
+def project_cost_rows(cost):
+    if not cost:
+        return ()
+    return (
+        ("Списания проекта OpenAI", cost["amount_usd"], "USD"),
+        ("Покрытие OpenAI Costs", PROJECT_COST_LABELS[cost["state"]], ""),
+        ("Данные от (UTC)", cost["from_utc"], "Дата"),
+        ("Данные до (UTC, не включая)", cost["through_utc"], "Дата"),
+    )
+
+
 def calendar_tables(r):
     return [
         metrics("Календарная сводка", [
@@ -109,6 +128,9 @@ def calendar_tables(r):
         ], "Календарь учитывает оплаты меню и карты желаний. Little Legend включён в отчёт о рентабельности."),
         table("Календарная выручка по продуктам", ("Продукт", "Выручка UAH"),
               ((product(key), amount) for key, amount in sorted(r["revenue_by_product"].items()) if key in PRODUCTS)),
+        metrics("Списания выделенного проекта OpenAI за период", project_cost_rows(r.get("openai_project_cost")),
+                "Фактические данные Costs только за покрытый интервал. При частичном покрытии "
+                "в итог входит локальная оценка; суммы не складываются."),
     ]
 
 
@@ -118,8 +140,8 @@ def rolling_tables(r):
         ("Выручка", r["revenue_uah"], "UAH"), ("Поступления Stars", r["revenue_stars"], "Stars"),
         ("Расходы всего", r["expenses_total_uah"], "UAH"), ("Финансовый результат", r["balance_uah"], "UAH"),
         ("AI-операции", ai["operations"], "шт."), ("AI, локальная оценка", ai["estimated_usd"], "USD"),
-        ("AI, локальная оценка", ai["estimated_uah"], "UAH"), ("AI, фактические списания", ai["actual_usd"], "USD"),
-        ("AI, фактические списания", ai["actual_uah"], "UAH"), ("AI, учтено в расходах", ai["effective_uah"], "UAH"),
+        ("AI, локальная оценка", ai["estimated_uah"], "UAH"), *project_cost_rows(ai.get("project_cost")),
+        ("AI, учтено в расходах", ai["effective_uah"], "UAH"),
         ("Источник AI-расходов", AI_SOURCES[ai["source"]], ""), *currency_rows(r["expenses"]),
     ])]
 
@@ -216,7 +238,8 @@ def balance_tables(r):
             ("Предупреждение", r["warning"], "USD"), ("Критический порог", r["critical"], "USD"),
             ("Дней до нуля", r["days_to_zero"], "дн."), ("Дней до порога", r["days_to_critical"], "дн."),
             ("Последняя сверка", r["last_sync"], "UTC"), ("Импорт настроен", "Да" if r["configured"] else "Нет", ""),
-        ), "Оценка по организации OpenAI. Не складывать с таким же показателем другого бота."),
+        ), "Импорт ограничен проектом; остаток организации не рассчитывается."
+           if r["scope"] == "project" else "Оценка по организации OpenAI. Не складывать показатели между ботами."),
         table("Списания OpenAI за 30 дней", ("Дата UTC", "Сумма USD"), ((d["date"], d["usd"]) for d in r["daily"])),
         table("Типы списаний OpenAI", ("Тип", "Сумма USD"),
               ((k, v) for k, v in sorted(r["line_items"].items()) if re.fullmatch(r"[A-Za-z0-9 ._:/-]{1,100}", k))),

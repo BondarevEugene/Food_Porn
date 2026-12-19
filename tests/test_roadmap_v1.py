@@ -194,7 +194,7 @@ async def test_openai_cost_sync_is_idempotent(database, monkeypatch):
         assert await session.scalar(select(func.count(ProviderCost.id))) == 1
 
 
-async def test_dashboard_uses_paid_at_and_actual_openai_cost(database):
+async def test_dashboard_uses_paid_at_and_does_not_attribute_unconfirmed_openai_cost(database):
     now = datetime.now(UTC)
     async with database() as session:
         customer = Customer(
@@ -271,10 +271,11 @@ async def test_dashboard_uses_paid_at_and_actual_openai_cost(database):
     assert result["vip_orders"] == 1
     assert result["conversion"] == 100.0
     assert result["revenue_uah"] == "100.00"
-    assert result["ai_costs"]["source"] == "openai_actual"
-    assert result["ai_costs"]["effective_uah"] == "80.00"
-    assert result["expenses_total_uah"] == "90.00"
-    assert result["balance_uah"] == "10.00"
+    assert result["ai_costs"]["source"] == "local_estimate"
+    assert result["ai_costs"]["actual_usd"] is None
+    assert result["ai_costs"]["effective_uah"] == "40.00"
+    assert result["expenses_total_uah"] == "50.00"
+    assert result["balance_uah"] == "50.00"
 
 
 async def test_scheduled_delivery_sends_once(database, tmp_path, monkeypatch):
