@@ -4,8 +4,8 @@
   tg?.ready(); tg?.expand();
   const launch = tg?.initData || '';
   const now = new Date();
-  const state = {financePeriod:'month',financeYear:now.getFullYear(),financeIndex:now.getMonth()+1,tab:'dashboard',days:30,page:1,search:'',product:'all',payment:'all',csrf:'',owner:false,data:null,version:0};
-  const titles = {legend:'Little Legend · доставка',products:'Продукты',dashboard:'Обзор',customers:'Клиенты',orders:'Заказы',finance:'Финансы',ads:'Реклама',storage:'Хранилище',system:'Система',settings:'Настройки и VIP',audit:'Журнал действий'};
+  const state = {financePeriod:'month',financeYear:now.getFullYear(),financeIndex:now.getMonth()+1,tab:'dashboard',recovery:'payments',days:30,page:1,search:'',product:'all',payment:'all',csrf:'',owner:false,data:null,version:0};
+  const titles = {legend:'Little Legend · доставка',products:'Продукты',dashboard:'Обзор',customers:'Клиенты',orders:'Заказы',recovery:'Проблемные заказы',finance:'Финансы',ads:'Реклама',storage:'Хранилище',system:'Система',settings:'Настройки и VIP',audit:'Журнал действий'};
   const content = document.querySelector('#content');
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const num = value => new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(value||0));
@@ -106,6 +106,23 @@
   function searchForm(extra=''){return `<form class="filters" id="search-form"><input name="search" value="${esc(state.search)}" placeholder="Имя, телефон или Telegram ID" aria-label="Поиск" style="max-width:300px">${extra}<button class="secondary" type="submit">Найти</button></form>`;}
   function customers(data){return heading('Клиенты обоих продуктов, история заказов и внутренние заметки.',`<button class="primary" data-action="export" data-kind="customers">↓ Экспорт CSV</button>`)+`<section class="panel">${searchForm()}${table(['Клиент','Контакт','Заказы','Заметка'],data.items.map(row=>`<tr><td><b>${esc(row.name||'Клиент Telegram')}</b><small>Telegram ${row.telegram_id} · ${esc(row.language||'—')}</small></td><td>${esc(row.phone||'Не указан')}<small>${esc([row.city,row.country].filter(Boolean).join(', ')||'Не указан')}</small></td><td>${row.orders}<small>${row.paid_orders} коммерческих оплат</small></td><td class="wrap">${esc(row.note||'—')}<br><button class="button small" data-action="note" data-id="${row.telegram_id}">Редактировать</button></td></tr>`))}${pager(data)}</section>`;}
   function orders(data){const extra=`<select id="product-filter" aria-label="Продукт">${[['all','Все продукты'],['menu','Меню'],['gift','Карта желаний']].map(([value,name])=>`<option value="${value}" ${state.product===value?'selected':''}>${name}</option>`).join('')}</select><select id="payment-filter" aria-label="Оплата">${[['all','Любая оплата'],['cash','Оплачено UAH'],['stars','Оплачено Stars'],['vip','VIP бесплатно'],['unpaid','Без оплаты'],['unclassified','Уточнить провайдера']].map(([value,name])=>`<option value="${value}" ${state.payment===value?'selected':''}>${name}</option>`).join('')}</select>`;return heading('Заказы, статусы, платёжные провайдеры и суммы счетов.',`<button class="primary" data-action="export" data-kind="orders">↓ Экспорт CSV</button>`)+`<section class="panel">${searchForm(extra)}${orderTable(data.items)}${pager(data)}</section><div class="note">Статусы оплаты устанавливаются платёжным обработчиком после проверки провайдера. Цена счёта — зафиксированная цена заказа.</div>`;}
+  function orderRecovery(data){
+    const modes=[['payments','Оплачено, не выдано'],['menu','Сбой сборки меню']];
+    const explanation=state.recovery==='payments'
+      ?'Подтверждённые оплаты WayForPay без отметки о выдаче больше 15 минут. Пока работает автоматическая выдача, повторная отправка из карточки заблокирована.'
+      :'Сбои сборки меню за последние 7 дней. В карточке сета видно, можно ли продолжить сборку или отправить готовые PDF.';
+    return heading(explanation,'<button class="secondary" data-action="refresh">Обновить</button>')+
+      '<section class="panel recovery-panel"><div class="recovery-tabs" aria-label="Причина сбоя">'+
+      modes.map(([key,title])=>'<button class="secondary" data-action="recovery-filter" data-key="'+key+
+        '" aria-pressed="'+(key===state.recovery)+'">'+title+'</button>').join('')+'</div>'+
+      (data.items.length?'<ul class="recovery-list">'+data.items.map(row=>{
+        const menu=row.product==='menu';
+        return '<li><div><b>'+ (menu?'Меню M-':'Коллаж G-') +esc(row.id)+'</b><small>'+
+          esc(new Date(row.since).toLocaleString('ru-RU'))+'</small></div>'+
+          (menu?'<button class="secondary" data-action="menu-order-details" data-id="'+esc(row.id)+
+            '">Открыть карточку</button>':'<small>Проверить выдачу вручную</small>')+'</li>';
+      }).join('')+'</ul>':'<div class="note">В этой очереди сейчас нет заказов.</div>')+pager(data)+'</section>';
+  }
   function calendarSelector(){
     const size={month:12,quarter:4,half:2,year:1}[state.financePeriod];
     return `<div class="filters calendar-filters"><span class="finance-period-label">Календарный отчёт</span><select id="finance-period" aria-label="Тип периода">${[['month','Месяц'],['quarter','Квартал'],['half','Полугодие'],['year','Год']].map(([v,l])=>`<option value="${v}" ${v===state.financePeriod?'selected':''}>${l}</option>`).join('')}</select><input id="finance-year" type="number" min="2000" max="2100" value="${state.financeYear}" aria-label="Год"><select id="finance-index" aria-label="Номер периода">${Array.from({length:size},(_,i)=>`<option value="${i+1}" ${i+1===state.financeIndex?'selected':''}>${state.financePeriod==='month'?new Date(2024,i,1).toLocaleString('ru-RU',{month:'long'}):state.financePeriod==='quarter'?(i+1)+' квартал':state.financePeriod==='half'?(i+1)+' полугодие':'Весь год'}</option>`).join('')}</select></div>`;
@@ -853,10 +870,11 @@
       else if(state.tab==='storage'){const [local,cloud,connections,checks,reconciliation,localFiles]=await Promise.allSettled([get('/storage'),get('/storage/r2'),get('/storage/connections'),get('/storage/r2/preflight/history'),get('/storage/r2/reconcile'),getLocalFiles()]);if(local.status!=='fulfilled')throw local.reason;data={...local.value,localFiles:localFiles.status==='fulfilled'?localFiles.value:null,localFilesError:localFiles.status==='rejected',cloud:cloud.status==='fulfilled'?cloud.value:{providers:[],total_used_bytes:0},cloud_error:cloud.status==='rejected'?cloud.reason.message:'',connectionList:connections.status==='fulfilled'?connections.value.connections:[],connectionError:connections.status==='rejected',preflightHistory:checks.status==='fulfilled'?checks.value.items:[],historyError:checks.status==='rejected',reconciliation:reconciliation.status==='fulfilled'?reconciliation.value:null,reconciliationError:reconciliation.status==='rejected'};}
       else if(state.tab==='legend'){const [delivery,production,retention]=await Promise.all([get('/little-legend/delivery-queue'),get('/little-legend/paid-production?limit=100'),get('/little-legend/retention-operations?limit=20')]);data={...delivery,production,retention};}
       else if(state.tab==='system')data=await get('/system');
+      else if(state.tab==='recovery')data=await get('/order-recovery?queue='+state.recovery+'&page='+state.page);
       else if(state.tab==='products')data=await get('/product-catalog');
       else if(state.tab==='dashboard'){const [overview,calendar,productScope,productMetrics,legendProduction]=await Promise.allSettled([get('/dashboard?days='+state.days),get('/finance/calendar?period=month&year='+now.getFullYear()+'&index='+(now.getMonth()+1)),get('/product-scope'),get('/product-metrics?days='+state.days),get('/little-legend/paid-production?limit=100')]);if(overview.status!=='fulfilled')throw overview.reason;if(calendar.status!=='fulfilled')throw calendar.reason;data={...overview.value,calendar:calendar.value,productScope:productScope.status==='fulfilled'?productScope.value:null,productMetrics:productMetrics.status==='fulfilled'?productMetrics.value:null,legendProduction:legendProduction.status==='fulfilled'?legendProduction.value:null};}
       else data=await get('/'+(state.tab==='audit'?'audit':state.tab)+'?'+query);
-      if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,finance,products,ads:advertising,storage,system:systemStatus,settings,audit,legend}[state.tab])(data);
+      if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,recovery:orderRecovery,finance,products,ads:advertising,storage,system:systemStatus,settings,audit,legend}[state.tab])(data);
       if(state.tab==='storage')syncLocalSelection();
     }catch(error){if(version!==state.version)return;content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Рабочее пространство недоступно</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><button class="secondary" data-action="refresh" style="margin-left:10px">Повторить</button></div>`;}
   }
@@ -891,6 +909,9 @@
     if(state.tab==='ads')state.adsAdvanced=!!content.querySelector('.ads-advanced')?.open;
     try{
       if(action==='refresh'){await render();return;}
+      if(action==='recovery-filter' && ['payments','menu'].includes(el.dataset.key)){
+        state.recovery=el.dataset.key;state.page=1;await render();return;
+      }
       if(action==='menu-order-details'){
         const details=await get('/orders/menu/'+encodeURIComponent(el.dataset.id));
         showDialog(menuOrderDetails(details));return;
@@ -932,6 +953,7 @@
           toast(result.result==='queued'?'Сет в очереди':result.result==='sent'?'Оба PDF отправлены':'PDF отправлены, журнал ещё не подтверждён');
           const body=document.querySelector('#dialog-body');
           if(document.querySelector('#dialog').open)body.innerHTML=menuOrderDetails(await get('/orders/menu/'+id));
+          if(state.tab==='recovery')await render();
         }catch(error){
           toast(error.message,true);
           const body=document.querySelector('#dialog-body');
@@ -1232,5 +1254,5 @@
       closeDialog();toast('Сохранено');await render();
     }catch(error){toast(error.message,true);}finally{if(submit)submit.disabled=false;}
   });
-  (async()=>{try{const info=await get('/session');state.csrf=info.csrf;state.owner=info.owner;if(!state.owner){document.querySelectorAll('[data-nav]').forEach(el=>{if(el.dataset.nav!=='dashboard')el.hidden=true;});}document.querySelector('#profile-name').textContent=info.name;document.querySelector('.avatar').textContent=(info.name||'A').slice(0,1);await render();}catch(error){document.querySelector('#profile-name').textContent='Нет доступа';content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Откройте CRM из бота</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><p class="field-help" style="margin-top:18px">В боте: /start → Mini CRM. Кнопка доступна администраторам и настроенным VIP-пользователям.</p></div>`;}})();
+  (async()=>{try{const info=await get('/session');state.csrf=info.csrf;state.owner=info.owner;const entry=location.hash.match(/^#recovery-(payments|menu)$/);if(state.owner&&entry){state.tab='recovery';state.recovery=entry[1];}if(!state.owner){document.querySelectorAll('[data-nav]').forEach(el=>{if(el.dataset.nav!=='dashboard')el.hidden=true;});}document.querySelector('#profile-name').textContent=info.name;document.querySelector('.avatar').textContent=(info.name||'A').slice(0,1);await render();}catch(error){document.querySelector('#profile-name').textContent='Нет доступа';content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Откройте CRM из бота</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><p class="field-help" style="margin-top:18px">В боте: /start → Mini CRM. Кнопка доступна администраторам и настроенным VIP-пользователям.</p></div>`;}})();
 })();

@@ -178,3 +178,10 @@ body.crm-finance{color-scheme:dark;--bg:#0a0b0d;--surface:#141619;--surface2:#1a
 .storage-product-button:focus-visible{outline:2px solid #9ccead;outline-offset:2px}
 .storage-plan-file{width:100%;min-width:0}
 .storage-plan-file input{flex:none}
+.recovery-panel{padding:clamp(12px,3vw,22px)}
+.recovery-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.recovery-tabs button,.recovery-list button{min-height:44px}
+.recovery-tabs [aria-pressed="true"]{color:var(--accent);border-color:var(--accent)}
+.recovery-list{padding:0;margin:0;list-style:none}
+.recovery-list li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:14px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.recovery-list small{display:block;color:var(--muted)}

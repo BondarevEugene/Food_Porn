@@ -11,7 +11,7 @@ from pydantic import SecretStr
 
 from app.crm import omni_attention as report
 from app.database.models import Customer, Language, Menu, MenuStatus, WayForPayPayment
-from test_mini_crm import crm  # noqa: F401
+from test_mini_crm import crm, signed  # noqa: F401
 
 KEY = "ab" * 32
 
@@ -95,3 +95,38 @@ async def test_counts_never_disclose_customers_and_ignore_test_or_already_sent(c
     assert "not-a-deployment-private-value" not in next_report.text
     for private in ("Private Person", "private error text", "private-ref", "private payment memo"):
         assert private not in out.text
+
+
+    for path, count_key in (
+        ("payments", "wayforpay_overdue"), ("menu", "menu_failed_7d"),
+    ):
+        url = "/crm/api/order-recovery?queue=" + path
+        assert (await crm.client.get(url)).status_code == 401
+        assert (await crm.client.get(url, headers=signed(12, "vipperson"))).status_code == 403
+        result = await crm.client.get(url, headers=signed())
+        assert result.status_code == 200, result.text
+        assert result.headers["cache-control"] == "private, no-store"
+        data = result.json()
+        assert data["total"] == out.json()["counts"][count_key]
+        assert [(row["id"], row["product"]) for row in data["items"]] == [("1", "menu")]
+        assert set(data["items"][0]) == {"id", "product", "since"}
+        for private in ("Private Person", "private error text", "private-ref", "private payment memo"):
+            assert private not in result.text
+        next_page = await crm.client.get(url + "&page=2", headers=signed())
+        assert next_page.json()["items"] == []
+    assert (await crm.client.get("/crm/api/order-recovery?queue=all", headers=signed())).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_recovery_ticket_carries_only_whitelisted_view(crm):  # noqa: F811
+    from app.crm.login_tickets import issue_crm_login_url
+
+    url = await issue_crm_login_url(crm.factory, 42)
+    path = "/crm/entry/" + url.rsplit("/", 1)[-1]
+    view = path + "?view=payments"
+    assert (await crm.client.get(view)).status_code == 200
+    invalid = await crm.client.post(path + "?view=https://example.org", follow_redirects=False)
+    assert invalid.status_code == 422
+    entry = await crm.client.post(view, follow_redirects=False)
+    assert entry.status_code == 303 and entry.headers["location"] == "/crm#recovery-payments"
+    assert (await crm.client.get("/crm/api/order-recovery?queue=payments")).status_code == 200

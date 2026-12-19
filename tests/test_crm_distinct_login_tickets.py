@@ -59,3 +59,22 @@ async def test_crm_login_does_not_issue_second_ticket_if_not_authorized(monkeypa
     await admin.crm_secure_login_callback(callback)
     issue.assert_awaited_once()
     callback.message.answer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fleet_recovery_issues_link_only_to_owner(monkeypatch):
+    issue = AsyncMock(return_value="https://example.org/crm/entry/one-time")
+    monkeypatch.setattr(admin, "issue_crm_login_url", issue)
+    monkeypatch.setattr(admin, "is_owner", lambda user_id: user_id == 42)
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=12),
+        text="/start fleet_recovery_payments",
+        answer=AsyncMock(),
+    )
+    await admin.fleet_recovery_entry(message)
+    issue.assert_not_awaited()
+    message.from_user.id = 42
+    await admin.fleet_recovery_entry(message)
+    issue.assert_awaited_once()
+    button = message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.web_app.url.endswith("/entry/one-time?view=payments")
