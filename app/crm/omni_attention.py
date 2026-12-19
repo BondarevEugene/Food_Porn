@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 import time
 from datetime import UTC, datetime, timedelta
@@ -84,6 +85,27 @@ async def counts(session, *, now: datetime) -> dict[str, int]:
     return {key: int(value) for key, value in values.items()}
 
 
+async def passport_summary(session, *, now: datetime) -> dict:
+    """Aggregate creation cohort; 'ready' is a state, not proof of delivery."""
+    created, ready = (await session.execute(
+        select(
+            func.count(Menu.id),
+            func.count(Menu.id).filter(Menu.status == MenuStatus.COMPLETED.value),
+        ).where(Menu.created_at >= now - timedelta(days=7), Menu.created_at <= now)
+    )).one()
+    commit = os.getenv("RAILWAY_GIT_COMMIT_SHA", "")
+    deployment = os.getenv("RAILWAY_DEPLOYMENT_ID", "")
+    return {
+        "menus_7d": {"created": int(created), "ready": int(ready)},
+        "build": {
+            "git_sha": commit if re.fullmatch(r"[a-f0-9]{40}", commit) else None,
+            "deployment_id": deployment if re.fullmatch(
+                r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", deployment
+            ) else None,
+        },
+    }
+
+
 @router.get(PATH)
 async def export_attention(request: Request, response: Response):
     verify(request)
@@ -92,6 +114,7 @@ async def export_attention(request: Request, response: Response):
     try:
         async with async_session_maker() as session:
             data = await counts(session, now=now)
+            passport = await passport_summary(session, now=now)
     except SQLAlchemyError:
         raise HTTPException(503, "Attention data unavailable", headers=HEADERS) from None
-    return {"version": 1, "bot_key": "food_porn", "generated_at": now.isoformat(), "counts": data}
+    return {"version": 1, "bot_key": "food_porn", "generated_at": now.isoformat(), "counts": data, "passport": passport}
