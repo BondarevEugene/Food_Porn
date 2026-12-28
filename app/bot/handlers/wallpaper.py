@@ -38,6 +38,7 @@ from app.services.free_access import has_free_generation_access
 from app.services.gift_delivery import deliver_paid_gift
 from app.services.gift_drafts import delete_gift_draft, load_gift_draft, store_gift_draft
 from app.services.gift_fulfillment import GiftFulfillmentBusy, process_paid_gift_purchase
+from app.services.gift_photo_archive import stage_paid_gift_photos
 from app.services.gift_pricing import checkout_price_uah
 from app.services.gift_purchases import create_gift_quote
 from app.services.gift_storage import GiftStorageUnavailable, require_gift_storage
@@ -1109,10 +1110,15 @@ async def _accept_gift_goals(message, state, settings, session_factory, data, go
             ))
             return
         try:
+            archived_photos = await asyncio.to_thread(
+                stage_paid_gift_photos, settings,
+                user_id=message.from_user.id,
+                uploads=upload_paths(settings, message.from_user.id),
+            )
             quote = await create_gift_quote(
                 session_factory, settings=settings, user_id=message.from_user.id,
                 choice=data["gift_product"], goals=goals,
-                photo_paths=upload_paths(settings, message.from_user.id),
+                photo_paths=archived_photos,
                 style=data.get("style", "dark"),
             )
         except ValueError:
