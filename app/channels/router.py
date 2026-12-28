@@ -84,6 +84,7 @@ def _meta_events(payload: dict[str, Any]) -> list[InboundEvent]:
                                 sender,
                                 str((message.get("text") or {}).get("body") or ""),
                                 names.get(sender, ""),
+                                locale_supplied=False,
                             )
                         )
         return events
@@ -94,7 +95,7 @@ def _meta_events(payload: dict[str, Any]) -> list[InboundEvent]:
             sender = str((message.get("sender") or {}).get("id") or "")
             event_id = str(body.get("mid") or message.get("timestamp") or "")
             if sender and event_id and not body.get("is_echo"):
-                events.append(InboundEvent(channel, event_id, sender, str(body.get("text") or "")))
+                events.append(InboundEvent(channel, event_id, sender, str(body.get("text") or ""), locale_supplied=False))
     return events
 
 
@@ -140,6 +141,7 @@ async def viber_webhook(request: Request, background: BackgroundTasks) -> dict:
             str(message.get("text") or ""),
             str(sender.get("name") or ""),
             str(sender.get("language") or "en"),
+            locale_supplied=bool(sender.get("language")),
         )
         background.add_task(process_event, settings, event)
         return {"received": 1}
@@ -174,6 +176,7 @@ async def slack_events(request: Request, background: BackgroundTasks) -> dict:
             str(item["user"]),
             str(item.get("text") or ""),
             reply_target=str(item.get("channel") or ""),
+            locale_supplied=False,
         )
         background.add_task(process_event, settings, event)
         return {"received": 1}
@@ -204,6 +207,8 @@ async def discord_interactions(request: Request, background: BackgroundTasks) ->
         str(payload.get("id")),
         sender,
         display_name=str(identity.get("global_name") or identity.get("username") or ""),
+        locale_supplied=False,
+        locale_hint=payload.get("locale") if isinstance(payload.get("locale"), str) else None,
     )
     background.add_task(process_event, settings, event)
     return {"type": 4, "data": {"content": welcome_text(settings, event), "flags": 64}}
