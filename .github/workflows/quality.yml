@@ -46,23 +46,11 @@ jobs:
         run: python -m pytest -q --tb=short -rs
 
   migration-smoke:
-    runs-on: ubuntu-latest
+    # ubuntu-24.04 runners include PostgreSQL 16. Using the local service
+    # avoids transient Docker Hub / ECR anonymous image pull limits.
+    # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    services:
-      postgres:
-        # Docker Official Image via Amazon ECR Public, independent of Docker Hub auth.
-        image: public.ecr.aws/docker/library/postgres:16
-        env:
-          POSTGRES_USER: food_porn
-          POSTGRES_PASSWORD: food_porn
-          POSTGRES_DB: food_porn_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U food_porn -d food_porn_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       DATABASE_URL: postgresql+asyncpg://food_porn:food_porn@127.0.0.1:5432/food_porn_ci
     steps:
@@ -79,6 +67,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
+
+      - name: Start isolated local PostgreSQL 16
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql.service
+          pg_isready -h 127.0.0.1 -p 5432
+          version="$(sudo -u postgres psql --no-psqlrc -v ON_ERROR_STOP=1 -Atqc 'SHOW server_version_num')"
+          test "$version" -ge 160000
+          test "$version" -lt 170000
+          sudo -u postgres psql --no-psqlrc -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE food_porn LOGIN PASSWORD 'food_porn'"
+          sudo -u postgres createdb --owner=food_porn food_porn_ci
+          PGPASSWORD=food_porn psql --no-psqlrc -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 \
+            -U food_porn -d food_porn_ci -Atqc 'SELECT current_database()' | grep -Fx food_porn_ci
 
       - name: Verify isolated database target
         run: |
