@@ -135,6 +135,8 @@ class Settings(BaseSettings):
     omni_fleet_crm_url: str = ""
     omni_fleet_bot_key: str = "food_porn"
     omni_fleet_ingest_secret: SecretStr = SecretStr("")
+    # Explicit local opt-in; a remote package cannot enable this authority.
+    omni_managed_commerce_enabled: bool = False
     wayforpay_merchant_account: str = ""
     wayforpay_merchant_secret_key: SecretStr = SecretStr("")
     wayforpay_merchant_domain: str = ""

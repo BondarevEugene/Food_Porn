@@ -131,15 +131,20 @@ async def _wayforpay_checkout(
     service = WayForPayService(get_settings())
     if not service.ready:
         raise HTTPException(503, "WayForPay is temporarily unavailable")
+    from app.services.managed_commerce import PolicyUnavailable
+
     async with async_session_maker() as session:
-        attempt, url = await service.create_checkout(
-            session,
-            telegram_user_id=owner_id,
-            product=product,
-            reference_id=reference_id,
-            description=description,
-            amount_override=amount_override,
-        )
+        try:
+            attempt, url = await service.create_checkout(
+                session,
+                telegram_user_id=owner_id,
+                product=product,
+                reference_id=reference_id,
+                description=description,
+                amount_override=amount_override,
+            )
+        except PolicyUnavailable:
+            raise HTTPException(503, "New menu card checkout temporarily unavailable") from None
     return {
         "url": url,
         "amount": f"{attempt.amount:.2f}",
