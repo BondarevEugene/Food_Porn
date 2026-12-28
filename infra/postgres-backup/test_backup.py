@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from backup import db_environment, encrypted_dump, upload_and_check
+from backup import db_environment, encrypted_dump, upload_and_check, validate_recipient
 
 
 class ObjectBody(io.BytesIO):
@@ -53,6 +53,15 @@ class BackupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "public age recipient"):
             encrypted_dump(Path("/unused"), "", "wrong")
 
+    def test_native_hybrid_and_legacy_recipients(self):
+        pq = "age1pq1" + "a" * 1952
+        classic = "age1" + "a" * 58
+        validate_recipient(pq, require_pq=True)
+        validate_recipient(classic)
+        for invalid in (classic, pq + "\n", pq[:-1], "AGE-SECRET-KEY-" + "a" * 58):
+            with self.assertRaises(ValueError):
+                validate_recipient(invalid, require_pq=True)
+
     @unittest.skipUnless(os.environ.get("BACKUP_TEST_POSTGRES") == "1", "requires local Postgres")
     def test_real_dump_encryption_and_restore(self):
         import subprocess
@@ -75,6 +84,7 @@ class BackupTest(unittest.TestCase):
                 ["age-keygen", "-o", str(identity)], capture_output=True, check=True, text=True,
             )
             recipient = result.stderr.strip().split()[-1]
+            validate_recipient(recipient, require_pq=True)
             path = Path(tmp) / "backup.age"
             with patch("backup.db_environment", return_value=dict(env, PGDATABASE="backup_fixture")):
                 encrypted_dump(path, "unused", recipient)
