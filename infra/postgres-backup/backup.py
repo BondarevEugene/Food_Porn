@@ -83,7 +83,7 @@ def upload_and_check(client: Any, path: Path, bucket: str, key: str) -> None:
         raise ValueError("backup verification failed")
 
 
-def run() -> None:
+def run_r2() -> None:
     import boto3
     from botocore.config import Config
 
@@ -117,6 +117,22 @@ def run() -> None:
         )
         upload_and_check(client, path, bucket, key)
         print(f"BACKUP_OK {key} bytes={path.stat().st_size}", flush=True)
+
+
+def run() -> None:
+    destination = os.getenv("BACKUP_DESTINATION", "r2")
+    if destination == "r2":
+        run_r2()
+        return
+    if destination != "drive":
+        raise ValueError("unsupported backup destination")
+    from drive_destination import run_drive
+
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "postgres.dump.age"
+        encrypted_dump(path, os.environ["BACKUP_DATABASE_URL"], os.environ["BACKUP_AGE_RECIPIENT"])
+        run_drive(path, stamp, uuid4().hex)
 
 
 if __name__ == "__main__":
