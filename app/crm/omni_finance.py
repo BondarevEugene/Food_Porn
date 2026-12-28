@@ -43,7 +43,7 @@ HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosn
 router = APIRouter(include_in_schema=False)
 
 
-def verify(request: Request, canonical: str) -> None:
+def verify(request: Request, canonical: str, *, path: str = PATH) -> None:
     secret = os.getenv("OMNI_ADMIN_FINANCE_READ_KEY", "")
     if not KEY.fullmatch(secret):
         raise HTTPException(503, "Финансовый источник не подключён", headers=HEADERS)
@@ -53,7 +53,7 @@ def verify(request: Request, canonical: str) -> None:
             or abs(int(time.time()) - int(stamp)) > 60
             or request.scope["query_string"] != canonical.encode("ascii")):
         raise HTTPException(403, "Доступ запрещён", headers=HEADERS)
-    expected = hmac.new(secret.encode("ascii"), f"{stamp}.GET.{PATH}?{canonical}".encode("ascii"), hashlib.sha256)
+    expected = hmac.new(secret.encode("ascii"), f"{stamp}.GET.{path}?{canonical}".encode("ascii"), hashlib.sha256)
     if not hmac.compare_digest(expected.hexdigest(), signature):
         raise HTTPException(403, "Доступ запрещён", headers=HEADERS)
 
