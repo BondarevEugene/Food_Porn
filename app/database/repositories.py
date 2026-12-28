@@ -837,16 +837,17 @@ class WayForPayPaymentRepository:
         return (await self.session.execute(query)).scalar_one_or_none()
 
     async def latest_for_product(
-        self, product: str, reference_id: str, telegram_user_id: int
+        self, product: str, reference_id: str, telegram_user_id: int, *,
+        test_mode: bool | None = None, grants_entitlement: bool | None = None,
     ) -> WayForPayPayment | None:
-        result = await self.session.execute(
-            select(WayForPayPayment)
-            .where(
-                WayForPayPayment.product == product,
-                WayForPayPayment.reference_id == str(reference_id),
-                WayForPayPayment.telegram_user_id == telegram_user_id,
-            )
-            .order_by(WayForPayPayment.id.desc())
-            .limit(1)
+        query = select(WayForPayPayment).where(
+            WayForPayPayment.product == product,
+            WayForPayPayment.reference_id == str(reference_id),
+            WayForPayPayment.telegram_user_id == telegram_user_id,
         )
+        if test_mode is not None:
+            query = query.where(WayForPayPayment.test_mode.is_(test_mode))
+        if grants_entitlement is not None:
+            query = query.where(WayForPayPayment.grants_entitlement.is_(grants_entitlement))
+        result = await self.session.execute(query.order_by(WayForPayPayment.id.desc()).limit(1))
         return result.scalar_one_or_none()

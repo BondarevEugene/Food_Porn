@@ -19,6 +19,7 @@ from aiogram.exceptions import TelegramAPIError
 
 from app.services import (
     managed_channels,
+    managed_commerce,
     managed_menu_steps,
     managed_presentation,
     managed_storefront,
@@ -35,6 +36,7 @@ class FleetHeartbeat:
     secret: str = field(repr=False)
     inventory: dict | None = None
     channel_presence: dict | None = None
+    commerce_presence: dict | None = None
 
     @classmethod
     def from_settings(cls, settings) -> FleetHeartbeat | None:
@@ -58,6 +60,7 @@ class FleetHeartbeat:
             return None
         inventory = None
         channel_presence = None
+        commerce_presence = None
         if url.rstrip("/") == managed_presentation.ORIGIN and key == "food_porn":
             try:
                 inventory = managed_presentation.payment_inventory(settings)
@@ -68,7 +71,11 @@ class FleetHeartbeat:
                 channel_presence = managed_channels.readiness(settings)
             except (AttributeError, ValueError):
                 logger.warning("Channel configuration status unavailable")
-        return cls(url.rstrip("/"), key, secret, inventory, channel_presence)
+            try:
+                commerce_presence = managed_commerce.inventory(settings)
+            except (AttributeError, ValueError):
+                logger.warning("Commerce configuration status unavailable")
+        return cls(url.rstrip("/"), key, secret, inventory, channel_presence, commerce_presence)
 
     async def send_once(self, bot: Bot, client: httpx.AsyncClient) -> int:
         identity = await bot.get_me(request_timeout=5)
@@ -100,6 +107,10 @@ class FleetHeartbeat:
                         managed_menu_steps.refresh(
                             client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
                             prefer_flexible=True,
+                        ),
+                        managed_commerce.refresh(
+                            client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
+                            presence=self.commerce_presence,
                         ),
                         managed_channels.refresh(
                             client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,

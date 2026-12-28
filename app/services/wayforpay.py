@@ -32,7 +32,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.crm.models import GiftPaymentReceipt, GiftPurchase
-from app.database.models import Menu, MenuStatus, VideoStoryOrder, WallpaperOrder, WayForPayPayment
+from app.database.models import (
+    Customer,
+    Menu,
+    MenuStatus,
+    VideoStoryOrder,
+    WallpaperOrder,
+    WayForPayPayment,
+)
 from app.database.repositories import WayForPayPaymentRepository
 
 logger = logging.getLogger(__name__)
@@ -188,9 +195,24 @@ class WayForPayService:
         amount = _money(amount_override) if amount_override is not None else self.price_for(product)
         if amount <= 0:
             raise WayForPayError("Checkout amount must be positive")
+        managed_menu = (
+            product == "menu" and grants_entitlement and not self.settings.wayforpay_test_mode
+            and getattr(self.settings, "omni_managed_commerce_enabled", False)
+        )
+        if managed_menu:
+            # Serialize issuance for this menu on PostgreSQL so concurrent requests
+            # cannot freeze two different quotes across a configuration change.
+            owner = await session.scalar(
+                select(Menu.id).join(Customer, Customer.id == Menu.customer_id).where(
+                    Menu.id == int(reference_id), Customer.telegram_user_id == telegram_user_id,
+                ).with_for_update(of=Menu)
+            )
+            if owner is None:
+                raise WayForPayError("Managed menu checkout owner mismatch")
         repository = WayForPayPaymentRepository(session)
         existing = await repository.latest_for_product(
-            product, str(reference_id), telegram_user_id
+            product, str(reference_id), telegram_user_id,
+            **({"test_mode": False, "grants_entitlement": True} if managed_menu else {}),
         )
         if (
             existing is not None
@@ -201,6 +223,17 @@ class WayForPayService:
             and existing.grants_entitlement == grants_entitlement
         ):
             return existing, self.checkout_url(existing)
+
+        # Existing compatible attempts keep their quoted amount, including retries.
+        # The remote policy never influences VIP donations, sandbox payments,
+        # gift/video/book quotes, refunds or the processor's verification rules.
+        if managed_menu:
+            from app.services import managed_commerce
+
+            if existing is not None and not existing.test_mode and existing.grants_entitlement:
+                amount = _money(existing.amount)
+            else:
+                amount = managed_commerce.menu_amount(self.settings, amount)
 
         if product == "gift_purchase" and not self.settings.wayforpay_test_mode:
             from app.crm.ad_drafts import attribute_gift_checkout
