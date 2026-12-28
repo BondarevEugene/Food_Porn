@@ -16,6 +16,8 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 
+from app.services import managed_presentation
+
 # Универсальный инструмент для очистки чата от старых кнопок
 REMOVE_KEYBOARD = ReplyKeyboardRemove()
 
@@ -132,21 +134,26 @@ def add_wayforpay_option(
     back_row = None
     if rows and any(button.callback_data == "back_to_products" for button in rows[-1]):
         back_row = rows.pop()
-    rows.extend(
+    custom = managed_presentation.label(lang, "payment_card")
+    if custom:
+        pay = f"{custom} · WayForPay"
+    wayforpay_rows = [
         [
-            [
-                InlineKeyboardButton(
-                    text=f"{test if test_mode else ''}{pay} · {amount} UAH",
-                    url=checkout_url,
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=check,
-                    callback_data=f"check_wayforpay:{payment_id}",
-                )
-            ],
-        ]
-    )
+            InlineKeyboardButton(
+                text=f"{test if test_mode else ''}{pay} · {amount} UAH",
+                url=checkout_url,
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=check,
+                callback_data=f"check_wayforpay:{payment_id}",
+            )
+        ],
+    ]
+    if managed_presentation.flag("wayforpay_first"):
+        rows[0:0] = wayforpay_rows
+    else:
+        rows.extend(wayforpay_rows)
     rows.append(back_row or [InlineKeyboardButton(text=back, callback_data="back_to_products")])
     return InlineKeyboardMarkup(inline_keyboard=rows)

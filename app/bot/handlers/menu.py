@@ -64,7 +64,7 @@ from app.crm.ad_drafts import attribute_approved_menu
 from app.database import async_session_maker
 from app.database.models import Customer, FileKind, ItemCategory, Menu, MenuStatus
 from app.database.repositories import MenuRepository
-from app.services import managed_menu_steps
+from app.services import managed_menu_steps, managed_presentation
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.kids_menu import (
     THEMES,
@@ -182,8 +182,9 @@ async def begin_menu_setup(
             text=text_for(language, "🚀 Дитяче меню", "🚀 Детское меню", "🚀 Kids menu"),
             callback_data="kids_new:themes",
         )])
+    override = managed_presentation.label(language, "meal_title")
     await message.answer(
-        text_for(
+        f"🍽️ <b>{escape_title(override)}</b>" if override else text_for(
             language,
             "🍽️ <b>Який прийом їжі перетворимо на подію?</b>",
             "🍽️ <b>Какой приём пищи превратим в событие?</b>",
@@ -391,7 +392,7 @@ async def create_meal_menu(
     if first == "appearance":
         await _show_treatment(callback.message, created, language=lang)
         return
-    await _show_menu_mood(callback.message, created.id)
+    await _show_menu_mood(callback.message, created.id, language=lang)
 
 
 async def _send_managed_intro(message: Message, menu_id: int, intro: tuple[str, str], language: str) -> None:
@@ -433,10 +434,10 @@ async def send_managed_menu_sample(
     await callback.answer()
 
 
-async def _show_menu_mood(message: Message, menu_id: int) -> None:
+async def _show_menu_mood(message: Message, menu_id: int, *, language: str = "ru") -> None:
+    title = managed_presentation.label(language, "mood_title") or "Выберите настроение меню"
     await message.answer(
-        "🎭 <b>Выберите настроение меню</b>\\n\\n"
-        "Одежду, интерьер, позы и оформление система подберёт сама.",
+        f"🎭 <b>{escape_title(title)}</b>\n\nОдежду, интерьер, позы и оформление система подберёт сама.",
         reply_markup=_menu_mood_keyboard(menu_id),
         parse_mode="HTML",
     )
@@ -510,6 +511,10 @@ async def _show_treatment(message: Message, menu: Menu, *, language: str | None 
             action="set_treatment", menu_id=menu.id, category=treatment,
         ).pack())] for treatment, label in choices
     ])
+    override = managed_presentation.label(language, "appearance_title")
+    if override:
+        await message.answer(override, reply_markup=keyboard, parse_mode=None)
+        return
     await message.answer(text_for(
         language, "Яке оформлення вам до вподоби?", "Какое оформление вам нравится?", "Choose a look for your menu.",
     ), reply_markup=keyboard)
@@ -549,7 +554,7 @@ async def select_menu_treatment(
         menu = await repo.get(menu.id, full=True)
     await callback.answer()
     if next_step == "mood_final":
-        await _show_menu_mood(callback.message, menu.id)
+        await _show_menu_mood(callback.message, menu.id, language=str(menu.customer.language))
         return
     await callback.message.answer(
         format_premium_dashboard(menu), reply_markup=build_dashboard_kb(menu), parse_mode="HTML",

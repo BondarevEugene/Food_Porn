@@ -41,7 +41,7 @@ from app.crm.menu_archive_read import ArchivedPDF, find_pdf
 from app.database import async_session_maker
 from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink, WallpaperOrder
 from app.database.repositories import CustomerRepository
-from app.services import managed_storefront
+from app.services import managed_presentation, managed_storefront
 from app.services.admin_access import has_admin_access
 from app.services.menu_delivery import telegram_document
 from app.services.settings_service import product_access, product_available, product_modes
@@ -302,14 +302,16 @@ async def get_user_products_menu_keyboard(user: object, lang: str = "uk") -> Inl
             if mode == "test":
                 row[0].text += " · 🧪 TEST"
         rows.append(row)
-    return InlineKeyboardMarkup(inline_keyboard=managed_storefront.apply_order(rows))
+    return InlineKeyboardMarkup(inline_keyboard=managed_presentation.apply_home_labels(
+        managed_storefront.apply_order(rows), lang,
+    ))
 
 
 
 def _storefront_text(lang: str, keyboard: InlineKeyboardMarkup) -> str:
     visible = {button.callback_data for row in keyboard.inline_keyboard for button in row}
     if "prod_food_porn" in visible:
-        return text_for(
+        original = text_for(
             lang,
             "<b>Сніданок як у ресторані. Тільки для вас двох.</b>\n\n"
             "Ваше фото на обкладинці, улюблені страви всередині. У жартівливому рахунку — поцілунки.\n\n"
@@ -321,6 +323,7 @@ def _storefront_text(lang: str, keyboard: InlineKeyboardMarkup) -> str:
             "Your photo on the cover, favorite dishes inside. The playful bill is payable in kisses.\n\n"
             "Get a PDF menu, recipes and a shopping list.",
         )
+        return managed_presentation.home_copy(lang, original)
     lines = [text_for(lang, "<b>Подарунки з вашою історією</b>", "<b>Подарки с вашей историей</b>",
                       "<b>Gifts with your story</b>")]
     if "prod_manifestation" in visible:
