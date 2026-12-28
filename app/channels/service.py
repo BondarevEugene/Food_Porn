@@ -15,7 +15,7 @@ Responsibilities:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -27,6 +27,7 @@ from app.config import Settings
 from app.database.models import ChannelContact, ChannelEvent
 from app.database.session import async_session_maker
 from app.miniapp.auth import create_channel_token
+from app.services import managed_channels
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ class InboundEvent:
     display_name: str = ""
     language: str = "en"
     reply_target: str | None = None
+    locale_supplied: bool = True
+    locale_hint: str | None = None
 
 
 def miniapp_link(settings: Settings, event: InboundEvent) -> str:
@@ -58,6 +61,13 @@ def miniapp_link(settings: Settings, event: InboundEvent) -> str:
 
 
 def welcome_text(settings: Settings, event: InboundEvent) -> str:
+    content = managed_channels.current()
+    lang = managed_channels.language_for(event, content)
+    if lang is not None:
+        # Same signed destination and identity; the selected language is pinned
+        # into the existing Mini App token. One immutable snapshot per render.
+        link = miniapp_link(settings, replace(event, language=lang))
+        return managed_channels.render_welcome(event, lang, link, content)
     link = miniapp_link(settings, event)
     if event.language.startswith("uk"):
         return f"💛 Відкрийте майстерню Food Porn: {link}"
@@ -127,7 +137,7 @@ async def send_meta(settings: Settings, event: InboundEvent, text: str) -> None:
             "messaging_product": "whatsapp",
             "to": event.sender_id,
             "type": "text",
-            "text": {"body": text, "preview_url": True},
+            "text": {"body": text, "preview_url": managed_channels.whatsapp_preview_url(managed_channels.current())},
         }
     elif event.channel == "instagram":
         token = settings.instagram_access_token.get_secret_value()
@@ -189,6 +199,7 @@ async def send_slack(settings: Settings, event: InboundEvent, text: str) -> None
 async def process_event(settings: Settings, event: InboundEvent) -> None:
     if not await claim_event(event):
         return
+    managed_channels.observe(event.channel, "accepted")
     try:
         text = welcome_text(settings, event)
         if event.channel in {"whatsapp", "messenger", "instagram"}:
@@ -198,6 +209,8 @@ async def process_event(settings: Settings, event: InboundEvent) -> None:
         elif event.channel == "slack":
             await send_slack(settings, event, text)
         await mark_event(event)
+        managed_channels.observe(event.channel, "handled")
     except Exception as exc:
+        managed_channels.observe(event.channel, "error")
         logger.exception("Could not handle %s event %s", event.channel, event.event_id)
         await mark_event(event, error=f"{type(exc).__name__}: {exc}")

@@ -17,7 +17,12 @@ import httpx
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 
-from app.services import managed_menu_steps, managed_presentation, managed_storefront
+from app.services import (
+    managed_channels,
+    managed_menu_steps,
+    managed_presentation,
+    managed_storefront,
+)
 
 logger = logging.getLogger(__name__)
 INTERVAL_SECONDS = 60
@@ -29,6 +34,7 @@ class FleetHeartbeat:
     bot_key: str
     secret: str = field(repr=False)
     inventory: dict | None = None
+    channel_presence: dict | None = None
 
     @classmethod
     def from_settings(cls, settings) -> FleetHeartbeat | None:
@@ -51,13 +57,18 @@ class FleetHeartbeat:
             logger.warning("Fleet heartbeat disabled: invalid origin or credentials")
             return None
         inventory = None
+        channel_presence = None
         if url.rstrip("/") == managed_presentation.ORIGIN and key == "food_porn":
             try:
                 inventory = managed_presentation.payment_inventory(settings)
             except (AttributeError, ValueError):
                 # Keep the heartbeat available when status data is incomplete.
                 logger.warning("Payment configuration status unavailable")
-        return cls(url.rstrip("/"), key, secret, inventory)
+            try:
+                channel_presence = managed_channels.readiness(settings)
+            except (AttributeError, ValueError):
+                logger.warning("Channel configuration status unavailable")
+        return cls(url.rstrip("/"), key, secret, inventory, channel_presence)
 
     async def send_once(self, bot: Bot, client: httpx.AsyncClient) -> int:
         identity = await bot.get_me(request_timeout=5)
@@ -89,6 +100,10 @@ class FleetHeartbeat:
                         managed_menu_steps.refresh(
                             client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
                             prefer_flexible=True,
+                        ),
+                        managed_channels.refresh(
+                            client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
+                            presence=self.channel_presence,
                         ),
                         managed_presentation.refresh(
                             client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,
