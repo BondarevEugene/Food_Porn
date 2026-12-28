@@ -46,9 +46,18 @@ def db_environment(url: str) -> dict[str, str]:
     }
 
 
+def validate_recipient(recipient: str, *, require_pq: bool = False) -> None:
+    # Native age v1.4 hybrid public keys have 1959 characters; old X25519
+    # recipients remain supported for the legacy R2 job only.
+    if re.fullmatch(r"age1pq1[023456789acdefghjklmnpqrstuvwxyz]{1952}", recipient):
+        return
+    if not require_pq and re.fullmatch(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}", recipient):
+        return
+    raise ValueError("expected one public age recipient" + (" (age1pq1 hybrid)" if require_pq else ""))
+
+
 def encrypted_dump(path: Path, database_url: str, recipient: str) -> None:
-    if not re.fullmatch(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}", recipient):
-        raise ValueError("expected one public age recipient")
+    validate_recipient(recipient)
     subprocess.run(
         ["timeout", "--kill-after=10s", "10m", "bash", "-o", "pipefail", "-c", DUMP_COMMAND],
         env={**db_environment(database_url), "AGE_RECIPIENT": recipient, "ARCHIVE": str(path)},
@@ -128,10 +137,12 @@ def run() -> None:
         raise ValueError("unsupported backup destination")
     from drive_destination import run_drive
 
+    recipient = os.environ["BACKUP_AGE_RECIPIENT"]
+    validate_recipient(recipient, require_pq=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "postgres.dump.age"
-        encrypted_dump(path, os.environ["BACKUP_DATABASE_URL"], os.environ["BACKUP_AGE_RECIPIENT"])
+        encrypted_dump(path, os.environ["BACKUP_DATABASE_URL"], recipient)
         run_drive(path, stamp, uuid4().hex)
 
 
