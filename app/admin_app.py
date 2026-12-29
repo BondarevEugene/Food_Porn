@@ -21,6 +21,7 @@ from app.crm.omni_attention import router as omni_attention_router
 from app.crm.omni_finance import router as omni_finance_router
 from app.crm.omni_management import router as omni_management_router
 from app.crm.omni_marketing import router as omni_marketing_router
+from app.crm.omni_order_economics import router as omni_order_economics_router
 from app.crm.router import router as crm_router
 from app.crm.service import load_runtime_settings
 from app.database.models import AppSetting, Customer, Menu, WallpaperOrder
@@ -231,6 +232,7 @@ app.include_router(omni_finance_router)
 app.include_router(omni_attention_router)
 app.include_router(omni_management_router)
 app.include_router(omni_marketing_router)
+app.include_router(omni_order_economics_router)
 auth_backend = AdminAuth(secret_key=SESSION_SECRET)
 # The parent app owns the session, shared by /admin and /crm.
 auth_backend.middlewares = []

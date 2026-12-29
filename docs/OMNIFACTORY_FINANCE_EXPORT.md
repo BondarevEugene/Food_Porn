@@ -34,3 +34,24 @@ write-методов; он не синхронизирует баланс OpenAI
 В API попадают только месячные агрегаты. Нет дат отдельных платежей, примечаний, квитанций или идентификаторов.
 Один платёж общего ФОП нельзя записывать в несколько источников. Сквозного итогового реестра ФОП в OmniFactory нет.
 Если выгрузка недоступна, таблица показывает ошибку вместо подстановки нулей.
+
+### Order economics evidence
+The separate GET `/internal/omni/v1/order-economics?from_day=YYYY-MM-DD&through_day=YYYY-MM-DD`
+uses the same HMAC key and signed exact canonical target. Calendar dates are
+Kyiv order creation dates; actual payment and AI evidence may be later than the
+selected period. Maximum 90 days, 500 orders and 20,000 linked operations/jobs;
+oversized queries fail rather than silently truncate. Menu, legacy collage,
+new gift purchase (collage/video/bundle) and Little Legend digital quotes
+have separate namespaces. Internal artwork orders created by fulfilled
+bundles are never counted as a second purchase. Only a confirmed matching
+live WayForPay charge or unique dated Telegram Stars receipt contributes
+gross receipts; sandbox/VIP and mismatches are not paid sales.
+AI cost log joins use product+order+owner, excluding duplicate request IDs
+and separate video voice operations. Little Legend matches writer jobs and
+confirmed USD receipts by job+story+owner. Missing costs/retries are null,
+no amounts are fabricated and no actual provider project charges are
+allocated to orders. Estimated local UAH can use a fallback conversion.
+Fee metadata is not covered by the existing signature, so no net revenue
+or actual fee is asserted. No raw identifiers, customer fields, payment
+references or payloads are returned. Order references are HMAC pseudonyms
+and change if the signing key is rotated.
