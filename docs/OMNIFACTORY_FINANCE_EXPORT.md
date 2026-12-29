@@ -55,3 +55,26 @@ Fee metadata is not covered by the existing signature, so no net revenue
 or actual fee is asserted. No raw identifiers, customer fields, payment
 references or payloads are returned. Order references are HMAC pseudonyms
 and change if the signing key is rotated.
+
+### Quality evidence
+GET `/internal/omni/v1/order-quality` uses the same signed canonical date
+query and bounded order cohort as order economics. Payment matching is shared
+with the economics endpoint. Registration counts are new Customer records
+created in the window; matched order owners counted once, with paid/delivered
+subsets. Orders and people are deliberately distinct. The private bot middleware
+records only Kyiv day, allowlisted start/product-click event, and aggregate
+count; no identifiers are persisted. Signals are best-effort lower bounds
+from deployment, not unique users or proof of conversion. Database telemetry
+errors do not stop the bot.
+
+Menu readiness is recorded booklet+recipe artifacts (not existence/hash).
+Delivery evidence is exact verified WayForPay delivery timestamp or CRM
+confirmed resend. Gift delivery requires the delivered checkpoint and all
+requested components sent; mutable updated_at isn't a duration measurement.
+Little Legend uses the matching paid-fulfillment quote, positive Telegram
+message acknowledgment and delivered_at; other delivery paths without the
+durable proof remain unknown. Legacy collage delivery remains unverified.
+Only actual payment-to-confirmed-send timestamps are measured. Retry
+counts are recorded manual CRM retry actions or extra fulfillment lease
+claims, not retries of every API call. No raw identifiers, files, messages,
+customer or provider reference data leave the source. All queries read-only.

@@ -274,3 +274,12 @@ async def initialize_schema(engine) -> None:
     # are never altered, avoiding the differing local migration chains.
     async with engine.begin() as connection:
         await connection.run_sync(CRMBase.metadata.create_all)
+
+
+class DailyQualitySignal(CRMBase):
+    """Anonymous daily event counter; no user, order, message or callback identifiers."""
+
+    __tablename__ = "crm_daily_quality_signals"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    event: Mapped[str] = mapped_column(String(32), primary_key=True)
+    count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)

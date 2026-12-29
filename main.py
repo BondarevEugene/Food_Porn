@@ -35,6 +35,7 @@ from app.bot.handlers.wallpaper import router as wallpaper_router
 from app.bot.handlers.wayforpay import router as wayforpay_bot_router
 from app.channels.router import router as channels_router
 from app.config import Settings, get_settings
+from app.crm.quality_signals import QualitySignals
 from app.database.session import Database
 from app.little_legend.router import router as little_legend_web_router
 from app.miniapp.api import router as miniapp_router
@@ -132,6 +133,8 @@ def reserve_miniapp_port(port: int) -> socket.socket:
 
 def create_dispatcher(settings: Settings, database: Database, pipeline: MenuPipeline) -> Dispatcher:
     dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher.message.outer_middleware(QualitySignals(database.session_factory))
+    dispatcher.callback_query.outer_middleware(QualitySignals(database.session_factory))
     dispatcher["settings"] = settings
     dispatcher["session_factory"] = database.session_factory
     dispatcher["pipeline"] = pipeline

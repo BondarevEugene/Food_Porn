@@ -87,7 +87,7 @@ def apply_costs(orders, logs):
         target["estimated_uah"] = sum((x.cost_uah for x in rows), ZERO)
 
 
-async def collect(session, begin, end, now):
+async def cohort_orders(session, begin, end, now):
     pay = WayForPayPayment
     # Cohort by order creation; revenue includes evidence recorded up to the snapshot.
     # Do not label this a calendar cash-flow report.
@@ -106,7 +106,8 @@ async def collect(session, begin, end, now):
         query = select(
             model.id, owner.label("owner"), model.created_at,
             (cast(status, String) if status is not None else literal("other")).label("state"),
-            pay.amount.label("gross"),
+            pay.amount.label("gross"), pay.paid_at.label("cash_paid_at"),
+            pay.delivery_sent_at.label("cash_sent_at"), model.paid_at.label("order_paid_at"),
             case((and_(star_valid, *unique_star_charge(model, kind="menu" if kind == "menu" else "wallpaper")),
                   model.stars_amount)).label("stars"),
             (paid.is_(True) & model.payment_system.in_(("vip_bypass", "vip", "free"))).label("free"),
@@ -122,11 +123,14 @@ async def collect(session, begin, end, now):
             pay.amount == amount, eligible,
         )).where(model.created_at >= begin, model.created_at < end).limit(MAX_ORDERS + 1)
         for item in (await session.execute(query)).all():
-            order_map[(kind, str(item.id))] = row(kind, item.id, item.owner, item.created_at, item.state,
-                                                 gross=item.gross, stars=item.stars, free=item.free)
+            target = row(kind, item.id, item.owner, item.created_at, item.state,
+                         gross=item.gross, stars=item.stars, free=item.free)
+            target["paid_at"] = item.cash_paid_at if item.gross is not None else item.order_paid_at if item.stars is not None else None
+            target["provider_sent_at"] = item.cash_sent_at if item.gross is not None else None
+            order_map[(kind, str(item.id))] = target
     g, r, f = GiftPurchase, GiftPaymentReceipt, GiftFulfillment
     gift_query = (
-        select(g.id, g.telegram_user_id, g.created_at, f.status, pay.amount, g.product_choice)
+        select(g.id, g.telegram_user_id, g.created_at, f.status, pay.amount, g.product_choice, pay.paid_at)
         .select_from(g).outerjoin(f, f.purchase_id == g.id)
         .outerjoin(r, and_(r.purchase_id == g.id, r.provider == "wayforpay", r.amount == g.total_amount,
                            r.currency == g.currency, r.verified_at < now, g.status == "paid"))
@@ -135,12 +139,14 @@ async def collect(session, begin, end, now):
                             pay.amount == r.amount, pay.currency == r.currency, eligible))
         .where(g.created_at >= begin, g.created_at < end).limit(MAX_ORDERS + 1)
     )
-    for identifier, owner, created, status, gross, choice in (await session.execute(gift_query)).all():
+    for identifier, owner, created, status, gross, choice, paid_at in (await session.execute(gift_query)).all():
         kind = {"collage": "gift", "video": "gift_video", "both": "gift_bundle"}.get(choice, "gift_other")
-        order_map[("gift", identifier)] = row(kind, identifier, owner, created, status, gross=gross)
+        target = row(kind, identifier, owner, created, status, gross=gross)
+        target["paid_at"] = paid_at if gross is not None else None
+        order_map[("gift", identifier)] = target
     q, r = order_quotes, receipts
     ll_query = (
-        select(q.c.id, q.c.story_id, q.c.owner_id, q.c.created_at, pay.amount)
+        select(q.c.id, q.c.story_id, q.c.owner_id, q.c.created_at, pay.amount, pay.paid_at)
         .select_from(q).outerjoin(r, and_(
             r.c.quote_id == q.c.id, r.c.owner_id == q.c.owner_id, r.c.provider == "wayforpay",
             r.c.amount_minor == q.c.price_minor, r.c.currency == "UAH", r.c.verified_at < now,
@@ -152,12 +158,18 @@ async def collect(session, begin, end, now):
                  q.c.created_at < end).limit(MAX_ORDERS + 1)
     )
     ll_stories = {}
-    for identifier, story, owner, created, gross in (await session.execute(ll_query)).all():
+    for identifier, story, owner, created, gross, paid_at in (await session.execute(ll_query)).all():
         target = row("little_legend", identifier, owner, created, None, gross=gross)
+        target["paid_at"] = paid_at if gross is not None else None
         order_map[("little_legend", str(identifier))] = target
         ll_stories[(story, owner)] = target
     if len(order_map) > MAX_ORDERS:
         raise OverflowError("Too many orders")
+    return order_map, ll_stories
+
+
+async def collect(session, begin, end, now):
+    order_map, ll_stories = await cohort_orders(session, begin, end, now)
     ids = [identifier for (product, identifier) in order_map if product != "little_legend"]
     if ids:
         logs = (await session.execute(select(
@@ -207,7 +219,7 @@ async def collect(session, begin, end, now):
 def public_rows(rows, key):
     output = []
     for item in rows:
-        result = {k: v for k, v in item.items() if k not in {"id", "owner", "created_at"}}
+        result = {k: v for k, v in item.items() if k not in {"id", "owner", "created_at", "paid_at", "provider_sent_at"}}
         result["reference"] = opaque_ref(key, item["product"], item["id"])
         result["created_day"] = (item["created_at"].replace(tzinfo=UTC) if item["created_at"].tzinfo is None else item["created_at"]).astimezone(ZoneInfo("Europe/Kyiv")).date().isoformat()
         for field in ("gross_uah", "estimated_usd", "estimated_uah", "confirmed_usd"):
