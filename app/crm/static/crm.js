@@ -402,6 +402,19 @@
       (data.integrationsError?'':'<details class="panel ads-advanced" '+(state.adsAdvanced?'open':'')+'><summary>Дополнительно · Google Ads</summary>'+
         '<div class="panel-body">'+advertisingReports(data.integrations,['google_ads'])+'</div></details>');
   }
+  function seasonalLookForm(row={}){
+    const code=row.code||'';
+    return `<form data-form="seasonal-look" class="panel-body">
+      <h3>${esc(row.title_ru||'Новый тематический образ')}</h3>
+      <div class="form-grid">
+      <label>Код (s_ + латиница)<input name="code" pattern="s_[a-z0-9_]{1,20}" maxlength="22" required value="${esc(code)}" ${code?'readonly':''}></label>
+      ${['ru','uk','en'].map(lang=>`<label>Название · ${lang.toUpperCase()}<input name="title_${lang}" required maxlength="48" value="${esc(row['title_'+lang]||'')}"></label>`).join('')}
+      <label class="full">Описание образа для генерации (одежда, цвет, аксессуары, атмосфера)<textarea name="direction" required minlength="10" maxlength="230">${esc(row.direction||'')}</textarea></label>
+      <label class="check"><input type="checkbox" name="national" ${row.national?'checked':''}> Использовать страну из анкеты клиента</label>
+      <label class="check"><input type="checkbox" name="enabled" ${row.enabled?'checked':''}> Показывать клиентам</label>
+      </div><button type="submit" class="primary">${code?'Сохранить образ':'Добавить образ'}</button>
+      </form>`;
+  }
   function settings(data){
     const names={portmone:'Portmone',mono:'Monobank',smtp:'Email / SMTP',openai:'OpenAI',openai_costs:'OpenAI Costs',encryption:'Шифрование'};
     return heading('Доступ и состояние сервисов.')+
@@ -415,7 +428,10 @@
       <div class="panel-body"><form data-form="portrait-limits"><div class="form-grid">
       <label>Обычный клиент<input type="number" min="0" max="100" step="1" required name="portrait_revision_standard" value="${esc(data.values.portrait_revision_standard)}" ${!state.owner?'disabled':''}></label>
       <label>VIP<input type="number" min="0" max="100" step="1" required name="portrait_revision_vip" value="${esc(data.values.portrait_revision_vip)}" ${!state.owner?'disabled':''}></label>
-      </div><p>Администратор: ∞ Без ограничений</p>${state.owner?'<div class="form-footer"><button class="primary">Сохранить лимиты</button></div>':''}</form></div></section>`;
+      </div><p>Администратор: ∞ Без ограничений</p>${state.owner?'<div class="form-footer"><button class="primary">Сохранить лимиты</button></div>':''}</form></div></section>`+
+      (state.owner?`<section class="panel"><div class="panel-head"><div><h2>🎭 Сезонные образы</h2><p>12 основных образов доступны всегда. Включённые тематические появятся дополнительно в Telegram. Уже выбранные образы в заказах не меняются.</p></div></div>
+      ${(data.seasonal_looks||[]).map(row=>`<details class="panel"><summary>${esc(row.title_ru)} · ${row.enabled?'Включён':'Выключен'}</summary>${seasonalLookForm(row)}</details>`).join('')}
+      <details class="panel"><summary>➕ Добавить тематический образ</summary>${seasonalLookForm()}</details></section>`:'');
   }
   function audit(data){return heading('Кто и когда изменил настройки, расходы и доступ.')+`<section class="panel">${table(['Время','Пользователь','Действие','Детали'],data.items.map(row=>`<tr><td>${esc(new Date(row.date).toLocaleString('ru-RU'))}</td><td>${esc(row.actor)}</td><td>${esc(row.action)}</td><td class="details">${esc(JSON.stringify(row.details))}</td></tr>`))}${pager(data)}</section>`;}
   const storageBytes = value => value == null ? 'Нет данных' :
@@ -1253,7 +1269,8 @@
         return;
       }
       if(type==='openai-balance'){await write('/openai-balance','PUT',data);toast('Контрольный остаток сохранён');await render();return;}
-      if(type==='portrait-limits')await write('/settings','PATCH',{values:data});
+      if(type==='seasonal-look'){if(!state.owner)return;await write('/seasonal-looks','PUT',{...data,enabled:data.enabled==='on',national:data.national==='on'});}
+      else if(type==='portrait-limits')await write('/settings','PATCH',{values:data});
       else if(type==='vip')await write('/vip','PUT',{names:data.names.split(',').map(s=>s.trim()).filter(Boolean)});
       else if(type==='note')await write('/customers/'+form.dataset.id+'/note','PUT',{note:data.note});
       else if(type==='finance-period'){await write('/finance/period','PUT',{...data,year:Number(data.year),month:Number(data.month),closed:data.closed==='true'});}

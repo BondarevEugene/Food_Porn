@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
 from app.bot.menu_customer_ui import completed_order_keyboard, completed_order_text
-from app.bot.portrait_review_ui import appearance_keyboard, gallery_keyboard, look_text
+from app.bot.portrait_review_ui import gallery_keyboard, look_text, preset_keyboard, preset_title
 from app.config import Settings
 from app.database.models import (
     Customer,
@@ -91,6 +91,7 @@ from app.services.portrait_appearance import automatic_appearance, build_appeara
 from app.services.portrait_review_store import PortraitReviewStore
 from app.services.prompt_builder import PromptBuilder
 from app.services.recipe_generator import MenuRecipesUnavailable, RecipeGeneratorService
+from app.services.seasonal_looks import seasonal_catalog
 from app.services.settings_service import get_setting
 from app.services.shopping import aggregate_shopping_list, aggregate_shopping_sections
 from app.services.stars import OrderRef, create_invoice
@@ -340,28 +341,15 @@ class MenuPipeline:
                             setup, initial_appearance, initial_notes, saved_portraits = await store.initial_setup(menu_id, menu.customer_id)
                         else:
                             setup = None
+                        themes = await seasonal_catalog(review_session) if setup == "editing" or portrait_mode is None else {}
                         await review_session.commit()
-                    if setup == "editing":
+                    if setup == "editing" or portrait_mode is None:
                         await self._notify_menu_progress(
                             customer_telegram_id, menu_id, menu_progress_text(language, "personal_look"),
                         )
                         await self.bot.send_message(
-                            customer_telegram_id,
-                            look_text(language, "Продолжите настройку образа", "Продовжте налаштування образу", "Continue customizing your look"),
-                            reply_markup=appearance_keyboard(menu_id, "cover", initial_appearance.get("cover", {}), language, initial=True),
-                        )
-                        return
-                    if portrait_mode is None:
-                        await self._notify_menu_progress(
-                            customer_telegram_id, menu_id, menu_progress_text(language, "personal_look"),
-                        )
-                        await self.bot.send_message(
-                            customer_telegram_id,
-                            look_text(language, "Как оформим ваш образ?", "Як оформимо ваш образ?", "How shall we style your look?"),
-                            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                                [InlineKeyboardButton(text=look_text(language, "🪄 Автоматически", "🪄 Автоматично", "🪄 Automatic"), callback_data=f"pl:{menu_id}:cover:mode:auto")],
-                                [InlineKeyboardButton(text=look_text(language, "🎨 Вручную", "🎨 Вручну", "🎨 Manual"), callback_data=f"pl:{menu_id}:cover:mode:manual")],
-                            ]),
+                            customer_telegram_id, preset_title(language),
+                            reply_markup=preset_keyboard(menu_id, "cover", language, initial=True, seasonal=themes.values()),
                         )
                         return
                 portrait_paths = {}
@@ -384,7 +372,7 @@ class MenuPipeline:
                             choices = automatic_appearance(menu.meal_period, menu.menu_mood, role)
                             prompt += "\n" + build_appearance_prompt(choices)
                         if portrait_mode == "manual" and setup == "ready":
-                            prompt += "\n" + build_appearance_prompt(initial_appearance.get(role, {}), initial_notes.get(role, ""))
+                            prompt += "\nApply the selected ready-made look over default styling, while preserving the scene action and identity. " + build_appearance_prompt(initial_appearance.get(role, {}), initial_notes.get(role, ""))
                         folder = self.settings.uploads_dir / str(menu.id)
                         destination = (editorial_scene_path(source, prompt, folder, role)
                                        if editorial or portrait_mode in ("auto", "manual") else folder / f"portrait_studio_{role}.jpg")

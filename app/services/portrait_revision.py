@@ -20,7 +20,7 @@ class PortraitRevisionService:
     ) -> Path:
         if role not in ROLES:
             raise ValueError("Unknown portrait role")
-        prompt = base_prompt + "\n" + build_appearance_prompt(choices, note)
+        prompt = base_prompt + "\nApply the selected look over default styling; preserve identity and scene action. " + build_appearance_prompt(choices, note)
         folder = (self.uploads_dir / str(menu_id)).resolve()
         source = source.resolve()
         if not source.is_relative_to(folder) or not source.is_file():

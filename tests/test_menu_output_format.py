@@ -122,3 +122,4 @@ def test_render_only_requested_format(tmp_path, output_format, suffix, page_coun
     for p in pdf.pages:
         assert float(p.mediabox.width) / float(p.mediabox.height) == pytest.approx(aspect, abs=0.001)
         assert len(p.images) == 1
+        assert p.images[0].image.mode == "RGB"

@@ -98,7 +98,7 @@ python -m alembic current
 8. The renderer creates:
    - outside preview (back cover + front cover);
    - inside preview (12 dishes/salads + 4 drinks + payment rules + second photo);
-   - two-page A3 production PDF with 3 mm bleed and CMYK artwork.
+   - two-page A3 PDF with 3 mm bleed and color-preserving RGB artwork.
 9. The files are sent to the customer and recorded in Neon.
 
 ## Project map
@@ -231,10 +231,10 @@ ruff check .
 | Bleed | 3 mm on each side |
 | PDF page size | 426 × 303 mm |
 | Raster artwork | 300 dpi |
-| Print images | CMYK JPEG embedded in PDF |
+| Print images | RGB JPEG embedded in PDF (adult menu); printer-specific separation required |
 | Fold | center at 210 mm of trim area |
 
-Before commercial printing, ask the chosen print shop for its required ICC profile, ink limit, PDF/X standard, crop-mark policy, and exact folding allowance. The bot produces CMYK artwork, but a press-specific ICC conversion cannot be guessed safely.
+Before commercial printing, ask the chosen print shop for its required ICC profile, ink limit, PDF/X standard, crop-mark policy, and exact folding allowance. For adult menus the bot preserves the approved RGB colors in the PDF. A press-specific ICC conversion cannot be guessed safely; have the chosen print shop convert using its own profile.
 
 ## Operational notes
 
