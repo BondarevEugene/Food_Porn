@@ -265,7 +265,7 @@ async def test_flexible_intake_can_skip_choices_and_download_a_public_file(tmp_p
             await session.commit()
         await menu.create_meal_menu(callback, state, factory)
         button = message.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard[0][0]
-        assert button.text == "Скачать пример"
+        assert button.text == "📎 Скачать пример"
         sample = menu.MenuAction.unpack(button.callback_data)
         assert sample.action == "managed_sample"
         assert "Напишите блюда" in message.answer.await_args.args[0]
