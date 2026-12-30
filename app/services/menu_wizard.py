@@ -154,6 +154,7 @@ def meal_slot_label(meal_slot: str | None, language: str = "ru") -> str:
 # Display-only normalization. Preserve the original dish title in the DB and
 # generation prompt; never silently replace the customer's requested recipe.
 TITLE_FIXES = {
+    "паста карбонара с креветкам": "Паста карбонара с креветками",
     "котлета по киевски": "Котлета по-киевски",
     "котлета по київськи": "Котлета по-київськи",
 }
@@ -161,7 +162,7 @@ TITLE_FIXES = {
 
 def display_dish_title(title: str) -> str:
     """Correct accidental casing and common orthography for the printed menu."""
-    value = re.sub(r"\\s+", " ", str(title).strip())
+    value = re.sub(r"\s+", " ", str(title).strip())
     if not value:
         return ""
     fixed = TITLE_FIXES.get(value.casefold())

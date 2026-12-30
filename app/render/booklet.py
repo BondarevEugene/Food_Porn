@@ -29,6 +29,7 @@ from reportlab.pdfgen import canvas
 
 from app.database.models import FileKind, ItemCategory, Language, Menu
 from app.locales.messages import t
+from app.render.caption import caption_height, caption_layout
 from app.render.food_grade import grade_food_photo
 from app.render.kids_menu import render_kids_pdf
 from app.services.kids_menu import kids_theme
@@ -135,6 +136,28 @@ def menu_render_snapshot(menu: Menu) -> SimpleNamespace:
             for item in menu.items
         ],
     )
+
+
+@dataclass(frozen=True)
+class PhotoGridPlan:
+    columns: int
+    card_width: int
+    photo_height: int
+    title_heights: tuple[int, ...]
+    payment_height: int
+    gap: int
+    font_size: int
+    split_words: bool = False
+
+    def row_height(self, row: int) -> int:
+        return self.photo_height + self.title_heights[row] + self.payment_height
+
+    def row_offset(self, row: int) -> int:
+        return sum(self.row_height(i) + self.gap for i in range(row))
+
+    @property
+    def total_height(self) -> int:
+        return self.row_offset(len(self.title_heights)) - self.gap
 
 
 class BookletRenderer:
@@ -334,23 +357,28 @@ class BookletRenderer:
             for start in range(0, len(section), 2):
                 page, draw = new_page(label)
                 pair = section[start:start + 2]
+                top = 300 if len(pair) == 1 else 258
+                plan = self._plan_photo_rows(
+                    draw, [display_dish_title(item.title) for item in pair],
+                    columns=1, card_width=x1-x0, height=1840-top, gap=40,
+                    title_pad=20, min_title=70, payment_height=80,
+                    max_photo=965 if len(pair)==1 else 530, min_photo=220, title_width=x1-x0,
+                )
                 for row, item in enumerate(pair):
-                    if len(pair) == 1:
-                        top, photo_height, photo_width = 345, 965, width - 2 * margin
-                    else:
-                        top, photo_height, photo_width = 258 + 805 * row, 530, width - 2 * margin
-                    with self._editorial_dish_image(Path(item.image_path), photo_width, photo_height) as food:
-                        image_y = top + (photo_height - food.height) // 2
+                    row_top = top + plan.row_offset(row)
+                    with self._editorial_dish_image(Path(item.image_path), x1-x0, plan.photo_height) as food:
+                        image_y = row_top + (plan.photo_height - food.height) // 2
                         page.paste(food, (center - food.width // 2, image_y))
-                        caption_y = image_y + food.height + 18
-                    price_y = self._fit_text(
-                        draw, display_dish_title(item.title), (x0, caption_y, x1, top + photo_height + 180),
-                        body, self.CREAM, max_lines=3, align="center",
-                    ) + 10
+                    title_top = row_top + plan.photo_height
+                    title_bottom = title_top + plan.title_heights[row]
+                    self._fit_card_title(
+                        draw, display_dish_title(item.title), (x0, title_top, x1, title_bottom),
+                        compact=True, centered=True, font_limit=plan.font_size,
+                    )
                     payment = prices.get(item.id, "")
                     if payment:
                         self._fit_text(
-                            draw, payment, (x0, price_y, x1, price_y + 84),
+                            draw, payment, (x0, title_bottom + 5, x1, title_bottom + plan.payment_height),
                             small, self.GOLD, max_lines=2, align="center",
                         )
                 yield page
@@ -755,37 +783,113 @@ class BookletRenderer:
         gap = self._px((3, 5, 7, 4, 6)[self.layout_variant])
         grid_x, grid_y = x1 + pad, y1 + self._px(22 if editorial else 27)
         # Reserve dedicated space for drinks and the playful, non-monetary bill.
-        drinks_rows = (len(drinks) + 2) // 3
-        drinks_h = self._px(14 + drinks_rows * 16) if drinks else 0
         bill_h = self._px(36 if editorial else 52)
         prices = self._printed_prices(menu)
-        reserved = drinks_h + bill_h + self._px(4 if editorial else 8)
-        grid_w, grid_h = x2 - x1 - 2 * pad, y2 - grid_y - pad - reserved
-        if editorial and items:
-            gap = self._px(4)
-            columns, card_w, card_h = self._editorial_food_grid(
-                len(items), grid_w, grid_h, gap, columns,
+        grid_w = x2 - x1 - 2 * pad
+        base_height = y2 - grid_y - pad - bill_h - self._px(4 if editorial else 8)
+        drinks_plan = None
+        if drinks:
+            # Legacy drinks are compact text rows, but they also reflow by
+            # their actual titles rather than using a hardcoded 16 mm pitch.
+            drink_budget = base_height - self._px(14)
+            if items:
+                drink_budget = min(drink_budget, max(self._px(28), base_height // 2))
+            drink_price_height = self._payment_height(draw, [prices.get(item.id, "") for item in drinks],
+                                                       grid_w // 3 - self._px(3), self._px(6))
+            drinks_plan = self._plan_photo_rows(
+                draw, [display_dish_title(item.title) for item in drinks],
+                columns=3, card_width=grid_w // 3, height=drink_budget, gap=self._px(1),
+                title_pad=self._px(2), min_title=self._px(10), payment_height=drink_price_height,
+                max_photo=0, min_photo=0, title_width=grid_w // 3 - self._px(3),
             )
-        else:
-            rows = (len(items) + columns - 1) // columns
-            card_w = (grid_w - gap * (columns - 1)) // columns
-            card_h = min(self._px(156), (grid_h - gap * (rows - 1)) // rows) if rows else 0
-        for index, item in enumerate(items):
-            row, col = divmod(index, columns)
-            row_count = min(columns, len(items) - row * columns) if editorial else columns
-            if self.layout_variant in (1, 3):
-                col = row_count - 1 - col
-            row_offset = (grid_w - (row_count * card_w + (row_count - 1) * gap)) // 2 if editorial else 0
-            bx = grid_x + row_offset + col * (card_w + gap)
-            by = grid_y + row * (card_h + gap)
-            self._draw_item_card(page, (bx, by, bx + card_w, by + card_h), item, menu,
-                                 compact=True, playful_price=prices.get(item.id, ""))
+        drinks_h = self._px(14) + drinks_plan.total_height if drinks_plan else 0
+        reserved = drinks_h + bill_h + self._px(4 if editorial else 8)
+        grid_h = base_height - drinks_h
+        if items:
+            gap = self._px(4) if editorial else gap
+            plan = self._plan_food_grid(
+                draw, [display_dish_title(item.title) for item in items],
+                grid_w, grid_h, gap, columns, editorial=editorial,
+                payments=[prices.get(item.id, "") for item in items],
+            )
+            for index, item in enumerate(items):
+                row, col = divmod(index, plan.columns)
+                row_count = min(plan.columns, len(items) - row * plan.columns) if editorial else plan.columns
+                if self.layout_variant in (1, 3):
+                    col = row_count - 1 - col
+                row_offset = (grid_w - (row_count * plan.card_width + (row_count - 1) * gap)) // 2 if editorial else 0
+                bx = grid_x + row_offset + col * (plan.card_width + gap)
+                by = grid_y + plan.row_offset(row)
+                self._draw_item_card(
+                    page, (bx, by, bx + plan.card_width, by + plan.row_height(row)),
+                    item, menu, compact=True, playful_price=prices.get(item.id, ""),
+                    allocated_title_h=plan.title_heights[row], allocated_payment_h=plan.payment_height,
+                    allocated_font_size=plan.font_size,
+                )
 
         section_y = y2 - pad - reserved + self._px(4 if editorial else 5)
         if drinks:
-            self._draw_drinks_section(page, (x1 + pad, section_y, x2 - pad, section_y + drinks_h), drinks, menu)
+            self._draw_drinks_section(page, (x1 + pad, section_y, x2 - pad, section_y + drinks_h), drinks, menu, drinks_plan)
             section_y += drinks_h
         self._draw_love_bill(page, (x1 + pad, section_y, x2 - pad, y2 - pad), menu)
+
+    def _plan_photo_rows(
+        self, draw, titles, *, columns, card_width, height, gap, title_pad,
+        min_title, payment_height, max_photo, min_photo, title_width=None,
+    ) -> PhotoGridPlan:
+        """Lay out complete captions first, then distribute the remaining image space.
+
+        Each row has its own measured title height. A wrapped name moves every
+        later row and its photo down instead of making that one caption tiny.
+        Only if even the minimum photo space cannot fit do we reduce type.
+        """
+        rows = (len(titles) + columns - 1) // columns
+        title_width = title_width or card_width - self._px(8)
+        # Keep ordinary words together; only genuinely oversized tokens may
+        # be split. If the print panel is dense, lower the shared font after
+        # exhausting the geometric space rather than silently abbreviating.
+        for allow_split in (False, True):
+            for size in (13, 12, 11, 10, 9, 8, 7, 6, 5, 4):
+                font = self._font(size, serif=True, bold=True)
+                spacing = self._px(.7 if size >= 8 else .35)
+                required = [caption_height(draw, title, font, title_width, spacing, allow_split=allow_split) for title in titles]
+                if any(value is None for value in required):
+                    continue
+                title_heights = tuple(
+                    max(min_title, max(required[i:i + columns]) + title_pad)
+                    for i in range(0, len(titles), columns)
+                )
+                remaining = height - sum(title_heights) - rows * payment_height - (rows - 1) * gap
+                photo = min(max_photo, remaining // rows)
+                if photo >= min_photo:
+                    return PhotoGridPlan(columns, card_width, photo, title_heights, payment_height, gap, size, allow_split)
+        raise ValueError("Menu captions cannot fit the selected panel")
+
+    def _plan_food_grid(self, draw, titles, width, height, gap, preferred, *, editorial, payments=()):
+        count = len(titles)
+        choices = (count,) if count <= 2 else (2, 3) if count <= 9 else (3, 4)
+        plans = []
+        for columns in choices:
+            card_w = (width - (columns - 1) * gap) // columns
+            if editorial and columns == 1:
+                card_w = min(card_w, self._px(112))
+            price_height = self._payment_height(draw, payments, card_w-self._px(8),
+                                                self._px(7 if editorial else 6))
+            try:
+                plan = self._plan_photo_rows(
+                    draw, titles, columns=columns, card_width=card_w, height=height, gap=gap,
+                    title_pad=2*self._px(2), min_title=self._px(12 if editorial else 15),
+                    payment_height=price_height, max_photo=min(card_w, self._px(156)),
+                    min_photo=self._px(10),
+                )
+            except ValueError:
+                continue
+            plans.append(plan)
+        if not plans:
+            raise ValueError("Menu grid cannot fit the supplied titles")
+        # Prefer a real readable photo, but preserve text size before choosing
+        # extra columns. Avoid a needless fourth column on ordinary menus.
+        return max(plans, key=lambda p: (not p.split_words, p.font_size, min(p.photo_height, p.card_width), p.columns == preferred))
 
     def _editorial_food_grid(
         self, count: int, grid_w: int, grid_h: int, gap: int, preferred: int,
@@ -816,7 +920,7 @@ class BookletRenderer:
         # Compact the title area in dense menus, but leave room for wrapping.
         return min(self._px(14), max(self._px(10), card_height // 3))
 
-    def _draw_drinks_section(self, page: Image.Image, box: tuple[int, int, int, int], drinks: list, menu: Menu) -> None:
+    def _draw_drinks_section(self, page: Image.Image, box: tuple[int, int, int, int], drinks: list, menu: Menu, plan: PhotoGridPlan) -> None:
         x1, y1, x2, _ = box
         draw = ImageDraw.Draw(page)
         lang = str(getattr(menu.customer.language, "value", menu.customer.language) or "ru")
@@ -826,42 +930,54 @@ class BookletRenderer:
         width = (x2 - x1) // 3
         prices = self._printed_prices(menu)
         for index, item in enumerate(drinks):
-            row, col = divmod(index, 3)
-            xx, yy = x1 + col * width, y1 + self._px(14 + row * 16)
-            self._fit_text(draw, display_dish_title(item.title),
-                           (xx + self._px(1), yy, xx + width - self._px(2), yy + self._px(11)),
-                           self._font(9.6, serif=True), self.CREAM, max_lines=2)
+            row, col = divmod(index, plan.columns)
+            xx = x1 + col * width
+            yy = y1 + self._px(14) + plan.row_offset(row)
+            label_bottom = yy + plan.title_heights[row]
+            self._fit_card_title(draw, display_dish_title(item.title),
+                                 (xx + self._px(1), yy, xx + width - self._px(2), label_bottom),
+                                 compact=True, font_limit=plan.font_size)
 
             self._draw_playful_price(draw, prices.get(item.id, ""),
-                                     (xx + self._px(1), yy + self._px(10), xx + width - self._px(2), yy + self._px(16)))
+                                     (xx + self._px(1), label_bottom, xx + width - self._px(2), label_bottom + plan.payment_height))
 
     @staticmethod
     def _printed_prices(menu: Menu) -> dict[int, str]:
         language = str(getattr(menu.customer.language, "value", menu.customer.language))
         return playful_prices(menu.id, [item.id for item in menu.items if item.id is not None and item.title != "—"], language)
 
+    def _payment_height(self, draw, payments, width, baseline):
+        """Reserve subtitle height before selecting the grid. Price strings wrap too."""
+        result = baseline
+        for text in payments:
+            if not text:
+                continue
+            for size in (9.5, 8.5, 7.5, 6.5, 6):
+                font = self._font(size, serif=True, italic=True)
+                height = caption_height(draw, text, font, width, self._px(.25), allow_split=False)
+                if height is not None:
+                    result = max(result, height + self._px(2))
+                    break
+        return result
+
     def _draw_playful_price(self, draw, text, box, *, centered=False):
         if not text:
             return
         x1, y1, x2, y2 = box
-        for size in (10.5, 9.5, 8.5, 7.5, 6.5, 6):
+        width, height = x2 - x1, y2 - y1
+        align = "center" if centered else "left"
+        for size in (10.5, 9.5, 8.5, 7.5, 6.5, 6, 5, 4):
             font = self._font(size, serif=True, italic=True)
-            _, _, right, bottom = draw.textbbox((0, 0), text, font=font)
-            if right <= x2 - x1 and bottom <= y2 - y1:
-                xx = x1 + (x2 - x1 - right) // 2 if centered else x1
-                draw.text((xx, y1), text, fill=self.GOLD, font=font)
-                return
-        # Dense drinks tables still print every word instead of truncating.
-        words = text.split()
-        for cut in sorted(range(1, len(words)), key=lambda i: abs(i - len(words) / 2)):
-            lines = (" ".join(words[:cut]), " ".join(words[cut:]))
-            spacing = max(1, self._px(.25))
-            bounds = draw.multiline_textbbox((0, 0), "\n".join(lines), font=font, spacing=spacing)
-            if bounds[2] <= x2 - x1 and bounds[3] <= y2 - y1:
-                xx = x1 + (x2 - x1 - bounds[2]) // 2 if centered else x1
-                draw.multiline_text((xx, y1), "\n".join(lines), fill=self.GOLD, font=font,
-                                    spacing=spacing, align="center" if centered else "left")
-                return
+            layout = caption_layout(draw, text, font, width, height, self._px(.25),
+                                    align=align, allow_split=False)
+            if not layout:
+                continue
+            font, block, spacing = layout
+            left, top, right, bottom = draw.multiline_textbbox((0, 0), block, font=font, spacing=spacing, align=align)
+            xx = x1 - left + ((width - right + left) // 2 if centered else 0)
+            yy = y1 - top + (height - bottom + top) // 2
+            draw.multiline_text((xx, yy), block, fill=self.GOLD, font=font, spacing=spacing, align=align)
+            return
         raise ValueError(f"Playful price does not fit: {text!r}")
 
     def _draw_love_bill(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:
@@ -907,6 +1023,9 @@ class BookletRenderer:
         *,
         compact: bool = False,
         playful_price: str = "",
+        allocated_title_h: int | None = None,
+        allocated_payment_h: int | None = None,
+        allocated_font_size: int | None = None,
     ) -> None:
         x1, y1, x2, y2 = box
         width = x2 - x1
@@ -931,17 +1050,20 @@ class BookletRenderer:
         if editorial:
             payment_h = self._px(7) if playful_price else 0
             title_h = self._editorial_food_title_height(height)
-            # Only long names can borrow a little height from their photo.
-            # All normal cards and the payment line keep the established layout.
-            if len(item_title) > 35 and not self._card_title_layout(
-                draw, item_title, width - 2 * self._px(4), title_h - 2 * title_pad, compact=compact,
-            ):
-                room = max(0, height - payment_h - self._px(18) - title_h)
-                title_h += min(self._px(6), room)
-            caption_h = title_h + payment_h
         else:
             payment_h = self._px(6) if playful_price else 0
-            caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
+            title_h = min(height // 3, self._px(28 if compact else 32))
+        # Keep the whole name. For a long caption allocate additional height
+        # before shrinking type, while preserving a real food viewport.
+        if allocated_title_h is not None and allocated_payment_h is not None:
+            title_h, payment_h = allocated_title_h, allocated_payment_h
+        else:
+            max_title_h = max(title_h, height - payment_h - self._px(12))
+            while title_h < max_title_h and not self._card_title_layout(
+                draw, item_title, width - 2 * self._px(4), title_h - 2 * title_pad, compact=compact,
+            ):
+                title_h = min(max_title_h, title_h + self._px(2))
+        caption_h = title_h + payment_h
         photo_h = height - caption_h
         caption_color = (24, 25, 26) if self.style != "dark" else (249, 243, 232)
         if editorial:
@@ -961,33 +1083,21 @@ class BookletRenderer:
             (x1 + self._px(4), y2 - caption_h + self._px(2), x2 - self._px(4), y2 - self._px(2) - payment_h),
             compact=compact,
             text_color=caption_color,
-            centered=editorial,
+            centered=editorial, font_limit=allocated_font_size,
         )
         self._draw_playful_price(draw, playful_price,
                                  (x1 + self._px(4), y2 - payment_h - self._px(1), x2 - self._px(4), y2 - self._px(1)),
                                  centered=editorial)
 
-    def _card_title_layout(self, draw, text, width, height, *, compact):
-        """Return a measured caption at a readable size, or no fit."""
-        spacing = self._px(.7)
-        for size in (13, 12, 11, 10, 9, 8, 7):
-            font = self._font(size if compact else size + 1, serif=True, bold=True)
-            lines = []
-            current = ""
-            for word in text.split():
-                trial = f"{current} {word}" if current else word
-                left, _, right, _ = draw.textbbox((0, 0), trial, font=font)
-                if current and right - left > width:
-                    lines.append(current)
-                    current = word
-                else:
-                    current = trial
-            if current:
-                lines.append(current)
-            block = "\n".join(lines)
-            left, top, right, bottom = draw.multiline_textbbox((0, 0), block, font=font, spacing=spacing)
-            if right - left <= width and bottom - top <= height:
-                return font, block, spacing
+    def _card_title_layout(self, draw, text, width, height, *, compact, min_size=7, max_size=13):
+        """Measure every glyph; prefer keeping words whole before breaking one."""
+        for allow_split in (False, True):
+            for size in range(max_size, min(min_size, max_size) - 1, -1):
+                font = self._font(size if compact else size + 1, serif=True, bold=True)
+                spacing = self._px(.7 if size >= 8 else .35)
+                layout = caption_layout(draw, text, font, width, height, spacing, align="center", allow_split=allow_split)
+                if layout:
+                    return layout
         return None
 
     def _fit_card_title(
@@ -995,17 +1105,29 @@ class BookletRenderer:
         box: tuple[int, int, int, int], *, compact: bool,
         text_color: tuple[int, int, int] | None = None,
         centered: bool = False,
-    ) -> None:
-        """Keep the complete name whenever possible; never fail the PDF over a caption."""
+        font_limit: int | None = None,
+    ) -> int:
+        """Keep all valid dish-name characters inside their measured caption."""
         x1, y1, x2, y2 = box
         width, height = x2 - x1, y2 - y1
         text = " ".join(text.split())
         if not text or width <= 0 or height <= 0:
-            return
-        layout = self._card_title_layout(draw, text, width, height, compact=compact)
+            return y1
+        layout = self._card_title_layout(draw, text, width, height, compact=compact, max_size=font_limit or 13)
+        if not layout and len(text) <= 200:
+            layout = self._card_title_layout(draw, text, width, height, compact=compact, min_size=4, max_size=font_limit or 13)
+            if not layout:
+                # Very dense legacy layouts can have unusually tiny type boxes.
+                # Use measured pixel sizes as a last resort, not text slicing.
+                base = self._font(4, serif=True, bold=True)
+                for size in range(base.size - 1, 1, -1):
+                    font = base.font_variant(size=size) if hasattr(base, "font_variant") else base
+                    layout = caption_layout(draw, text, font, width, height, 1, align="center")
+                    if layout:
+                        break
         if not layout:
-            # The order and recipe keep the full name; the print card shows
-            # a visibly abbreviated label only when that name cannot fit.
+            # Only malformed historical data beyond the accepted title length
+            # (or an impossible box) can use an explicit abbreviation.
             font = self._font(7 if compact else 8, serif=True, bold=True)
             best = ""
             for index in range(len(text)):
@@ -1015,9 +1137,7 @@ class BookletRenderer:
                     break
                 best = candidate
             if not best:
-                return
-            # Prefer a word boundary rather than splitting a word, unless the
-            # first word itself is longer than the card.
+                return y1
             prefix = best[:-1]
             if len(prefix) < len(text) and not text[len(prefix)].isspace() and " " in prefix:
                 best = prefix.rsplit(" ", 1)[0] + "…"
@@ -1028,47 +1148,59 @@ class BookletRenderer:
         xx = x1 - left + ((width - right + left) // 2 if centered else 0)
         yy = y1 - top + (height - bottom + top) // 2
         draw.multiline_text((xx, yy), block, font=font, fill=text_color or self.CREAM, spacing=spacing, align=align)
+        return yy + bottom
 
     def _draw_editorial_spread(self, page, box, menu, drinks, drinks_top):
         """Put beverage cards and the staged portrait in disjoint print-safe zones."""
         x1, y1, x2, y2 = box
         pad = self._px(8)
         columns = min(4 if len(drinks) <= 8 else 6, len(drinks))
-        rows = (len(drinks) + columns - 1) // columns if columns else 0
-        card_h = (78 if columns <= 3 else 66) if rows == 1 else 43
-        photo_mm = (54 if columns <= 3 else 42) if rows == 1 else 21
-        strip = self._px(20 + rows * card_h) if drinks else 0
+        width = x2 - x1 - 2 * pad
+        gap = self._px(3)
+        draw = ImageDraw.Draw(page)
+        if drinks:
+            prices = self._printed_prices(menu)
+            slots = max(3, columns)
+            card_w = (width - gap * (slots - 1)) // slots
+            rows = (len(drinks) + columns - 1) // columns
+            photo_mm = (54 if columns <= 3 else 42) if rows == 1 else 21
+            price_height = self._payment_height(draw, [prices.get(item.id, "") for item in drinks],
+                                                card_w, self._px(10))
+            plan = self._plan_photo_rows(
+                draw, [display_dish_title(item.title) for item in drinks],
+                columns=columns, card_width=card_w, height=y2-y1-self._px(88), gap=gap,
+                title_pad=self._px(2), min_title=self._px(12),
+                payment_height=price_height, max_photo=self._px(photo_mm), min_photo=self._px(8),
+                title_width=card_w,
+            )
+            strip = self._px(20) + plan.total_height
+        else:
+            strip = 0
         photo_top = y1 + strip if drinks_top else y1
         photo_bottom = y2 if drinks_top else y2 - strip
-        width = x2 - x1 - 2 * pad
-        # Let the setting reach the panel edges instead of drawing an inset photo frame.
         scene_pad = self._px(2)
         self._paste_scene_background(page, Path(menu.spread_photo_path), box,
                                      (x1, photo_top + scene_pad, x2, photo_bottom - scene_pad))
         if not drinks:
             return
         top = (y1 if drinks_top else photo_bottom) + pad
-        draw = ImageDraw.Draw(page)
         lang = str(getattr(menu.customer.language, "value", menu.customer.language))
         label = {"uk": "НАПОЇ", "ru": "НАПИТКИ", "en": "DRINKS"}.get(lang, "НАПИТКИ")
         draw.text((x1 + pad, top), label, font=self._font(15, serif=True, bold=True), fill=self.GOLD)
-        gap = self._px(3)
-        # One or two drinks still occupy standard card slots, not a full-width banner.
-        slots = max(3, columns)
-        card_w = (width - gap * (slots - 1)) // slots
-        photo_h = self._px(photo_mm)
         prices = self._printed_prices(menu)
         for index, item in enumerate(drinks):
-            row, col = divmod(index, columns)
-            xx = x1 + pad + col * (card_w + gap)
-            img_y = top + self._px(12 + row * card_h)
+            row, col = divmod(index, plan.columns)
+            xx = x1 + pad + col * (plan.card_width + gap)
+            img_y = top + self._px(12) + plan.row_offset(row)
+            label_top = img_y + plan.photo_height
+            label_bottom = label_top + plan.title_heights[row]
             self._paste_whole_photo(page, Path(item.image_path),
-                                   (xx, img_y, xx + card_w, img_y + photo_h))
+                                   (xx, img_y, xx + plan.card_width, label_top))
             self._fit_card_title(draw, display_dish_title(item.title),
-                                 (xx, img_y + photo_h, xx + card_w, img_y + self._px(card_h - 10)),
-                                 compact=True, text_color=self.CREAM)
+                                 (xx, label_top, xx + plan.card_width, label_bottom),
+                                 compact=True, text_color=self.CREAM, font_limit=plan.font_size)
             self._draw_playful_price(draw, prices.get(item.id, ""),
-                                     (xx, img_y + self._px(card_h - 10), xx + card_w, img_y + self._px(card_h - 1)))
+                                     (xx, label_bottom, xx + plan.card_width, label_bottom + plan.payment_height))
 
     def _draw_right_panel(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu, *, drinks: list | None = None) -> None:
         """Editorial portrait hero: about 40 percent of the full A3 spread.
@@ -1120,10 +1252,10 @@ class BookletRenderer:
             photo_h = max(self._px(6), cell_h-self._px(12))
             photo = self._safe_item_image(item.image_path, cell_w, photo_h)
             page.paste(photo, (cx, cy))
-            self._fit_text(
+            self._fit_card_title(
                 draw, display_dish_title(item.title),
                 (cx, cy+photo_h+self._px(1), cx+cell_w, cy+cell_h),
-                self._font(7.5, serif=True), self.CREAM, max_lines=2,
+                compact=True,
             )
 
     def _draw_inside_letter(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:

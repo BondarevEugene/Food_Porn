@@ -22,6 +22,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from app.database.models import ItemCategory
+from app.render.caption import caption_layout
 from app.render.kids_scene_layout import SCENE_CROP, landscape_fixtures
 from app.services.kids_menu import THEMES, kids_text, theme_art, validate_kids_items
 from app.services.menu_wizard import display_dish_title, is_cocoa_drink
@@ -73,7 +74,36 @@ def _font(size: int, bold: bool = False, family: str | None = None):
 
 def _center(draw, text, box, size, color, *, bold=False, lines=2, family=None, complete=False):
     x0, y0, x1, y1 = box
-    floor = 12 if complete else max(16, size // 2)
+    if complete:
+        # Captions, child names and credits are content, not decoration: use
+        # actual glyph bounds and preserve every letter, even for long tokens.
+        sizes = list(range(size, 11, -max(1, size // 18))) + list(range(12, 1, -1))
+        fallback = None
+        for font_size in sizes:
+            font = _font(font_size, bold, family)
+            shadow = max(1, font.size // 28)
+            spacing = max(1, font.size // 12)
+            layout = caption_layout(draw, text, font, x1 - x0 - 2 * shadow, y1 - y0 - 2 * shadow,
+                                    spacing, align="center")
+            if not layout:
+                continue
+            if fallback is None:
+                fallback = layout
+            if layout[1].count("\n") + 1 <= lines:
+                fallback = layout
+                break
+        if fallback is None:
+            raise ValueError("Complete menu caption does not fit")
+        font, wrapped, spacing = fallback
+        shadow = max(1, font.size // 28)
+        left, top, right, bottom = draw.multiline_textbbox((0, 0), wrapped, font=font, spacing=spacing, align="center")
+        position = (x0 + (x1 - x0 - (right - left) - shadow) / 2 - left,
+                    y0 + (y1 - y0 - (bottom - top) - shadow) / 2 - top)
+        draw.multiline_text((position[0] + shadow, position[1] + shadow), wrapped, fill="#14202b",
+                            font=font, spacing=spacing, align="center")
+        draw.multiline_text(position, wrapped, fill=color, font=font, spacing=spacing, align="center")
+        return
+    floor = max(16, size // 2)
     for font_size in range(size, floor - 1, -max(1, size // 18)):
         font = _font(font_size, bold, family)
         chunks = [""]
@@ -90,10 +120,9 @@ def _center(draw, text, box, size, color, *, bold=False, lines=2, family=None, c
     else:
         font = _font(floor, bold, family)
         wrapped = " ".join(text.split())
-        if not complete:
-            while wrapped and draw.textlength(wrapped + "…" , font=font) > x1 - x0:
-                wrapped = wrapped[:-1]
-            wrapped += "…"
+        while wrapped and draw.textlength(wrapped + "…" , font=font) > x1 - x0:
+            wrapped = wrapped[:-1]
+        wrapped += "…"
         bounds = draw.textbbox((0, 0), wrapped, font=font)
     position = ((x0 + x1 - bounds[2] - bounds[0]) / 2, (y0 + y1 - bounds[3] - bounds[1]) / 2)
     # Soft offset shadow, not the heavy black outline of the previous version.
