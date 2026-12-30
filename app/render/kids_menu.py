@@ -4,8 +4,18 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+from statistics import median
 
-from PIL import Image, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+from PIL import (
+    Image,
+    ImageChops,
+    ImageColor,
+    ImageDraw,
+    ImageEnhance,
+    ImageFilter,
+    ImageFont,
+    ImageOps,
+)
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
@@ -49,6 +59,7 @@ def _center(draw, text, box, size, color, *, bold=False, lines=2):
     draw.multiline_text(
         ((x0 + x1 - bounds[2] - bounds[0]) / 2, (y0 + y1 - bounds[3] - bounds[1]) / 2),
         wrapped, fill=color, font=font, align="center",
+        stroke_width=max(1, font.size // 35), stroke_fill="#14202b",
     )
 
 
@@ -66,8 +77,8 @@ def _backdrop(art, size, theme, dark, accent):
     """One continuous illustrated page, with no opaque header/card containers."""
     width, height = size
     base = ImageOps.fit(art, size, Image.Resampling.LANCZOS, centering=(.72, .43))
-    base = base.filter(ImageFilter.GaussianBlur(max(2, width / 135)))
-    base = Image.blend(base, Image.new("RGB", size, _mix(dark, .58)), .73)
+    base = base.filter(ImageFilter.GaussianBlur(max(2, width / 220)))
+    base = Image.blend(base, Image.new("RGB", size, _mix(dark, .58)), .59)
 
     hero_height = round(height * (.43 if width > height else .35))
     hero = ImageOps.fit(art, (width, hero_height), Image.Resampling.LANCZOS,
@@ -111,26 +122,113 @@ def _backdrop(art, size, theme, dark, accent):
     return base
 
 
-def _food_disc(page, source, center, diameter):
-    """Large food crops with a soft shadow, never white rectangular cards."""
-    x, y = center
-    radius = diameter // 2
-    food = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"),
-                        (diameter, diameter), Image.Resampling.LANCZOS, bleed=.02)
-    # Gentle editorial grading for appetizing food; keep believable colors.
+def _edge_fade(size):
+    """A narrow, smooth edge blend; no circular or geometric crop."""
+    w, h = size
+    def axis(n):
+        distance = max(2, round(n * .12))
+        strip = Image.new("L", (n, 1))
+        values = []
+        for i in range(n):
+            t = min(1., min(i, n - 1 - i) / distance)
+            values.append(round(255 * t * t * (3 - 2 * t)))
+        strip.putdata(values)
+        return strip
+    return ImageChops.multiply(axis(w).resize(size), axis(h).transpose(Image.Transpose.TRANSPOSE).resize(size))
+
+
+def _subject_mask(source):
+    """Remove connected plain tabletop only when a reliable border exists.
+
+    A bounded thumbnail makes this deterministic and inexpensive. Never force
+    opaque photographs into a preset plate shape. If corners or coverage do
+    not establish a trustworthy separation, retain the photo and fade edges.
+    """
+    sample = source.copy()
+    sample.thumbnail((240, 240), Image.Resampling.LANCZOS)
+    w, h = sample.size
+    if min(w, h) < 12:
+        return None
+    pixels = sample.load()
+    offset = max(1, min(w, h) // 25)
+    points = [(offset, offset), (w - 1 - offset, offset),
+              (offset, h - 1 - offset), (w - 1 - offset, h - 1 - offset)]
+    corners = [pixels[p] for p in points]
+    background = tuple(round(median(c[channel] for c in corners)) for channel in range(3))
+    if max(max(abs(c[i] - background[i]) for i in range(3)) for c in corners) > 42:
+        return None
+    delta = ImageChops.difference(sample, Image.new("RGB", sample.size, background))
+    r, g, b = delta.split()
+    allowed = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v <= 37 else 0)
+    edges = ([(x, 0) for x in range(w)] + [(x, h - 1) for x in range(w)]
+             + [(0, y) for y in range(h)] + [(w - 1, y) for y in range(h)])
+    for point in edges:
+        if allowed.getpixel(point) == 255:
+            ImageDraw.floodfill(allowed, point, 128)
+    mask = allowed.point(lambda value: 0 if value == 128 else 255)
+    visible = mask.histogram()[255] / (w * h)
+    if not .38 <= visible <= .93 or mask.getpixel((w // 2, h // 2)) != 255:
+        return None
+    # Reject suspiciously fragmented centre. Soft one-pixel boundaries preserve
+    # the existing plate, bowl, glass and their natural silhouette.
+    if sum(mask.getpixel((round(w * x), round(h * y))) == 255
+           for x in (.33, .5, .67) for y in (.33, .5, .67)) < 7:
+        return None
+    return mask.resize(source.size, Image.Resampling.LANCZOS).filter(
+        ImageFilter.GaussianBlur(max(1, min(source.size) / 350))
+    )
+
+
+def _food_scene(page, source, box):
+    """Place a large whole food photograph into the illustrated world."""
+    x0, y0, x1, y1 = box
+    food = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGB"),
+                           (x1 - x0, y1 - y0), Image.Resampling.LANCZOS)
+    mask = _subject_mask(food)
+    identified = mask is not None
+    edge = _edge_fade(food.size)
+    mask = ImageChops.multiply(mask, edge) if identified else edge
+    # Colour grading affects food only. No artificial neon saturation.
     food = ImageEnhance.Color(food).enhance(1.15)
     food = ImageEnhance.Contrast(food).enhance(1.07)
     food = ImageEnhance.Brightness(food).enhance(1.045)
     food = ImageEnhance.Sharpness(food).enhance(1.12)
-    mask = Image.new("L", food.size)
-    ImageDraw.Draw(mask).ellipse((1, 1, diameter - 2, diameter - 2), fill=255)
-    # Keep the rounded edge clean without unnaturally stretching the food.
-    mask = mask.filter(ImageFilter.GaussianBlur(max(1, diameter / 150)))
-    draw = ImageDraw.Draw(page)
-    pad = max(4, diameter // 30)
-    draw.ellipse((x - radius - pad, y - radius, x + radius + pad, y + radius + pad * 2),
-                 fill="#14202F")
-    page.paste(food, (x - radius, y - radius), mask)
+    x = (x0 + x1 - food.width) // 2
+    # All dishes in a row sit on the same visual surface.
+    y = y1 - food.height
+    if identified:
+        # Shadow follows the actual photo silhouette, not an imposed disc.
+        shadow = mask.filter(ImageFilter.GaussianBlur(max(3, food.height / 48))).point(lambda v: round(v * .42))
+        page.paste(Image.new("RGB", food.size, "#14202b"), (x, y + max(2, food.height // 40)), shadow)
+    page.paste(food, (x, y), mask)
+
+
+def _shared_table(page, top, end, dark, accent):
+    """One softly lit tabletop per row, running across the entire scene.
+
+    Not independent tiles: the same surface anchors every plate and its title.
+    """
+    width = page.width
+    height = end - top
+    if height <= 0:
+        return
+    dark_rgb = ImageColor.getrgb(dark)
+    warm_rgb = ImageColor.getrgb(accent)
+    color = tuple(round(d * .75 + a * .25) for d,a in zip(dark_rgb,warm_rgb,strict=True))
+    overlay = Image.new("RGB", (width,height), color)
+    strip = Image.new("L", (1,height))
+    values = []
+    for y in range(height):
+        t = y / height
+        strength = min(1., t / .28, (1-t) / .28)
+        values.append(round(208 * max(0, strength)))
+    strip.putdata(values)
+    surface = ImageDraw.Draw(overlay)
+    # The edge reads as a workbench / banquet table, running behind all dishes.
+    edge = tuple(round(d * .62 + a * .38) for d,a in zip(dark_rgb,warm_rgb,strict=True))
+    surface.line((0, round(height * .57), width, round(height * .57)), fill=edge,
+                 width=max(2, height // 38))
+    page.paste(overlay,(0,top),strip.resize((width,height)))
 
 
 def _page(menu, size, items, art, theme, page_number, page_count):
@@ -172,13 +270,12 @@ def _page(menu, size, items, art, theme, page_number, page_count):
         origin = (width - group_width) // 2
         top = grid_top + row * (row_height + gap)
         caption_h = max(round(row_height * .17), round(width * .031))
-        diameter = int(min(col_width * .96, (row_height - caption_h) * .99))
+        photo_height = row_height - caption_h
+        _shared_table(page, top + round(photo_height * .69), top + row_height, dark, accent)
         for col, item in enumerate(group):
             left = origin + col * (col_width + gap)
-            x = left + col_width // 2
-            y = top + (row_height - caption_h) // 2
             with Image.open(item.image_path) as source:
-                _food_disc(page, source, (x, y), diameter)
+                _food_scene(page, source, (left, top, left + col_width, top + photo_height))
             caption_start = top + row_height - caption_h
             _center(draw, display_dish_title(item.title),
                     (left + gap // 4, caption_start, left + col_width - gap // 4,

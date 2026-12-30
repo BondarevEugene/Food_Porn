@@ -26,14 +26,28 @@ CATEGORY_HINTS = {
 
 
 class PromptBuilder:
-    def build_kids(self, item: MenuItem) -> str:
+    def build_kids(self, item: MenuItem, *, theme: str = "") -> str:
+        # The same setting and light for every photo belonging to this world.
+        settings = {
+            "kids_race": "warm pit-garage light, charcoal blue matte workshop tabletop, subtle crimson reflections",
+            "kids_space": "space-station galley, deep navy matte table, soft amber and cool blue light",
+            "kids_lab": "wonder lab, subdued plum matte laboratory cafe tabletop, warm soft light",
+            "kids_dino": "prehistoric forest cafe, dark moss-green matte stone table, dappled warm light",
+            "kids_ocean": "underwater-city cafe, deep teal matte sea-glass tabletop, gentle aqua highlights",
+            "kids_dragon": "dragon school banquet, subdued violet stone tabletop, warm golden light",
+            "kids_mage": "magic academy feast, deep forest-green matte tabletop, golden candlelike light",
+        }
+        setting = settings.get(theme, "soft warm editorial light on a muted matte tabletop")
         return (
-            f"Photorealistic appetizing food photography of {item.title!r}, on bright simple "
-            "ceramic plates or in a simple clear glass. Bright appetizing editorial food photography, "
-            "juicy textures, crisp fresh ingredients, warm highlights and rich natural colors. "
-            "Close-up: food dominates 85–90 percent of the square, narrow margins; keep the full "
-            "dish visible, no excessive garnish, no artificial saturation. Square composition. "
-            "Child-friendly presentation: ordinary cups and plates, no alcohol, coffee or energy drink props. "
+            f"Photorealistic appetizing food photography of {item.title!r}. Setting: {setting}. "
+            "Make this real dish look like part of that themed world, not a sticker or isolated photo tile. "
+            "Single ordinary ceramic plate, bowl, cup or glass, entire serving visible; natural three-quarter "
+            "view, full rim, gentle contact shadow, narrow safety margins on all four sides. "
+            "Food fills about 80–85 percent of the frame. Keep corners simple with a consistent matte "
+            "surface in the specified world colors and no objects at the frame edges. "
+            "Juicy textures, fresh ingredients, rich natural colors, crisp detail, warm highlights, "
+            "no artificial saturation, square composition. "
+            "Child-friendly presentation: no alcohol, coffee or energy drink props. "
             "Only show the requested food or drink, without people, hands, characters, labels, "
             "logos, typography, borders, or packaging."
         )
