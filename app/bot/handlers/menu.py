@@ -778,6 +778,7 @@ async def _show_order_review(message: Message, menu: Menu) -> None:
         name = getattr(menu, "kids_display_name", None)
         rows[1:3] = [f"{say('Світ', 'Мир', 'World')}: {kids_text(language, THEMES[theme][0])}"]
         rows[-1] = say("Фото не завантажуються", "Фото не загружаются", "No photos are uploaded")
+        rows.append(say("🎮 Бонус: ігрова місія у PDF", "🎮 Бонус: игровая миссия в PDF", "🎮 Bonus: a game mission in the PDF"))
         if name:
             rows.append(f"{say('Ім’я', 'Имя', 'Name')}: {escape_title(name)}")
     groups = ([], [])

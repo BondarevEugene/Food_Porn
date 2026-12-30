@@ -36,6 +36,7 @@ class PromptBuilder:
             "kids_ocean": "underwater-city cafe, deep teal matte sea-glass tabletop, gentle aqua highlights",
             "kids_dragon": "dragon school banquet, subdued violet stone tabletop, warm golden light",
             "kids_mage": "magic academy feast, deep forest-green matte tabletop, golden candlelike light",
+            "kids_heroes": "original superhero rescue headquarters cafe, matte teal tabletop, warm copper light",
         }
         setting = settings.get(theme, "soft warm editorial light on a muted matte tabletop")
         return (

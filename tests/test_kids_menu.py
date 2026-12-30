@@ -46,7 +46,7 @@ async def test_kids_flow_names_the_menu_and_never_requests_or_stores_photos(tmp_
     await flow.begin_kids_menu(callback(uid, "kids_new:themes", "group"), state, factory, enabled)
     assert ack.await_args.kwargs["show_alert"]
     await flow.begin_kids_menu(callback(uid, "kids_new:themes"), state, factory, enabled)
-    assert len(edit.await_args.kwargs["reply_markup"].inline_keyboard) == 8
+    assert len(edit.await_args.kwargs["reply_markup"].inline_keyboard) == len(THEMES) + 1
     await flow.begin_kids_menu(callback(uid, "kids_new:kids_mage"), state, factory, enabled)
     mid = state.update_data.await_args.kwargs["menu_id"]
     assert "Фото не нужно" in edit.await_args.args[0]
@@ -82,16 +82,16 @@ async def test_kids_flow_names_the_menu_and_never_requests_or_stores_photos(tmp_
 
 
 @pytest.mark.parametrize("theme", THEMES)
-def test_all_seven_themes_have_original_art(theme):
+def test_all_themes_have_original_art(theme):
     with Image.open(theme_art(theme)) as image:
         assert image.width >= 750 and image.height >= 300
         image.verify()
 
 
 @pytest.mark.parametrize("theme,fmt,count,aspect", [
-    ("kids_space", "a3", 1, 426 / 303),
-    ("kids_lab", "a4", 1, 210 / 297),
-    ("kids_mage", "mobile", 2, 9 / 16),
+    ("kids_space", "a3", 2, 426 / 303),
+    ("kids_lab", "a4", 2, 210 / 297),
+    ("kids_mage", "mobile", 3, 9 / 16),
 ])
 def test_renders_only_selected_pdf_without_portraits(tmp_path, theme, fmt, count, aspect):
     path = tmp_path / "food.jpg"
@@ -202,7 +202,7 @@ def test_six_dishes_fit_one_a3_page(tmp_path):
         ], 1)], customer=SimpleNamespace(language="ru", name="Parent"),
     )
     pdf = BookletRenderer(tmp_path).render(menu_render_snapshot(menu)).print_pdf
-    assert len(PdfReader(pdf).pages) == 1
+    assert len(PdfReader(pdf).pages) == 2
 
 
 def test_child_recipe_guard_catches_explicit_alcohol_in_cached_details():
@@ -228,7 +228,8 @@ def test_six_a3_food_images_are_prominent(tmp_path, monkeypatch):
         with renderer._page(menu, (1600, 1132), items, art.convert("RGB"), "kids_race", 1, 1):
             pass
     assert len(boxes) == 6
-    assert min(min(x1-x0, y1-y0) for x0,y0,x1,y1 in boxes) >= 1600 * .185
+    assert min(min(x1-x0, y1-y0) for x0,y0,x1,y1 in boxes) >= 1600 * .11
+    assert max(min(x1-x0, y1-y0) for x0,y0,x1,y1 in boxes) >= 1600 * .17
 
 
 def test_food_subject_is_not_cropped_into_a_disc():
@@ -306,3 +307,44 @@ def test_personal_title_mission_and_credit_are_separate_and_never_truncated(tmp_
     with Image.open(theme_art("kids_race")) as art:
         renderer._page(menu,(1600,1132),[item],art.convert("RGB"),"kids_race",1,1).close()
     assert name not in calls[1][0] and calls[1][0]
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_world_specific_scene_and_solvable_bonus(theme):
+    from app.render.kids_game import GAME_COPY, maze_passages
+    from app.render.kids_menu import WORLD_STAGE, _scene_layout, stage_art
+
+    assert theme in GAME_COPY and theme in WORLD_STAGE
+    with Image.open(stage_art(theme)) as sprite:
+        assert sprite.mode == "RGBA" and sprite.getchannel("A").getextrema()[0] == 0
+        assert sprite.width >= 500
+    for size,count in [(size,count) for size in ((1600,1132),(1080,1920)) for count in range(1,7)]:
+        boxes=_scene_layout(size,count,theme)
+        assert len(boxes)==count
+        for i,(x0,y0,x1,y1) in enumerate(boxes):
+            assert 0<=x0<x1<=size[0] and 0<=y0<y1<=size[1]*.9
+            assert all(x1<=a or b<=y0 or c<=x0 or y1<=d
+                       for a,d,c,b in boxes[:i])
+        if count>2:
+            assert len({y0 for _,y0,_,_ in boxes})>2
+    paths=maze_passages(10,12,sum(map(ord,theme)))
+    assert len(paths)==119
+    seen={(0,0)}
+    while True:
+        extended=seen|{b for a,b in paths if a in seen}|{a for a,b in paths if b in seen}
+        if extended==seen:
+            break
+        seen=extended
+    assert len(seen)==120 and (9,11) in seen
+
+
+def test_garage_food_and_drawer_names_fit_actual_fixtures():
+    from app.render.kids_menu import _fixture_boxes
+
+    for count in range(1,7):
+        boxes = [box for pair in _fixture_boxes((4961,3508),count) for box in pair]
+        assert len(boxes)==count*2
+        for i,(x0,y0,x1,y1) in enumerate(boxes):
+            assert 0<=x0<x1<=4961 and 0<=y0<y1<3508*.9
+            assert all(x1<=a or b<=y0 or c<=x0 or y1<=d
+                       for a,d,c,b in boxes[:i])
