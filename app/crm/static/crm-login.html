@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Food_Porn · Вход через Telegram</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#121719;color:#edf3f1}
+body{margin:0;padding:22px}main{max-width:480px;margin:4vh auto;background:#1b2427;border:1px solid #38504b;border-radius:22px;padding:24px;box-shadow:0 14px 50px #0005}
+.brand{letter-spacing:.18em;font-size:12px;color:#a7e3cb}h1{font-size:27px;margin:14px 0 8px}p{line-height:1.5;color:#c3cdca}
+button,.primary{border:0;border-radius:12px;padding:13px 17px;background:#bcead6;color:#172922;font-weight:700;font-size:16px;display:inline-block;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.6}a{color:#bcead6}label{display:block;margin:18px 0;color:#edf3f1}input[type=checkbox]{width:19px;height:19px;vertical-align:middle;accent-color:#bcead6}
+#qr-area{text-align:center;margin:24px 0}#qr{background:#fff;border-radius:12px;width:min(100%,250px);height:auto;display:block;margin:0 auto 16px}#code{font-size:25px;letter-spacing:.2em;font-weight:700;color:#bcead6}
+#status{font-size:15px;min-height:30px;color:#bcead6}small{color:#a6b5b1}nav{display:flex;flex-wrap:wrap;gap:14px;margin-top:20px}nav a{font-size:14px}
+</style><script defer src="/crm/static/crm-login.js"></script></head>
+<body><main>
+<div class="brand">FOOD_PORN / MINI CRM</div><h1>Вход через Telegram</h1>
+<p>Не нужен логин или пароль. Откройте запрос с телефона, сверяйте код и подтвердите вход в своём Telegram.</p>
+<label><input type="checkbox" id="remember" checked> Запомнить этот компьютер на 30 дней</label>
+<small>На чужом устройстве снимите отметку. Такой вход будет действовать 8 часов.</small>
+<p><button id="generate" type="button">🔐 Получить QR-код</button></p>
+<section id="qr-area" hidden>
+<img id="qr" alt="Одноразовый QR для входа в Telegram">
+<p>Код для сверки</p><div id="code"></div>
+<p><a id="telegram" class="primary" target="_blank" rel="noopener noreferrer">📲 Открыть в Telegram</a></p>
+<small>Запрос действует 3 минуты. QR-код не является паролем и не входит в личный аккаунт Telegram.</small>
+</section><p id="status" role="status" aria-live="polite"></p>
+<nav><a href="/crm">Mini CRM</a><a href="/admin/login">Вход с паролем</a></nav>
+</main></body></html>

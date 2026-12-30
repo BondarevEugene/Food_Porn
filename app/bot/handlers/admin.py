@@ -23,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import get_settings
 from app.crm import service
 from app.crm.login_tickets import issue_crm_login_url
+from app.crm.qr_login import decide_challenge, pending_challenge, revoke_device, verification_code
 from app.database import async_session_maker
 from app.services.admin_access import crm_url, has_admin_access
 from app.services.settings_service import get_paid_test_user_ids
@@ -132,6 +133,7 @@ def get_admin_main_keyboard(secure_url: str | None = None) -> InlineKeyboardMark
             text="🌐 Резервный вход",
             callback_data="crm_secure_login",
         )])
+        rows.append([InlineKeyboardButton(text="🔐 QR-вход в браузере", url=f"{url}/login")])
     rows.extend(
         [
             [
@@ -274,6 +276,58 @@ async def summary_text() -> str:
         "Заказы считаются по дате создания, выручка — по дате оплаты. "
         "VIP и черновики исключены из коммерческой конверсии."
     )
+
+
+
+@router.message(F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? crmqr_[A-Za-z0-9_-]{32}$"))
+async def crm_qr_entry(message: Message):
+    if message.chat.type != "private" or not is_owner(message.from_user.id):
+        await message.answer("QR-вход доступен только владельцу в личном чате.")
+        return
+    token = (message.text or "").split("crmqr_", 1)[1]
+    challenge = await pending_challenge(async_session_maker, token)
+    if challenge is None:
+        await message.answer("Запрос устарел или уже использован. Создайте новый QR в браузере.")
+        return
+    code = verification_code(token)
+    await message.answer(
+        f"🔐 Запрос входа в Food_Porn Mini CRM.\nУстройство: {escape(challenge.device_label)}.\n"
+        f"Код на экране браузера: <b>{code}</b>.\n"
+        "Подтверждайте только собственный запрос и только если код совпадает. Не подтверждайте чужие QR.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Подтвердить вход", callback_data=f"crmqr:yes:{token}")],
+            [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"crmqr:no:{token}")],
+        ]),
+    )
+
+
+@router.callback_query(F.data.regexp(r"^crmqr:(yes|no):[A-Za-z0-9_-]{32}$"))
+async def crm_qr_decision(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type != "private" or not is_owner(callback.from_user.id):
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    _, decision, token = callback.data.split(":")
+    ok = await decide_challenge(async_session_maker, token, callback.from_user.id,
+                                approve=decision == "yes", owner_ids=get_settings().admin_telegram_ids)
+    if not ok:
+        await callback.answer("Запрос уже обработан или истёк.", show_alert=True)
+        return
+    answer = "✅ Вход подтверждён. Вернитесь в свой браузер." if decision == "yes" else "❌ Запрос отклонён."
+    await callback.answer(answer)
+    if isinstance(callback.message, Message):
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.answer(answer)
+
+
+@router.message(F.text.regexp(r"^/crm_logout_all(?:@[A-Za-z0-9_]+)?$"))
+async def crm_logout_all(message: Message):
+    if message.chat.type != "private" or not is_owner(message.from_user.id):
+        await message.answer("Нет доступа.")
+        return
+    count = await revoke_device(async_session_maker, owner_id=message.from_user.id)
+    await message.answer(f"🔒 QR-сессии на устройствах закрыты: {count}. Для нового входа отсканируйте QR.")
+
 
 
 @router.message(F.text.regexp(r"^/start(?:@[A-Za-z0-9_]+)? fleet_recovery_(payments|menu)$"))

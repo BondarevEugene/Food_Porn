@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -11,10 +12,13 @@ import shutil
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from html import escape
+from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
+import qrcode
 from aiogram.types import InputMediaDocument
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
@@ -52,7 +56,22 @@ from app.crm import (
     tax_calculator,
 )
 from app.crm.login_tickets import consume_crm_login_ticket
-from app.crm.models import AdDraft, Audit, CustomerNote, Expense, Integration, TaxPayment
+from app.crm.models import (
+    AdDraft,
+    Audit,
+    CRMTrustedSession,
+    CustomerNote,
+    Expense,
+    Integration,
+    TaxPayment,
+)
+from app.crm.qr_login import (
+    create_challenge,
+    device_label,
+    poll_challenge,
+    revoke_device,
+    verification_code,
+)
 from app.crm.security import (
     _crm_session_identity,
     crm_identity,
@@ -147,6 +166,112 @@ def _crm_entry_page(message: str, *, confirm: bool = False) -> HTMLResponse:
     )
 
 
+
+class QRStart(Payload):
+    remember: bool = True
+    target: Literal["crm", "admin"] = "crm"
+
+
+class QRPoll(Payload):
+    token: str = Field(min_length=32, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+def _qr_origin(request: Request) -> None:
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Откройте вход на сайте Food_Porn.")
+    origin = request.headers.get("origin")
+    if origin and urlsplit(origin).netloc != request.url.netloc:
+        raise HTTPException(403, "Откройте вход на сайте Food_Porn.")
+
+
+@router.get("/login", include_in_schema=False)
+async def qr_login_page():
+    return FileResponse(STATIC / "crm-login.html", headers={
+        "Cache-Control": "no-store, private", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'",
+    })
+
+
+@router.post("/api/auth/qr/start")
+async def qr_start(payload: QRStart, request: Request, response: Response):
+    _qr_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    now = int(datetime.now(UTC).timestamp())
+    last = request.session.get("crm_qr_started_at")
+    if type(last) is int and 0 <= now - last < 5:
+        raise HTTPException(429, "Подождите несколько секунд.")
+    username = await ad_drafts.live_bot_name(request.app.state)
+    if not username:
+        raise HTTPException(503, "Telegram-бот временно недоступен. Повторите попытку.")
+    try:
+        token, secret = await create_challenge(
+            async_session_maker, label=device_label(request.headers.get("user-agent", "")), remember=payload.remember,
+        )
+    except ValueError as exc:
+        raise HTTPException(429, "Слишком много запросов. Попробуйте позже.") from exc
+    request.session.update(crm_qr_token=token, crm_qr_browser=secret,
+                           crm_qr_started_at=now, crm_qr_target=payload.target)
+    link = f"https://t.me/{username}?start=crmqr_{token}"
+    buffer = BytesIO()
+    qrcode.make(link).save(buffer, format="PNG")
+    return {"token": token, "link": link, "code": verification_code(token),
+            "qr": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii"),
+            "expires_in": 180}
+
+
+@router.post("/api/auth/qr/poll")
+async def qr_poll(payload: QRPoll, request: Request, response: Response):
+    _qr_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    token, secret = request.session.get("crm_qr_token"), request.session.get("crm_qr_browser")
+    if not isinstance(token, str) or not isinstance(secret, str) or not secrets.compare_digest(token, payload.token):
+        return {"status": "expired"}
+    status, device = await poll_challenge(async_session_maker, token, secret, get_settings().admin_telegram_ids)
+    if device:
+        target = "/admin/" if request.session.get("crm_qr_target") == "admin" else "/crm"
+        # Replace a prior password/Telegram identity. Nothing in the QR URL
+        # grants access; only this browser cookie receives the new credential.
+        request.session.clear()
+        request.session.update(crm_qr_device=device, crm_csrf=secrets.token_urlsafe(32))
+        return {"status": status, "target": target}
+    return {"status": status}
+
+
+@router.post("/api/auth/logout")
+async def qr_logout(request: Request, identity: Identity):
+    token = request.session.get("crm_qr_device")
+    if isinstance(token, str) and identity.get("qr_device"):
+        await revoke_device(async_session_maker, owner_id=identity["id"], token=token)
+    request.session.clear()
+    return {"ok": True}
+
+
+@router.get("/api/auth/devices")
+async def qr_devices(identity: Identity):
+    require_owner(identity)
+    if type(identity.get("id")) is not int:
+        return {"devices": []}
+    async with async_session_maker() as session:
+        rows = (await session.scalars(select(CRMTrustedSession).where(
+            CRMTrustedSession.telegram_user_id == identity["id"],
+            CRMTrustedSession.revoked_at.is_(None), CRMTrustedSession.expires_at > datetime.now(UTC),
+        ).order_by(CRMTrustedSession.created_at.desc()))).all()
+    return {"devices": [{"id": row.id, "label": row.device_label, "created_at": row.created_at,
+                          "expires_at": row.expires_at, "current": row.id == identity.get("qr_device")}
+                         for row in rows]}
+
+
+@router.post("/api/auth/devices/{device_id}/revoke")
+async def qr_revoke(device_id: UUID, identity: Identity, request: Request):
+    require_owner(identity)
+    if type(identity.get("id")) is not int:
+        raise HTTPException(403, "Войдите через Telegram для управления своими устройствами.")
+    count = await revoke_device(async_session_maker, owner_id=identity["id"], device_id=str(device_id))
+    if identity.get("qr_device") == str(device_id):
+        request.session.clear()
+    return {"revoked": bool(count), "current": identity.get("qr_device") == str(device_id)}
+
+
 @router.get("/entry/{ticket}", include_in_schema=False)
 async def crm_telegram_entry_confirmation():
     """Show the same inert confirmation page for any ticket."""
@@ -164,6 +289,7 @@ async def crm_telegram_entry(ticket: str, request: Request, view: Literal["payme
         return _crm_entry_page("Ссылка устарела. Вернитесь в бот и откройте Mini CRM заново через /admin.")
     request.session.pop("admin_authenticated", None)
     request.session.pop("admin_login_at", None)
+    request.session.pop("crm_qr_device", None)
     request.session["crm_telegram_id"] = telegram_id
     request.session["crm_telegram_issued"] = int(datetime.now(UTC).timestamp())
     request.session["crm_csrf"] = secrets.token_urlsafe(32)
@@ -184,7 +310,7 @@ async def crm_page():
 
 @router.get("/static/{filename}", include_in_schema=False)
 async def crm_asset(filename: str):
-    if filename not in {"crm.css", "crm.js"}:
+    if filename not in {"crm.css", "crm.js", "crm-login.js"}:
         raise HTTPException(404)
     return FileResponse(STATIC / filename, headers={"Cache-Control": "no-store"})
 
@@ -1134,6 +1260,8 @@ async def settings(identity: Identity):
         result["availability"] = await product_modes(session)
         if identity.get("owner"):
             result["seasonal_looks"] = [{**theme.model_dump(mode="json"), "available_now": theme.available_on()} for theme in (await seasonal_catalog(session)).values()]
+    if identity.get("owner") and type(identity.get("id")) is int:
+        result["trusted_devices"] = (await qr_devices(identity))["devices"]
     config = get_settings()
     result["services"] = {
         "portmone": PaymentService(config).portmone_ready,

@@ -12,6 +12,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Header, HTTPException, Request
 
 from app.config import get_settings
+from app.crm.qr_login import verify_device
+from app.database.session import async_session_maker
 from app.miniapp.auth import current_user
 
 
@@ -140,6 +142,20 @@ def _crm_session_identity(request: Request, settings) -> dict[str, Any] | None:
     }
 
 
+async def qr_session_identity(request: Request, settings, factory=None) -> dict[str, Any] | None:
+    token = request.session.get("crm_qr_device")
+    if not token:
+        return None
+    row = await verify_device(factory or async_session_maker, token, settings.admin_telegram_ids)
+    if row is None:
+        request.session.pop("crm_qr_device", None)
+        request.session.pop("crm_csrf", None)
+        return None
+    return {"id": row.telegram_user_id, "actor": f"telegram:{row.telegram_user_id}",
+            "first_name": "Владелец", "owner": True, "qr_device": row.id}
+
+
+
 def _require_crm_csrf(request: Request) -> None:
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
@@ -172,6 +188,10 @@ async def crm_identity(
     VIP usernames are never sufficient to access sensitive CRM data.
     """
     settings = get_settings()
+    qr_identity = await qr_session_identity(request, settings)
+    if qr_identity is not None:
+        _require_crm_csrf(request)
+        return qr_identity
     admin_issued = request.session.get("admin_login_at")
     if (
         request.session.get("admin_authenticated") is True
