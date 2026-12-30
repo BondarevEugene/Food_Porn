@@ -23,7 +23,9 @@ from app.crm.omni_management import router as omni_management_router
 from app.crm.omni_marketing import router as omni_marketing_router
 from app.crm.omni_order_economics import router as omni_order_economics_router
 from app.crm.omni_order_quality import router as omni_order_quality_router
+from app.crm.qr_login import revoke_device
 from app.crm.router import router as crm_router
+from app.crm.security import qr_session_identity
 from app.crm.service import load_runtime_settings
 from app.database.models import AppSetting, Customer, Menu, WallpaperOrder
 from app.database.session import async_session_maker, engine
@@ -66,10 +68,16 @@ class AdminAuth(AuthenticationBackend):
         return False
 
     async def logout(self, request) -> bool:
+        identity = await qr_session_identity(request, get_settings(), async_session_maker)
+        if identity:
+            await revoke_device(async_session_maker, owner_id=identity["id"],
+                                token=request.session.get("crm_qr_device"))
         request.session.clear()
         return True
 
     async def authenticate(self, request) -> bool:
+        if await qr_session_identity(request, get_settings(), async_session_maker):
+            return True
         issued = request.session.get("admin_login_at")
         return (
             request.session.get("admin_authenticated") is True
@@ -224,9 +232,9 @@ app.add_middleware(
     secret_key=SESSION_SECRET,
     same_site="lax",
     https_only=settings.app_env == "production",
-    # Telegram-signed Mini CRM session lasts seven days; password admin
-    # sessions still expire after eight hours in AdminAuth.authenticate.
-    max_age=7 * 24 * 3600,
+    # QR trusted sessions are server-revocable and have a fixed 30-day expiry;
+    # legacy Telegram and password sessions keep their shorter server TTLs.
+    max_age=30 * 24 * 3600,
 )
 app.include_router(crm_router)
 app.include_router(omni_finance_router)

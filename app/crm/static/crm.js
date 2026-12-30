@@ -440,7 +440,10 @@
       </div><p>Администратор: ∞ Без ограничений</p>${state.owner?'<div class="form-footer"><button class="primary">Сохранить лимиты</button></div>':''}</form></div></section>`+
       (state.owner?`<section class="panel"><div class="panel-head"><div><h2>🎭 Сезонные образы</h2><p>12 основных образов доступны всегда. Тематические видны только при включении и в назначенный период. Уже выбранные образы в заказах не меняются.</p></div></div>
       ${(data.seasonal_looks||[]).map(row=>`<details class="panel"><summary>${esc(row.title_ru)} · ${row.available_now?'Доступен сейчас':row.enabled?'Вне периода':'Выключен'} · ${esc(seasonalPeriod(row))}</summary>${seasonalLookForm(row)}</details>`).join('')}
-      <details class="panel"><summary>➕ Добавить тематический образ</summary>${seasonalLookForm()}</details></section>`:'');
+      <details class="panel"><summary>➕ Добавить тематический образ</summary>${seasonalLookForm()}</details></section>`:'')+
+      (state.owner?`<section class="panel"><div class="panel-head"><div><h2>🔐 Доверенные устройства</h2><p>QR-сессии твоего Telegram-аккаунта. Потерянный компьютер можно отключить.</p></div></div><div class="panel-body">
+      ${(data.trusted_devices||[]).length?(data.trusted_devices||[]).map(row=>`<div class="actions"><span>${esc(row.label)} · до ${esc(date(row.expires_at))}${row.current?' · это устройство':''}</span><button class="secondary small" data-action="revoke-device" data-id="${esc(row.id)}">Закрыть сессию</button></div>`).join(''):'<p>Нет активных QR-сессий.</p>'}
+      <p class="field-help">Если компьютер недоступен, команда /crm_logout_all в личном чате с ботом закроет все твои QR-сессии.</p></div></section>`:'');
   }
   function audit(data){return heading('Кто и когда изменил настройки, расходы и доступ.')+`<section class="panel">${table(['Время','Пользователь','Действие','Детали'],data.items.map(row=>`<tr><td>${esc(new Date(row.date).toLocaleString('ru-RU'))}</td><td>${esc(row.actor)}</td><td>${esc(row.action)}</td><td class="details">${esc(JSON.stringify(row.details))}</td></tr>`))}${pager(data)}</section>`;}
   const storageBytes = value => value == null ? 'Нет данных' :
@@ -914,7 +917,7 @@
       else data=await get('/'+(state.tab==='audit'?'audit':state.tab)+'?'+query);
       if(version!==state.version)return;state.data=data;content.innerHTML=({dashboard,customers,orders,recovery:orderRecovery,finance,products,ads:advertising,storage,system:systemStatus,settings,audit,legend}[state.tab])(data);
       if(state.tab==='storage')syncLocalSelection();
-    }catch(error){if(version!==state.version)return;content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Рабочее пространство недоступно</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><button class="secondary" data-action="refresh" style="margin-left:10px">Повторить</button></div>`;}
+    }catch(error){if(version!==state.version)return;content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Рабочее пространство недоступно</h1><p>${esc(error.message)}</p><a class="button primary" href="/crm/login">🔐 Войти через Telegram QR</a> <a class="button secondary" href="/admin/login">Пароль</a><button class="secondary" data-action="refresh" style="margin-left:10px">Повторить</button></div>`;}
   }
   function legend(data){
     const items=data.items||[];
@@ -946,6 +949,13 @@
     const action=el.dataset.action;
     if(state.tab==='ads')state.adsAdvanced=!!content.querySelector('.ads-advanced')?.open;
     try{
+      if(action==='logout'){await write('/auth/logout','POST',{});location.replace('/crm/login');return;}
+      if(action==='revoke-device'){
+        if(!confirm('Закрыть сессию на этом устройстве?'))return;
+        const result=await write('/auth/devices/'+encodeURIComponent(el.dataset.id)+'/revoke','POST',{});
+        if(result.current){location.replace('/crm/login');return;}
+        toast('Сессия закрыта');await render();return;
+      }
       if(action==='refresh'){await render();return;}
       if(action==='recovery-filter' && ['payments','menu'].includes(el.dataset.key)){
         state.recovery=el.dataset.key;state.page=1;await render();return;
@@ -1293,5 +1303,5 @@
       closeDialog();toast('Сохранено');await render();
     }catch(error){toast(error.message,true);}finally{if(submit)submit.disabled=false;}
   });
-  (async()=>{try{const info=await get('/session');state.csrf=info.csrf;state.owner=info.owner;const entry=location.hash.match(/^#recovery-(payments|menu)$/);if(state.owner&&entry){state.tab='recovery';state.recovery=entry[1];}if(!state.owner){document.querySelectorAll('[data-nav]').forEach(el=>{if(el.dataset.nav!=='dashboard')el.hidden=true;});}document.querySelector('#profile-name').textContent=info.name;document.querySelector('.avatar').textContent=(info.name||'A').slice(0,1);await render();}catch(error){document.querySelector('#profile-name').textContent='Нет доступа';content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Откройте CRM из бота</h1><p>${esc(error.message)}</p><a class="button primary" href="/admin/login">Войти через веб-админку</a><p class="field-help" style="margin-top:18px">В боте: /start → Mini CRM. Кнопка доступна администраторам и настроенным VIP-пользователям.</p></div>`;}})();
+  (async()=>{try{const info=await get('/session');state.csrf=info.csrf;state.owner=info.owner;const entry=location.hash.match(/^#recovery-(payments|menu)$/);if(state.owner&&entry){state.tab='recovery';state.recovery=entry[1];}if(!state.owner){document.querySelectorAll('[data-nav]').forEach(el=>{if(el.dataset.nav!=='dashboard')el.hidden=true;});}document.querySelector('#profile-name').textContent=info.name;document.querySelector('#logout-button').hidden=false;document.querySelector('.avatar').textContent=(info.name||'A').slice(0,1);await render();}catch(error){document.querySelector('#profile-name').textContent='Нет доступа';content.innerHTML=`<div class="auth-screen"><p class="eyebrow">FOOD_PORN / ДОСТУП</p><h1>Откройте CRM из бота</h1><p>${esc(error.message)}</p><a class="button primary" href="/crm/login">🔐 Войти через Telegram QR</a> <a class="button secondary" href="/admin/login">Пароль</a><p class="field-help" style="margin-top:18px">В боте: /start → Mini CRM. Кнопка доступна администраторам и настроенным VIP-пользователям.</p></div>`;}})();
 })();

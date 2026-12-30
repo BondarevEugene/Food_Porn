@@ -74,7 +74,7 @@ async def crm(tmp_path, monkeypatch):
         admin_password=SecretStr("password-for-test"),
     )
     monkeypatch.setattr(login_tickets, "get_settings", lambda: settings)
-    for module in (router, api, start, admin):
+    for module in (router, api, start, admin, security, webadmin):
         monkeypatch.setattr(module, "async_session_maker", factory)
     for module in (router, security, service, api, start, admin, webadmin, auth):
         monkeypatch.setattr(module, "get_settings", lambda: settings)
@@ -2574,3 +2574,130 @@ async def test_admin_seasonal_looks_are_owner_only_and_persistent(crm):
     saved = next(row for row in rows if row["code"] == "s_spring")
     assert saved["starts_on"] == "2000-01-01" and saved["ends_on"] == "2000-01-02"
     assert not saved["available_now"] and not saved["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_qr_login_is_browser_bound_owner_only_and_revocable(crm, monkeypatch):
+    import base64
+    from datetime import timedelta
+
+    from app.crm.models import CRMQRChallenge, CRMTrustedSession
+    from app.crm.qr_login import decide_challenge, digest, verification_code
+
+    monkeypatch.setattr(router.ad_drafts, "live_bot_name", AsyncMock(return_value="ExampleOwnerBot"))
+    page = await crm.client.get("/crm/login")
+    assert page.status_code == 200 and "Получить QR-код" in page.text
+    assert (await crm.client.get("/crm/api/session")).status_code == 401
+    response = await crm.client.post("/crm/api/auth/qr/start", json={"remember": True, "target": "admin"})
+    assert response.status_code == 200
+    data = response.json()
+    token = data["token"]
+    assert data["link"] == f"https://t.me/ExampleOwnerBot?start=crmqr_{token}"
+    assert data["code"] == verification_code(token) and data["expires_in"] == 180
+    assert base64.b64decode(data["qr"].split(",", 1)[1]).startswith(b"\x89PNG")
+    async with crm.factory() as session:
+        challenge = await session.get(CRMQRChallenge, digest(token))
+        assert challenge and challenge.approved_by is None
+        assert await session.get(CRMQRChallenge, token) is None
+    assert (await crm.client.post("/crm/api/auth/qr/poll", json={"token": token})).json() == {"status": "pending"}
+    assert not await decide_challenge(crm.factory, token, 12, approve=True, owner_ids=(42,))
+    assert await decide_challenge(crm.factory, token, 42, approve=True, owner_ids=(42,))
+    assert not await decide_challenge(crm.factory, token, 42, approve=True, owner_ids=(42,))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test", trust_env=False) as other:
+        assert (await other.post("/crm/api/auth/qr/poll", json={"token": token})).json() == {"status": "expired"}
+        assert (await other.get("/crm/api/session")).status_code == 401
+    assert (await crm.client.post("/crm/api/auth/qr/poll", json={"token": token})).json() == {
+        "status": "approved", "target": "/admin/"}
+    assert (await crm.client.post("/crm/api/auth/qr/poll", json={"token": token})).json() == {"status": "expired"}
+    # No Telegram initData or password needed after refreshing/reopening browser.
+    info = (await crm.client.get("/crm/api/session")).json()
+    assert info["owner"] and info["actor"] == "telegram:42"
+    assert (await crm.client.get("/crm/api/customers")).status_code == 200
+    assert (await crm.client.get("/admin/", follow_redirects=False)).status_code == 200
+    devices = (await crm.client.get("/crm/api/auth/devices")).json()["devices"]
+    assert len(devices) == 1 and devices[0]["current"]
+    async with crm.factory() as session:
+        row = await session.get(CRMTrustedSession, devices[0]["id"])
+        assert row.expires_at - row.created_at == timedelta(days=30)
+        assert len(row.token_hash) == 64
+    assert (await crm.client.post(f"/crm/api/auth/devices/{devices[0]['id']}/revoke")).status_code == 403
+    out = await crm.client.post(f"/crm/api/auth/devices/{devices[0]['id']}/revoke",
+                                headers={"X-CSRF-Token": info["csrf"]})
+    assert out.json() == {"revoked": True, "current": True}
+    assert (await crm.client.get("/crm/api/session")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_qr_rejection_expiry_short_session_and_owner_removed(crm, monkeypatch):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from app.crm.models import CRMQRChallenge, CRMTrustedSession
+    from app.crm.qr_login import decide_challenge, digest
+
+    monkeypatch.setattr(router.ad_drafts, "live_bot_name", AsyncMock(return_value="ExampleOwnerBot"))
+    async def start(client, remember=False):
+        reply = await client.post("/crm/api/auth/qr/start", json={"remember": remember})
+        assert reply.status_code == 200
+        return reply.json()["token"]
+
+    # Reject cross-site attempts before generating a database challenge.
+    assert (await crm.client.post("/crm/api/auth/qr/start", json={}, headers={"Origin": "https://evil.example"})).status_code == 403
+    token = await start(crm.client)
+    assert await decide_challenge(crm.factory, token, 42, approve=False, owner_ids=(42,))
+    assert (await crm.client.post("/crm/api/auth/qr/poll", json={"token": token})).json() == {"status": "rejected"}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test", trust_env=False) as client:
+        token = await start(client)
+        async with crm.factory() as session:
+            await session.execute(update(CRMQRChallenge).where(CRMQRChallenge.token_hash == digest(token))
+                                  .values(expires_at=datetime.now(UTC) - timedelta(seconds=1)))
+            await session.commit()
+        assert not await decide_challenge(crm.factory, token, 42, approve=True, owner_ids=(42,))
+        assert (await client.post("/crm/api/auth/qr/poll", json={"token": token})).json() == {"status": "expired"}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test", trust_env=False) as client:
+        token = await start(client)
+        assert await decide_challenge(crm.factory, token, 42, approve=True, owner_ids=(42,))
+        assert (await client.post("/crm/api/auth/qr/poll", json={"token": token})).json()["status"] == "approved"
+        device = (await client.get("/crm/api/auth/devices")).json()["devices"][0]
+        async with crm.factory() as session:
+            row = await session.get(CRMTrustedSession, device["id"])
+            assert row.expires_at - row.created_at == timedelta(hours=8)
+        # Removing allowlisted ID also invalidates a signed browser cookie.
+        crm.settings.admin_telegram_ids = ()
+        assert (await client.get("/crm/api/session")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_qr_telegram_entry_demands_explicit_confirmation(crm, monkeypatch):
+    from app.crm.qr_login import create_challenge, pending_challenge, verification_code
+
+    token, _ = await create_challenge(crm.factory, label="Windows", remember=True)
+    message = SimpleNamespace(from_user=SimpleNamespace(id=42), chat=SimpleNamespace(type="private"),
+                              text=f"/start crmqr_{token}", answer=AsyncMock())
+    await admin.crm_qr_entry(message)
+    assert verification_code(token) in message.answer.await_args.args[0]
+    keyboard = message.answer.await_args.kwargs["reply_markup"]
+    assert keyboard.inline_keyboard[0][0].callback_data == f"crmqr:yes:{token}"
+    assert await pending_challenge(crm.factory, token) is not None
+    message.from_user.id = 12
+    await admin.crm_qr_entry(message)
+    assert "только владельцу" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_qr_approval_and_browser_claim_are_single_winner(crm):
+    import asyncio
+
+    from app.crm.qr_login import create_challenge, decide_challenge, poll_challenge
+
+    token, secret = await create_challenge(crm.factory, label="Windows", remember=True)
+    approvals = await asyncio.gather(
+        *(decide_challenge(crm.factory, token, 42, approve=True, owner_ids=(42,)) for _ in range(2))
+    )
+    assert approvals.count(True) == 1
+    results = await asyncio.gather(*(poll_challenge(crm.factory, token, secret, (42,)) for _ in range(2)))
+    assert [status for status, _ in results].count("approved") == 1
+    assert sum(device is not None for _, device in results) == 1
