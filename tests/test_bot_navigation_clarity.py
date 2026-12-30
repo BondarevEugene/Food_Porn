@@ -23,7 +23,7 @@ def _actions(markup):
 def test_main_menu_contains_three_products_and_orders_before_services():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="uk"))
     assert actions[:7] == [
-        "prod_food_porn", "home_examples", "prod_manifestation", "prod_little_legend", "home_orders", "home_prices", "home_services",
+        "prod_food_porn", "prod_manifestation", "prod_little_legend", "home_examples", "home_orders", "home_prices", "home_services",
     ]
     assert not any(action in actions for action in (
         "home_instruction", "home_faq", "home_support",
@@ -34,7 +34,7 @@ def test_main_menu_contains_three_products_and_orders_before_services():
 def test_main_menu_admin_entry_is_separate():
     actions = _actions(get_products_menu_keyboard(user_id=123, lang="en", is_admin=True))
     assert actions[:7] == [
-        "prod_food_porn", "home_examples", "prod_manifestation", "prod_little_legend", "home_orders", "home_prices", "home_services",
+        "prod_food_porn", "prod_manifestation", "prod_little_legend", "home_examples", "home_orders", "home_prices", "home_services",
     ]
     assert actions[-1] == "admin_home"
 
@@ -271,7 +271,7 @@ async def test_start_uses_selected_language_and_shows_one_storefront(monkeypatch
     assert args.args[0].path.name == "storefront-menu.jpg"
     assert "Завтрак как в ресторане" in args.kwargs["caption"]
     assert "PDF, рецепты и список покупок" in args.kwargs["caption"]
-    assert _actions(args.kwargs["reply_markup"])[:2] == ["prod_food_porn", "home_examples"]
+    assert _actions(args.kwargs["reply_markup"])[:2] == ["prod_food_porn", "prod_manifestation"]
     state.update_data.assert_awaited_once_with(ui_lang="ru", lang_selected=True)
 
 
@@ -324,7 +324,7 @@ async def test_storefront_falls_back_to_text_if_hero_is_rejected(monkeypatch):
     ))
     await start._send_storefront(message, SimpleNamespace(id=1), "ru")
     assert "Завтрак как в ресторане" in message.answer.await_args.args[0]
-    assert _actions(message.answer.await_args.kwargs["reply_markup"])[:2] == ["prod_food_porn", "home_examples"]
+    assert _actions(message.answer.await_args.kwargs["reply_markup"])[:2] == ["prod_food_porn", "prod_manifestation"]
 
 
 async def test_storefront_respects_disabled_menu_and_keeps_other_products(monkeypatch):
@@ -337,4 +337,4 @@ async def test_storefront_respects_disabled_menu_and_keeps_other_products(monkey
     await start._send_storefront(message, SimpleNamespace(id=1), "en")
     message.answer_photo.assert_not_awaited()
     assert "a collage" in message.answer.await_args.args[0]
-    assert "storybook" in message.answer.await_args.kwargs["reply_markup"].inline_keyboard[2][0].text.lower()
+    assert "storybook" in message.answer.await_args.kwargs["reply_markup"].inline_keyboard[1][0].text.lower()

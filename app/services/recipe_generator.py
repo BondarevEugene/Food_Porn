@@ -26,6 +26,7 @@ from openai import AsyncOpenAI
 from app.config import Settings
 from app.database.session import async_session_maker
 from app.services.cost_tracker import log_openai_response
+from app.services.kids_menu import kids_recipe_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -101,27 +102,34 @@ class RecipeGeneratorService:
         *,
         user_id: int = 0,
         order_id: str | int | None = None,
+        kids: bool = False,
     ) -> dict[str, Any]:
         """Keep usable results and repair only missing recipes once."""
         titles = list(dict.fromkeys(dishes))
         if not titles:
             return {}
         result: dict[str, Any] = {}
+        child_option = {"kids": True} if kids else {}
+
+        def valid(raw, requested):
+            parsed = _valid_details(raw, requested)
+            return {k: v for k, v in parsed.items() if not kids or kids_recipe_allowed(v)}
+
         try:
-            raw = await self._request_batch(titles, language, user_id, order_id)
+            raw = await self._request_batch(titles, language, user_id, order_id, **child_option)
         except (json.JSONDecodeError, TypeError):
             raw = {}
         except Exception:
             logger.warning("Recipe provider batch failed; checking configured fallback")
             raw = None
-        result.update(_valid_details(raw, titles))
+        result.update(valid(raw, titles))
         missing = [title for title in titles if title not in result]
         if missing:
             logger.warning("Recipe batch validation incomplete: requested=%s valid=%s missing=%s", len(titles), len(result), len(missing))
         if missing and raw is not None:
             try:
-                retry = await self._request_batch(missing, language, user_id, order_id, repair=True)
-                result.update(_valid_details(retry, missing))
+                retry = await self._request_batch(missing, language, user_id, order_id, repair=True, **child_option)
+                result.update(valid(retry, missing))
             except Exception:
                 logger.warning("Bounded recipe repair failed; checking configured fallback")
 
@@ -130,7 +138,7 @@ class RecipeGeneratorService:
             if title in result:
                 continue
             recovered = await self._fallback_recipe(title)
-            if recovered is not None:
+            if recovered is not None and (not kids or kids_recipe_allowed(recovered)):
                 result[title] = recovered
             else:
                 remaining.append(title)
@@ -140,7 +148,7 @@ class RecipeGeneratorService:
 
     async def _request_batch(
         self, dishes: list[str], language: str, user_id: int, order_id: str | int | None,
-        *, repair: bool = False,
+        *, repair: bool = False, kids: bool = False,
     ) -> Any:
         prompt = (
             f"You are a professional chef and recipe developer.\n"
@@ -163,6 +171,11 @@ class RecipeGeneratorService:
             f'        "allergens": [], "substitutions": []\n    }}\n}}}}'
         )
 
+        if kids:
+            prompt += ("\nThis is a family recipe for a child menu. Never include alcohol, coffee, tea, "
+                       "caffeinated drinks, energy drinks or alcoholic sauces in ingredients, substitutions "
+                       "or instructions. Do not mention them as optional alternatives. "
+                       "Use ordinary child-menu drinks and make cooking instructions for a supervising adult.")
         if repair:
             prompt += (
                 "\nRepair batch: these are the only missing dishes. Include every listed dish "

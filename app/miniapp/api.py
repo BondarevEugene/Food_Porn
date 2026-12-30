@@ -1547,7 +1547,7 @@ async def create_menu(
         except Exception:
             await repo.set_status(menu.id, MenuStatus.FAILED, "Incomplete upload")
             raise
-    await pipeline.submit(menu.id, user["id"])
+    await pipeline.submit(menu.id, user["id"], pending_only=True)
     return {"id": menu.id, "status": "queued"}
 
 

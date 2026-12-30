@@ -68,10 +68,15 @@ from app.services import managed_menu_steps, managed_presentation
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.kids_menu import (
     THEMES,
+    KidsMenuContentError,
     clean_display_name,
+    kids_content_message,
+    kids_input_example,
     kids_photo_fields_empty,
     kids_text,
     kids_theme,
+    validate_kids_item,
+    validate_kids_items,
 )
 from app.services.menu_delivery import (
     MenuDeliveryUnavailable,
@@ -666,7 +671,22 @@ def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     language = getattr(language, "value", language) or "ru"
     count = sum(item.title != "—" for item in menu.items)
     is_kids = bool(kids_theme(menu))
+    editable = menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not getattr(menu, "is_paid", False)
     can_generate = _kids_ready(menu)
+    if not editable:
+        builder.button(text=text_for(language, "🔄 Оновити стан", "🔄 Обновить статус", "🔄 Refresh status"),
+                       callback_data=MenuAction(action="view", menu_id=menu.id))
+        if getattr(menu, "is_paid", False) and menu.status in (
+            MenuStatus.PAID, MenuStatus.PARTIAL_SUCCESS, MenuStatus.FAILED,
+        ):
+            builder.button(text=text_for(language, "📩 Отримати файли", "📩 Получить готовые файлы", "📩 Get your files"),
+                           callback_data=MenuAction(action="resend", menu_id=menu.id))
+        builder.button(text=text_for(language, "📦 Мої замовлення", "📦 Мои заказы", "📦 My orders"),
+                       callback_data="orders_menus")
+        builder.button(text=text_for(language, "🏠 До початку", "🏠 В начало", "🏠 Home"),
+                       callback_data="back_to_products")
+        builder.adjust(1)
+        return builder.as_markup()
     if not count:
         if not is_kids and getattr(menu, "managed_dish_entry", None) == "cuisine" and not getattr(menu, "is_paid", False):
             builder.button(text=text_for(language, "🌍 Обрати кухню", "🌍 Выбрать кухню", "🌍 Choose a cuisine"),
@@ -907,6 +927,10 @@ async def show_menu_edit_options(
     if not _owned_by(menu, callback.from_user.id):
         await callback.answer("Сет не найден.", show_alert=True)
         return
+    if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED) or menu.is_paid:
+        await callback.answer(text_for(menu.customer.language, "Замовлення вже обробляється.",
+                                       "Заказ уже обрабатывается.", "Order is already being processed."), show_alert=True)
+        return
     builder = InlineKeyboardBuilder()
     if kids_theme(menu):
         if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
@@ -925,9 +949,9 @@ async def show_menu_edit_options(
                                       reply_markup=builder.as_markup())
         return
     for label, action in (
-        ("✍️ Ввести список блюд", "bulk_items"),
+        ("✍️ Изменить список блюд", "bulk_items"),
         ("🌍 Выбрать кухню мира", "choose_cuisine"),
-        ("📝 Редактировать меню", "edit_plan"),
+        ("📝 По категориям", "pick_category"),
         ("🖼️ Заменить обложку" if menu.cover_photo_path else "🖼️ Добавить обложку", "req_cover"),
         ("📖 Заменить разворот" if menu.spread_photo_path else "📖 Добавить разворот", "req_spread"),
     ):
@@ -1396,6 +1420,9 @@ async def choose_cuisine(
     if not _owned_by(menu, callback.from_user.id):
         await callback.answer("Сет не найден.", show_alert=True)
         return
+    if kids_theme(menu):
+        await callback.answer(kids_content_message(menu.customer.language), show_alert=True)
+        return
     if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED):
         await callback.answer("Готовый заказ нельзя изменять.", show_alert=True)
         return
@@ -1440,6 +1467,9 @@ async def apply_cuisine(
         menu = await repo.get(callback_data.menu_id, full=True)
         if not _owned_by(menu, callback.from_user.id):
             await callback.answer("Сет не найден.", show_alert=True)
+            return
+        if kids_theme(menu):
+            await callback.answer(kids_content_message(menu.customer.language), show_alert=True)
             return
         if menu.status not in (MenuStatus.DRAFT, MenuStatus.FAILED):
             await callback.answer("Готовый заказ нельзя изменять.", show_alert=True)
@@ -1501,6 +1531,17 @@ async def prompt_menu_plan(
         ui_lang=language,
         selected_category=(callback_data.category if callback_data.action == "edit_category" else None),
     )
+    if kids_theme(menu) and callback_data.action != "edit_category":
+        await callback.message.edit_text(
+            kids_input_example(language),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=text_for(language, "До замовлення", "К заказу", "Back to order"),
+                                      callback_data=MenuAction(action="view", menu_id=menu.id).pack())],
+            ]),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+        return
     await callback.message.edit_text(
         (text_for(
             language,
@@ -1570,6 +1611,13 @@ async def receive_dish_list(
                 "This order can no longer be edited.",
             ))
             return
+        if kids_theme(menu):
+            try:
+                for entry in entries:
+                    validate_kids_item(entry.title, selected_category or entry.category)
+            except KidsMenuContentError:
+                await message.answer(kids_content_message(language))
+                return
         if selected_category:
             try:
                 category = ItemCategory(selected_category)
@@ -1789,6 +1837,12 @@ async def confirm_generation(
         if menu.status == MenuStatus.COMPLETED:
             await callback.answer("Сет уже успешно завершен.", show_alert=True)
             return
+        if kids_theme(menu):
+            try:
+                validate_kids_items(menu.items)
+            except KidsMenuContentError:
+                await callback.answer(kids_content_message(menu.customer.language), show_alert=True)
+                return
         blocked_role = rejected_portrait_role(menu)
         if blocked_role:
             note, label = rejected_portrait_copy(menu.customer.language, blocked_role)
@@ -1891,7 +1945,7 @@ async def confirm_generation(
             )
         await repo.set_status(menu.id, MenuStatus.QUEUED)
 
-    await pipeline.submit(menu.id, callback.from_user.id)
+    await pipeline.submit(menu.id, callback.from_user.id, pending_only=True)
     await state.clear()
     await callback.answer("Отправлено в обработку")
     await callback.message.edit_text(

@@ -1100,7 +1100,7 @@ async def test_crm_menu_retry_keeps_order_and_rejects_active_leases(crm, monkeyp
     assert details["actions"] == {"retry": True, "resend": False}
     response = await crm.client.post(route+"/action", headers=signed(), json=payload)
     assert response.json() == {"result": "queued"}
-    pipeline.retry.assert_awaited_once_with(4, 10)
+    pipeline.retry.assert_awaited_once_with(4, 10, pending_only=True)
     assert (await crm.client.post(route+"/action", headers=signed(), json=payload)).status_code == 409
     assert pipeline.retry.await_count == 1
     bot.send_media_group.assert_not_awaited()

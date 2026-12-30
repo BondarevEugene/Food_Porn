@@ -26,6 +26,7 @@ class MenuProcessingLease:
         self.session_factory = session_factory
         self.menu_id = menu_id
         self.token = uuid4().hex
+        self.require_pending = False
         self._heartbeat_task: asyncio.Task | None = None
         self._owner_task: asyncio.Task | None = None
 
@@ -42,10 +43,15 @@ class MenuProcessingLease:
                     ),
                 )
                 .values(
+                    # Fence dispatch before any provider calls. A crash after
+                    # acquisition is deliberately not automatically replayed.
+                    dispatch_pending=False,
                     processing_token=self.token,
                     processing_lease_until=func.now() + timedelta(seconds=LEASE_SECONDS),
                 )
             )
+            if self.require_pending:
+                stmt = stmt.where(Menu.status == MenuStatus.QUEUED, Menu.dispatch_pending.is_(True))
             result = await session.execute(stmt)
             await session.commit()
             return result.rowcount == 1

@@ -82,7 +82,7 @@ async def test_consent_is_explicit_stale_buttons_fail_and_approval_queues_once(t
     cb = await request()
     await click(cb)
     await click(cb)
-    pipeline.submit.assert_awaited_once_with(mid, uid)
+    pipeline.submit.assert_awaited_once_with(mid, uid, pending_only=True)
     async with factory() as s:
         repo = MenuRepository(s)
         m = await repo.get(mid)

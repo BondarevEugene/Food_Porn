@@ -24,6 +24,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -127,6 +128,7 @@ class Menu(TimestampMixin, Base):
     cover_telegram_file_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     spread_telegram_file_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     portrait_ai_consent: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    dispatch_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     processing_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     processing_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

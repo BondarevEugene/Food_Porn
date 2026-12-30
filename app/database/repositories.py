@@ -38,7 +38,7 @@ from app.database.models import (
     WallpaperSceneVersion,
     WayForPayPayment,
 )
-from app.services.kids_menu import THEMES, clean_display_name, kids_theme
+from app.services.kids_menu import THEMES, clean_display_name, kids_theme, validate_kids_item
 from app.services.menu_format import MENU_FORMATS
 from app.services.menu_photo_consent import menu_photo_fingerprint
 
@@ -232,6 +232,9 @@ class MenuRepository:
         else:
             cat_enum = category
 
+        menu = await self.get(menu_id)
+        if menu is not None and kids_theme(menu) and not skipped:
+            validate_kids_item(normalized_title, cat_enum)
         item = MenuItem(
             menu_id=menu_id,
             category=cat_enum,
@@ -255,6 +258,10 @@ class MenuRepository:
         category: ItemCategory,
         titles: list[str],
     ) -> None:
+        menu = await self.get(menu_id)
+        if menu is not None and kids_theme(menu):
+            for title in titles:
+                validate_kids_item(title, category)
         await self.session.execute(
             delete(MenuItem).where(MenuItem.menu_id == menu_id, MenuItem.category == category)
         )
@@ -333,6 +340,10 @@ class MenuRepository:
         entries: list[tuple[str, str, ItemCategory]],
     ) -> None:
         """Replace the complete breakfast/lunch/dinner plan atomically."""
+        menu = await self.get(menu_id)
+        if menu is not None and kids_theme(menu):
+            for _, title, category in entries:
+                validate_kids_item(title, category)
         await self.session.execute(delete(MenuItem).where(MenuItem.menu_id == menu_id))
         self.session.add_all(
             MenuItem(
@@ -384,6 +395,12 @@ class MenuRepository:
         menu = await self.get(menu_id)
         if menu is None:
             raise LookupError(f"Menu {menu_id} not found")
+        # Only an explicitly approved new/retry attempt is recoverable.
+        # Once a worker claims it, it is not replayed automatically.
+        if status == MenuStatus.QUEUED and menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED):
+            menu.dispatch_pending = True
+        elif status != MenuStatus.QUEUED:
+            menu.dispatch_pending = False
         menu.status = status
         menu.error_message = error_message
         await self._commit()

@@ -15,3 +15,28 @@ food_porn_codebase.txt
 
 _backups/
 .env.backup_*
+
+# Runtime/customer artifacts are not source. Existing tracked artifacts need a
+# separately approved cleanup; ignores alone do not remove historical blobs.
+venv/
+storage/*
+!storage/demo/
+!storage/uploads/
+!storage/generated/
+!storage/cache/
+storage/demo/*
+!storage/demo/cover.jpg
+!storage/demo/spread.jpg
+!storage/demo/placeholder.jpg
+!storage/demo/item_[0-9].jpg
+!storage/demo/item_[0-9][0-9].jpg
+!storage/uploads/.gitkeep
+!storage/generated/.gitkeep
+!storage/cache/.gitkeep
+*.sqlite
+*.sqlite3
+*.db
+*.agekey
+*.pem
+*.p12
+*.pfx

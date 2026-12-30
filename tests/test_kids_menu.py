@@ -73,7 +73,7 @@ async def test_kids_flow_names_the_menu_and_never_requests_or_stores_photos(tmp_
     confirm = flow.MenuAction.unpack(answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data)
     pipeline = SimpleNamespace(settings=enabled, submit=AsyncMock())
     await flow.confirm_generation(callback(uid), confirm, state, factory, pipeline)
-    pipeline.submit.assert_awaited_once_with(mid, uid)
+    pipeline.submit.assert_awaited_once_with(mid, uid, pending_only=True)
     async with factory() as session:
         result = await MenuRepository(session).get(mid)
         assert result.status == MenuStatus.QUEUED
@@ -89,15 +89,15 @@ def test_all_seven_themes_have_original_art(theme):
 
 
 @pytest.mark.parametrize("theme,fmt,count,aspect", [
-    ("kids_space", "a3", 2, 426 / 303),
-    ("kids_lab", "a4", 2, 210 / 297),
-    ("kids_mage", "mobile", 3, 9 / 16),
+    ("kids_space", "a3", 1, 426 / 303),
+    ("kids_lab", "a4", 1, 210 / 297),
+    ("kids_mage", "mobile", 2, 9 / 16),
 ])
 def test_renders_only_selected_pdf_without_portraits(tmp_path, theme, fmt, count, aspect):
     path = tmp_path / "food.jpg"
     Image.new("RGB", (950, 760), (190, 120, 80)).save(path)
     items = [
-        SimpleNamespace(id=i, title=f"Блюдо {i}", meal_slot=None, position=i, image_path=str(path),
+        SimpleNamespace(id=i, title="Яблочный сок" if i == 5 else f"Блюдо {i}", meal_slot=None, position=i, image_path=str(path),
                         category=ItemCategory.DRINK if i == 5 else ItemCategory.MAIN)
         for i in range(1, 6)
     ]
@@ -137,3 +137,95 @@ async def test_worker_preflight_does_not_restore_detect_or_transmit_kids_portrai
     with pytest.raises(ValueError, match="do not accept personal photos"):
         await menu_pipeline.MenuPipeline._prepare_menu_inputs(worker, menu, object())
     restore.assert_not_awaited()
+
+
+@pytest.mark.parametrize("lang", ["uk", "ru", "en"])
+def test_child_example_has_six_safe_items(lang):
+    from app.services.kids_menu import kids_input_example, validate_kids_item
+    from app.services.menu_wizard import parse_menu_plan
+
+    text = kids_input_example(lang).split("<pre>")[1].split("</pre>")[0]
+    entries = parse_menu_plan(text, language=lang)
+    assert len(entries) == 6
+    for entry in entries:
+        validate_kids_item(entry.title, entry.category)
+
+
+@pytest.mark.parametrize("title", ["Кава", "Кофе", "Red wine", "Червоне вино",
+                                  "Пиво", "Енергетик", "espresso", "чай", "водка"])
+@pytest.mark.parametrize("category", [ItemCategory.MAIN, ItemCategory.DRINK])
+def test_child_filter_is_not_bypassed_by_category(title, category):
+    from app.services.kids_menu import KidsMenuContentError, validate_kids_item
+
+    with pytest.raises(KidsMenuContentError):
+        validate_kids_item(title, category)
+
+
+@pytest.mark.asyncio
+async def test_unsafe_child_replacement_keeps_original_dishes(tmp_path):
+    from app.services.kids_menu import KidsMenuContentError
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'policy.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        customer = Customer(telegram_user_id=88, name="Parent", phone="+380000000000",
+                            language=Language.RU, country="UA", city="Kyiv")
+        session.add(customer)
+        await session.commit()
+        repo = MenuRepository(session)
+        child = await repo.create(customer, meal_period="full_day", visual_style="kids_race")
+        child_id = child.id
+        await repo.add_item(menu_id=child_id, category=ItemCategory.MAIN, position=1, title="Омлет")
+        with pytest.raises(KidsMenuContentError):
+            await repo.replace_menu_plan(menu_id=child_id, entries=[("dinner", "Вино", ItemCategory.MAIN)])
+        with pytest.raises(KidsMenuContentError):
+            await repo.replace_category_items(menu_id=child_id, category=ItemCategory.DRINK, titles=["Кофе"])
+        assert [i.title for i in (await repo.get(child_id, full=True)).items] == ["Омлет"]
+        adult = await repo.create(customer)
+        await repo.add_item(menu_id=adult.id, category=ItemCategory.DRINK, position=1, title="Вино")
+    await engine.dispose()
+
+
+def test_six_dishes_fit_one_a3_page(tmp_path):
+    path = tmp_path / "food.jpg"
+    Image.new("RGB", (600, 600), (210, 150, 70)).save(path)
+    menu = SimpleNamespace(
+        id=99, meal_period="full_day", visual_style="kids_race", output_format="a3",
+        cover_photo_path=None, spread_photo_path=None, kids_display_name="Мика",
+        items=[SimpleNamespace(id=i, title=t, category=cat, position=i, image_path=str(path),
+                              meal_slot=None) for i, (t, cat) in enumerate([
+            ("Омлет", ItemCategory.MAIN), ("Борщ", ItemCategory.SOUP),
+            ("Картофель", ItemCategory.MAIN), ("Котлеты", ItemCategory.MAIN),
+            ("Какао", ItemCategory.DRINK), ("Яблочный сок", ItemCategory.DRINK),
+        ], 1)], customer=SimpleNamespace(language="ru", name="Parent"),
+    )
+    pdf = BookletRenderer(tmp_path).render(menu_render_snapshot(menu)).print_pdf
+    assert len(PdfReader(pdf).pages) == 1
+
+
+def test_child_recipe_guard_catches_explicit_alcohol_in_cached_details():
+    from app.services.kids_menu import kids_recipe_allowed
+
+    assert kids_recipe_allowed({"ingredients": ["Курица", "Картофель", "Вода"], "recipe": "Тушить до готовности"})
+    assert not kids_recipe_allowed({"ingredients": ["100 мл красного вина"], "recipe": "Тушить"})
+    assert not kids_recipe_allowed({"ingredients": ["Красное вино"], "recipe": "Тушить"})
+    assert not kids_recipe_allowed({"ingredients": ["Milk"], "substitutions": ["Coffee"]})
+
+
+def test_six_a3_food_images_are_prominent(tmp_path, monkeypatch):
+    from app.render import kids_menu as renderer
+
+    image = tmp_path / "food.jpg"
+    Image.new("RGB", (500, 500), "orange").save(image)
+    items = [SimpleNamespace(id=i, title=f"Блюдо {i}", category=ItemCategory.MAIN,
+                            position=i, image_path=image) for i in range(6)]
+    diameters = []
+    monkeypatch.setattr(renderer, "_food_disc", lambda page, source, center, diameter: diameters.append(diameter))
+    menu = SimpleNamespace(customer=SimpleNamespace(language="ru"), kids_display_name="Мика")
+    with Image.open(theme_art("kids_race")) as art:
+        with renderer._page(menu, (1600, 1132), items, art.convert("RGB"), "kids_race", 1, 1):
+            pass
+    assert len(diameters) == 6
+    assert min(diameters) >= 1600 * .185

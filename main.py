@@ -13,6 +13,7 @@ import logging
 import os
 import signal
 import socket
+import sys
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AsyncExitStack, contextmanager
 from types import FrameType
@@ -23,6 +24,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, MenuButtonCommands
+from fastapi.responses import JSONResponse
 
 from app.admin_app import app
 from app.admin_app import engine as admin_engine
@@ -51,6 +53,7 @@ from app.services.factory_alerts import FactoryAlertNotifier
 from app.services.factory_monitor import FactoryStorageMonitor
 from app.services.fleet_heartbeat import FleetHeartbeat
 from app.services.openai_costs import OpenAICostSynchronizer
+from app.services.runtime_readiness import RuntimeReadiness
 from app.services.scheduled_delivery import ScheduledDeliveryWorker
 from app.services.video_retention import VideoRetentionWorker
 from app.services.wayforpay_delivery import WayForPayDeliveryWorker
@@ -77,6 +80,16 @@ async def healthcheck() -> dict[str, str]:
     return {"status": "ok", "service": "food-porn"}
 
 
+@app.get("/ready", include_in_schema=False)
+async def readiness() -> JSONResponse:
+    checker = getattr(app.state, "readiness", None)
+    ok = checker is not None and await checker.ready(
+        getattr(app.state, "pipeline", None), getattr(app.state, "telegram_polling_task", None),
+    )
+    return JSONResponse({"status": "ready" if ok else "unavailable"},
+                        status_code=200 if ok else 503, headers={"Cache-Control": "no-store"})
+
+
 class ApplicationServer(uvicorn.Server):
     """Сигналами управляет bootstrap, а не отдельный HTTP-сервер."""
 
@@ -89,10 +102,19 @@ def configure_logging(log_level: str) -> None:
     level = getattr(logging, log_level.upper(), logging.INFO)
     if not isinstance(level, int):
         level = logging.INFO
+    stdout = logging.StreamHandler(sys.stdout)
+    stdout.addFilter(lambda record: record.levelno < logging.WARNING)
+    stderr = logging.StreamHandler(sys.stderr)
+    stderr.setLevel(logging.WARNING)
     logging.basicConfig(
         level=level,
         format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        handlers=[stdout, stderr],
     )
+    # Third-party HTTP debug/INFO messages may contain signed URLs and do not
+    # represent business events. Keep warnings/errors and structured service logs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     # Не заменяем обработчики, которые мог установить launcher.
     logging.getLogger().setLevel(level)
 
@@ -272,6 +294,7 @@ async def run_services(
                 ),
                 name="foodporn-telegram",
             )
+            app.state.telegram_polling_task = poll_task
             stop_task = asyncio.create_task(stop_event.wait(), name="foodporn-shutdown")
             fleet_task = (
                 asyncio.create_task(fleet.run(bot), name="foodporn-fleet") if fleet else None
@@ -295,6 +318,7 @@ async def run_services(
                     await asyncio.gather(fleet_task, return_exceptions=True)
                 await asyncio.gather(stop_task, return_exceptions=True)
         finally:
+            app.state.telegram_polling_task = None
             logger.info("Stopping Telegram polling and web server...")
             await stop_services(server, dispatcher, web_task, poll_task)
 
@@ -302,6 +326,8 @@ async def run_services(
 def clear_runtime_state() -> None:
     app.state.pipeline = None
     app.state.bot = None
+    app.state.readiness = None
+    app.state.telegram_polling_task = None
     app.state.openai_cost_sync = None
     app.state.scheduled_delivery = None
     app.state.factory_storage_monitor = None
@@ -390,6 +416,7 @@ async def main() -> None:
 
         app.state.pipeline = pipeline
         app.state.bot = bot
+        app.state.readiness = RuntimeReadiness(lambda: check_database(database.session_factory))
         app.state.openai_cost_sync = cost_sync
         app.state.scheduled_delivery = scheduled_delivery
         app.state.factory_storage_monitor = storage_monitor

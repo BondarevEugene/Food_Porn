@@ -1020,6 +1020,7 @@ async def menu_order_action(menu_id: int, payload: MenuOrderAction, request: Req
         recorded = menu_operations.RETRY if retrying else menu_operations.RESEND_REQUEST
         if retrying:
             menu.status = MenuStatus.QUEUED
+            menu.dispatch_pending = True
         service.audit(session, identity["actor"], recorded, {"menu_id": menu_id})
         # Commit the owner action before touching the worker queue or Telegram.
         # The order row lock serializes concurrent checks for a recent action.
@@ -1027,7 +1028,7 @@ async def menu_order_action(menu_id: int, payload: MenuOrderAction, request: Req
 
     if retrying:
         try:
-            queued = await runtime.retry(menu_id, recipient)
+            queued = await runtime.retry(menu_id, recipient, pending_only=True)
         except Exception:
             logger.exception("CRM retry could not confirm acceptance of menu %s", menu_id)
             queued = False

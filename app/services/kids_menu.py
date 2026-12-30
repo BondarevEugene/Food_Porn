@@ -63,3 +63,91 @@ def kids_photo_fields_empty(menu) -> bool:
         "cover_photo_path", "spread_photo_path", "cover_telegram_file_id",
         "spread_telegram_file_id", "portrait_ai_consent",
     ))
+
+
+# The child product intentionally accepts only recognizable ordinary drinks.
+# This is an editorial guard, not a dietary/allergen or medical assessment.
+_BLOCKED = frozenset({
+    "wine", "vino", "vyno", "vin", "wino", "wein", "beer", "bier", "pivo", "pyvo",
+    "vodka", "vodku", "gorilka", "horilka", "whisky", "whiskey", "viski", "rum",
+    "rom", "cognac", "konyak", "konjak", "champagne", "shampanskoe", "shampanske",
+    "prosecco", "prosekko", "liqueur", "liker", "brandy", "gin", "dzhin", "tequila",
+    "tekila", "mojito", "mokhito", "margarita", "martini", "absinthe", "sambuca",
+    "coffee", "coffe", "kofe", "kava", "cafe", "caffe", "kaffee", "espresso",
+    "latte", "cappuccino", "kapuchino", "americano",
+    "amerikano", "energetik", "energetychniy", "energy", "cola", "kola",
+    "matcha", "macha", "tea", "chai", "chay", "guarana",
+})
+_BLOCKED_STEMS = ("alkogol", "alcohol", "energet", "kofein", "caffein", "kofeyn",
+                  "shampansk", "liker", "vinom", "vynom", "vina", "vyna", "vine", "vyni", "vinu", "vynu", "espresso", "kapuchin")
+_ALLOWED_DRINK_WORDS = frozenset({
+    "water", "voda", "vodu", "juice", "sok", "sik", "lemonade", "limonad",
+    "kompot", "compote", "mors", "milk", "moloko", "kakao", "cocoa", "uzvar",
+    "smoothie", "smuzi", "smothie", "milkshake", "kefir", "kefyr",
+})
+
+
+class KidsMenuContentError(ValueError):
+    """The child menu contains a drink outside the product's editorial policy."""
+
+
+def kids_content_message(language) -> str:
+    return kids_text(language, (
+        "У дитячому меню не використовуємо алкоголь, каву, чай та енергетики. "
+        "Обери воду, сік, компот, молоко, какао або лимонад. Виправ список і надішли ще раз.",
+        "В детском меню не используем алкоголь, кофе, чай и энергетики. "
+        "Выбери воду, сок, компот, молоко, какао или лимонад. Исправь список и отправь ещё раз.",
+        "Kids menus exclude alcohol, coffee, tea and energy drinks. "
+        "Choose water, juice, compote, milk, cocoa or lemonade. Edit and resend the list.",
+    ))
+
+
+def _excluded_words(value: str) -> bool:
+    from app.services.menu_wizard import _normalize_words
+
+    words = set(_normalize_words(value).split())
+    return bool(words & _BLOCKED or any(w.startswith(_BLOCKED_STEMS) for w in words))
+
+
+def kids_recipe_allowed(details: dict) -> bool:
+    """Reject explicitly excluded ingredients and instructions, including cached recipes."""
+    text_fields = [details.get("recipe", "")]
+    for field in ("ingredients", "substitutions", "shopping_items"):
+        for value in details.get(field) or []:
+            text_fields.append(value.get("name", "") if isinstance(value, dict) else value)
+    return not any(_excluded_words(str(value)) for value in text_fields)
+
+
+def validate_kids_item(title: str, item_category) -> None:
+    from app.services.menu_wizard import _normalize_words, infer_item_category
+
+    if title == "—":
+        return
+    words = set(_normalize_words(title).split())
+    if _excluded_words(title):
+        raise KidsMenuContentError("Drink not permitted in kids menu")
+    if str(item_category) == "drink" or str(infer_item_category(title)) == "drink":
+        if not words & _ALLOWED_DRINK_WORDS:
+            raise KidsMenuContentError("Choose an ordinary child-menu drink")
+
+
+def validate_kids_items(items) -> None:
+    for item in items:
+        validate_kids_item(item.title, item.category)
+
+
+def kids_input_example(language) -> str:
+    return kids_text(language, (
+        "🖋 <b>Збери своє меню пригод!</b>\n"
+        "Напиши страви й напої з нового рядка. Заголовки — за бажанням.\n\n"
+        "<pre>Сніданок\nОмлет\nКакао\n\nОбід\nБорщ\nКартопляне пюре\n\nВечеря\nКурячі котлети\nЯблучний сік</pre>\n"
+        "Можна додати улюблені страви. Без алкоголю, кави, чаю та енергетиків.",
+        "🖋 <b>Собери своё меню приключений!</b>\n"
+        "Напиши блюда и напитки с новой строки. Заголовки — по желанию.\n\n"
+        "<pre>Завтрак\nОмлет\nКакао\n\nОбед\nБорщ\nКартофельное пюре\n\nУжин\nКуриные котлеты\nЯблочный сок</pre>\n"
+        "Можно добавить любимые блюда. Без алкоголя, кофе, чая и энергетиков.",
+        "🖋 <b>Build your adventure menu!</b>\n"
+        "List dishes and drinks, one per line. Meal headings are optional.\n\n"
+        "<pre>Breakfast\nOmelet\nCocoa\n\nLunch\nSoup\nMashed potatoes\n\nDinner\nChicken patties\nApple juice</pre>\n"
+        "Add your favorite dishes. No alcohol, coffee, tea or energy drinks.",
+    ))

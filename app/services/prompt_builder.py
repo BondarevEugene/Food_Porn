@@ -29,8 +29,11 @@ class PromptBuilder:
     def build_kids(self, item: MenuItem) -> str:
         return (
             f"Photorealistic appetizing food photography of {item.title!r}, on bright simple "
-            "ceramic plates or in clear glass. Natural daylight, fresh colors, recognizable "
-            "textures, full plate or glass in frame with a narrow margin. Square composition. "
+            "ceramic plates or in a simple clear glass. Bright appetizing editorial food photography, "
+            "juicy textures, crisp fresh ingredients, warm highlights and rich natural colors. "
+            "Close-up: food dominates 85–90 percent of the square, narrow margins; keep the full "
+            "dish visible, no excessive garnish, no artificial saturation. Square composition. "
+            "Child-friendly presentation: ordinary cups and plates, no alcohol, coffee or energy drink props. "
             "Only show the requested food or drink, without people, hands, characters, labels, "
             "logos, typography, borders, or packaging."
         )
