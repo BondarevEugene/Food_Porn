@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.services.portrait_appearance import PORTRAIT_FIDELITY
+
 
 def portrait_prompt(meal: str, mood: str, *, cover: bool) -> str:
     lighting = (
@@ -24,7 +26,7 @@ def portrait_prompt(meal: str, mood: str, *, cover: bool) -> str:
         "Preserve recognizable facial features, age and identity; keep the whole face visible. "
         f"Use {lighting}; {wardrobe}. {composition} "
         "Integrate the person naturally into the environment with coherent shadows and perspective. "
-        "No text, logos, borders, collage frames or watermarks."
+        "No text, logos, borders, collage frames or watermarks. " + PORTRAIT_FIDELITY
     )
 
 

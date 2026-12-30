@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 
 from app.bot.portrait_review_ui import LABELS, gallery_keyboard, preset_keyboard
@@ -23,9 +25,10 @@ def test_automatic_appearance_is_complete(meal, role):
 
 @pytest.mark.parametrize("language", ["ru", "uk", "en"])
 def test_ready_made_appearance_keyboard(language):
-    enabled = DEFAULTS["s_new_year"].model_copy(update={"enabled": True})
+    enabled = DEFAULTS["s_new_year"].model_copy(update={"enabled": True, "starts_on": None, "ends_on": None, "repeat_yearly": False})
     disabled = DEFAULTS["s_national"]
-    keyboard = preset_keyboard(1, "cover", language, initial=True, seasonal=[enabled, disabled])
+    expired = DEFAULTS["s_santa"].model_copy(update={"enabled": True, "starts_on": date(2000, 1, 1), "ends_on": date(2000, 1, 2), "repeat_yearly": False})
+    keyboard = preset_keyboard(1, "cover", language, initial=True, seasonal=[enabled, disabled, expired])
     buttons = [button for row in keyboard.inline_keyboard for button in row]
     assert len(PRESETS) == 12
     assert len(buttons) == 13 and len({button.text for button in buttons}) == 13

@@ -5,6 +5,8 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+from app.services.portrait_appearance import PORTRAIT_FIDELITY
+
 TREATMENTS = ("light", "dark", "color")
 
 
@@ -66,7 +68,7 @@ class EditorialPlan:
             f"{framing} Let only the setting reach the outer edges: quiet wall, soft side light or table surface. "
             "Keep faces, active hands, and the served plate away from all edges. "
             "Natural anatomy, believable interaction with food, matching light and perspective. "
-            "No text, logos, photo borders, frames or watermarks."
+            "No text, logos, photo borders, frames or watermarks. " + PORTRAIT_FIDELITY
         )
 
 

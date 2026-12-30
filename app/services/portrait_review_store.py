@@ -199,7 +199,7 @@ class PortraitReviewStore:
             note = ""
         else:
             theme = (await seasonal_catalog(self.session)).get(code)
-            if theme is None or not theme.enabled:
+            if theme is None or not theme.available_on():
                 raise ValueError("Look unavailable")
             choices = {"makeup": "original", "hair": "original", "retouch": "minimal", "expression": "soft_smile"}
             note = seasonal_prompt(theme, customer.country or "")

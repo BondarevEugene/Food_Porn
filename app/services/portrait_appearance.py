@@ -1,5 +1,14 @@
 """Controlled appearance choices shared by the Telegram review interface."""
 
+PORTRAIT_FIDELITY = (
+    "Preserve the person's natural build and visible body proportions, including head-to-shoulder "
+    "ratio, neck, torso and hands. Do not slim, bulk up, reshape or normalize body type. "
+    "If the reference is face-only, use plausible balanced adult proportions, not an invented extreme build. "
+    "Avoid wide-angle distortion and oversized clothing; maintain believable anatomy and perspective. "
+    "Preserve natural skin texture, lifelike contrast, rich natural color and image detail; "
+    "no gray veil, washed-out filter or aggressive retouching."
+)
+
 OPTIONS = {
     "makeup": ("original", "none", "natural", "nude", "evening", "glamour", "smoky", "retro"),
     "lipstick": ("original", "natural", "pink", "red", "berry", "nude"),
@@ -60,7 +69,7 @@ def build_appearance_prompt(choices: dict[str, str], note: str = "") -> str:
         f"Appearance preferences: {details}. Additional preference: {note}. "
         "Preserve identity, age, facial proportions and natural skin texture. "
         "Keep the face visible and maintain the menu art direction. "
-        "Use tasteful clothing and do not alter body shape."
+        "Use tasteful clothing and do not alter body shape. " + PORTRAIT_FIDELITY
     )
 
 

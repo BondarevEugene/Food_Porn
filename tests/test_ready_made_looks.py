@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,7 +7,7 @@ from aiogram.types import CallbackQuery, Chat, Message, User
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.bot.handlers import menu as flow
-from app.database.models import Base, Customer, Language, Menu, MenuStatus
+from app.database.models import AppSetting, Base, Customer, Language, Menu, MenuStatus
 from app.services.portrait_appearance import PRESETS
 from app.services.portrait_review_store import PortraitReviewStore
 from app.services.seasonal_looks import DEFAULTS, seasonal_catalog, seasonal_prompt, store_seasonal
@@ -91,3 +91,72 @@ async def test_revision_preset_does_not_consume_attempt_or_modify_other_role(ord
         review = await store.read(1, 1)
         assert review.revisions_used == 0
         assert review.selected == {"cover": "c.jpg", "spread": "s.jpg"}
+
+
+@pytest.mark.parametrize(("day", "expected"), [
+    (date(2026, 12, 24), False),
+    (date(2026, 12, 25), True),
+    (date(2027, 1, 14), True),
+    (date(2027, 1, 15), False),
+    (date(2027, 12, 25), True),
+    (date(2030, 7, 1), False),
+    (date(2032, 1, 1), True),
+])
+def test_annual_new_year_window_inclusive(day, expected):
+    for code in ("s_new_year", "s_santa"):
+        look = DEFAULTS[code]
+        assert look.available_on(day) is expected
+        assert not look.model_copy(update={"enabled": False}).available_on(day)
+
+
+def test_one_time_period_and_manual_override():
+    from app.services.seasonal_looks import SeasonalLook
+    base = DEFAULTS["s_national"].model_dump()
+    single = SeasonalLook.model_validate({**base, "enabled": True, "starts_on": "2027-08-24", "ends_on": "2027-08-24"})
+    assert single.available_on(date(2027, 8, 24))
+    assert not single.available_on(date(2028, 8, 24))
+    assert not single.available_on(date(2027, 8, 25))
+    with pytest.raises(ValueError):
+        SeasonalLook.model_validate({**base, "starts_on": "2027-08-24"})
+    with pytest.raises(ValueError):
+        SeasonalLook.model_validate({**base, "repeat_yearly": True})
+    assert DEFAULTS["s_national"].model_copy(update={"enabled": True}).available_on(date(2027, 2, 1))
+
+
+@pytest.mark.asyncio
+async def test_stale_expired_button_does_not_queue_or_use_attempt(orders, monkeypatch):
+    monkeypatch.setattr(flow, "async_session_maker", orders)
+    monkeypatch.setattr(CallbackQuery, "answer", AsyncMock())
+    pipeline = SimpleNamespace(settings=SimpleNamespace(menu_personal_look_enabled=True), submit=AsyncMock())
+    state = SimpleNamespace(clear=AsyncMock())
+    expired = DEFAULTS["s_santa"].model_copy(update={
+        "starts_on": date(2000, 1, 1), "ends_on": date(2000, 1, 2), "repeat_yearly": False})
+    async with orders() as session:
+        await store_seasonal(session, expired)
+        await session.commit()
+    await flow.personal_look_gallery(press("pl:1:cover:preset:s_santa"), pipeline, state)
+    pipeline.submit.assert_not_awaited()
+    async with orders() as session:
+        assert not (await session.get(Menu, 1)).dispatch_pending
+        assert await session.get(AppSetting, "portrait_review:1") is None
+
+
+@pytest.mark.asyncio
+async def test_old_saved_theme_inherits_dates_and_preserves_manual_switch(orders):
+    import json
+
+    from app.services.seasonal_looks import PREFIX
+
+    async with orders() as session:
+        previous = DEFAULTS["s_santa"].model_dump(exclude={"starts_on", "ends_on", "repeat_yearly"})
+        previous.update(enabled=False, title_ru="Старое название")
+        await session.merge(AppSetting(key=PREFIX + "s_santa", value=json.dumps(previous)))
+        await session.commit()
+        actual = (await seasonal_catalog(session))["s_santa"]
+        assert actual.repeat_yearly and actual.starts_on == date(2026, 12, 25)
+        assert actual.title_ru == "Старое название" and not actual.enabled
+        # Explicit owner choice to clear dates must remain respected.
+        await store_seasonal(session, actual.model_copy(update={"enabled": True, "starts_on": None, "ends_on": None, "repeat_yearly": False}))
+        await session.commit()
+        actual = (await seasonal_catalog(session))["s_santa"]
+        assert actual.available_on(date(2027, 6, 1))
