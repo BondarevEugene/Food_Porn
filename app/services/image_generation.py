@@ -89,13 +89,16 @@ class ImageGenerationService:
         attempts = max(1, self.settings.image_retries)
         for attempt in range(attempts):
             try:
+                transparent = destination.suffix.lower() == ".png"
                 data = await self._request_image(
                     prompt,
                     customer_id=customer_id,
                     product_type=product_type,
                     order_id=order_id,
+                    **({"transparent": True} if transparent else {}),
                 )
-                return self._save_verified_jpeg(data, destination)
+                return (self._save_verified_png(data, destination) if transparent
+                        else self._save_verified_jpeg(data, destination))
             except RateLimitError as exc:
                 code = self._openai_error_code(exc)
                 if code in ("insufficient_quota", "credit_balance_exhausted"):
@@ -189,15 +192,18 @@ class ImageGenerationService:
         *,
         product_type: str | None = None,
         order_id: str | int | None = None,
+        transparent: bool = False,
     ) -> bytes | Path:
         # GPT Image returns b64_json; its URL is often null. Preserve the exact
         # dish name and styling instructions already composed by PromptBuilder.
+        use_alpha = transparent and self.settings.openai_image_model.startswith("gpt-image")
         response = await self.openai_client.images.generate(
             model=self.settings.openai_image_model,
             prompt=prompt,
             size=self.settings.openai_image_size,
             quality=self.settings.openai_image_quality,
             n=1,
+            **({"background": "transparent", "output_format": "png"} if use_alpha else {}),
         )
 
         try:
@@ -242,6 +248,32 @@ class ImageGenerationService:
         if destination is not None:
             return self._save_verified_jpeg(payload, destination)
         return payload
+
+    @staticmethod
+    def _save_verified_png(payload: bytes, destination: Path) -> Path:
+        """Keep provider alpha for child menus without another image request.
+
+        An opaque legacy/provider result is retained for local foreground
+        extraction; never lie about or synthesize missing food pixels.
+        """
+        if len(payload) < 1000:
+            raise ValueError("Image data is too small")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary=destination.with_suffix(destination.suffix+".tmp")
+        try:
+            with Image.open(io.BytesIO(payload)) as source:
+                source.load()
+                if source.width<512 or source.height<512:
+                    raise ValueError("Image resolution is too low for print")
+                photo=ImageOps.exif_transpose(source).convert("RGBA")
+                alpha=photo.getchannel("A")
+                if not alpha.getbbox():
+                    raise ValueError("Image is entirely transparent")
+                photo.save(temporary,"PNG",compress_level=3)
+            os.replace(temporary,destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return destination
 
     @staticmethod
     def _save_verified_jpeg(payload: bytes, destination: Path) -> Path:

@@ -31,6 +31,12 @@ THEMES = {
     "kids_heroes": (("Академія героїв", "Академия героев", "Hero Academy"),
                     ("Придумай своє геройське ім’я!", "Придумай своё имя супергероя!", "Invent your superhero name!"),
                     ("#183b47", "#fff0d5", "#d69c4a")),
+    "kids_comic": (("Вартові міста", "Стражи города", "City Guardians"),
+                   ("Обери своє ім’я героя!", "Выбери своё имя героя!", "Choose your hero name!"),
+                   ("#202a49", "#f5ebff", "#9bd0ff")),
+    "kids_night": (("Нічний патруль", "Ночной патруль", "Night Patrol"),
+                  ("Яким буде твій геройський знак?", "Каким будет твой геройский знак?", "What will your hero emblem be?"),
+                  ("#142032", "#fff1df", "#ed9e4f")),
 }
 
 
@@ -42,7 +48,7 @@ def kids_theme(menu) -> str | None:
 def theme_art(theme: str) -> Path:
     if theme not in THEMES:
         raise ValueError("Unknown kids menu theme")
-    path = ASSET_DIR / f"{theme}.jpg"
+    path = ASSET_DIR / (f"{theme}_scene.jpg" if theme in {"kids_comic", "kids_night"} else f"{theme}.jpg")
     if not path.is_file():
         raise ValueError("Kids menu theme artwork is unavailable")
     return path

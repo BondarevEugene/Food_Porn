@@ -17,7 +17,7 @@ HOME_ICONS = {
 }
 KIDS_WORLD_ICONS = {
     "kids_space": "🚀", "kids_lab": "🧪", "kids_dino": "🦕",
-    "kids_race": "🏁", "kids_ocean": "🐙", "kids_dragon": "🐉", "kids_mage": "🦉", "kids_heroes": "🦸",
+    "kids_race": "🏁", "kids_ocean": "🐙", "kids_dragon": "🐉", "kids_mage": "🦉", "kids_heroes": "🦸", "kids_comic": "🏙️", "kids_night": "🌃",
 }
 FORMAT_ICONS = {"a3": "🖨️", "a4": "📄", "mobile": "📱"}
 DISH_ICONS = {
