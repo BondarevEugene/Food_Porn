@@ -278,3 +278,31 @@ def test_kids_header_reserves_right_side_for_hero(tmp_path, monkeypatch, size):
                 pass
         assert len(boxes) >= 2
         assert max(b[2] for b in boxes[:2]) <= size[0] * .63
+
+
+@pytest.mark.parametrize("lang", ["ru", "uk", "en"])
+def test_personal_title_mission_and_credit_are_separate_and_never_truncated(tmp_path, monkeypatch, lang):
+    from app.render import kids_menu as renderer
+
+    image=tmp_path/"food.png"
+    Image.new("RGB",(400,300),"orange").save(image)
+    item=SimpleNamespace(id=1,title="Омлет",category=ItemCategory.MAIN,position=1,image_path=image)
+    name="Анна-Марія" if lang!="en" else "Alexandra"
+    menu=SimpleNamespace(customer=SimpleNamespace(language=lang),kids_display_name=name)
+    calls=[]
+    monkeypatch.setattr(renderer,"_center",lambda draw,text,box,size,color,**kwargs: calls.append((text,box,size,kwargs)))
+    assert set(renderer.WORLD_TYPE)==set(THEMES)
+    for theme in THEMES:
+        calls.clear()
+        with Image.open(theme_art(theme)) as art:
+            renderer._page(menu,(1080,1920),[item],art.convert("RGB"),theme,1,1).close()
+        assert calls[1][0]==name and calls[1][2]>calls[0][2]
+        assert calls[1][3]["complete"] and calls[1][3]["family"] == renderer.WORLD_TYPE[theme][0]
+        assert calls[-2][0].startswith(name+",") and calls[-2][3]["complete"]
+        assert "OLGA VOLOSHENKO" in calls[-1][0] and calls[-1][3]["complete"]
+        assert calls[-2][1][3] < calls[-1][1][1]
+    menu.kids_display_name=None
+    calls.clear()
+    with Image.open(theme_art("kids_race")) as art:
+        renderer._page(menu,(1600,1132),[item],art.convert("RGB"),"kids_race",1,1).close()
+    assert name not in calls[1][0] and calls[1][0]

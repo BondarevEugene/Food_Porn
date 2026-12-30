@@ -25,19 +25,42 @@ from app.database.models import ItemCategory
 from app.services.kids_menu import THEMES, kids_text, theme_art, validate_kids_items
 from app.services.menu_wizard import display_dish_title, is_cocoa_drink
 
+# Type and copy are a coherent design system per world, not artwork labels
+# pasted on top. All names remain exactly as entered; no invented identity.
+WORLD_TYPE = {
+    "kids_space": ("DejaVuSansMono-Bold.ttf", "#FFE297",
+                   ("Експедиція готова до старту!", "Экспедиция готова к старту!", "Your expedition is ready!")),
+    "kids_lab": ("DejaVuSerif-BoldItalic.ttf", "#F6D6FF",
+                 ("Час для смачних відкриттів!", "Время вкусных открытий!", "Time for delicious discoveries!")),
+    "kids_dino": ("DejaVuSansCondensed-Bold.ttf", "#F2EDAC",
+                  ("Вирушай назустріч пригодам!", "Вперёд навстречу приключениям!", "Off on an adventure!")),
+    "kids_race": ("DejaVuSansCondensed-BoldOblique.ttf", "#FFE4A4",
+                  ("Твоя команда готова до старту!", "Твоя команда готова к старту!", "Your team is ready to race!")),
+    "kids_ocean": ("DejaVuSansCondensed-Bold.ttf", "#B9F4FF",
+                   ("Пірнай у смачну пригоду!", "Ныряй в вкусное приключение!", "Dive into a delicious adventure!")),
+    "kids_dragon": ("DejaVuSerifCondensed-BoldItalic.ttf", "#FFE2B2",
+                    ("Дракони чекають на бенкет!", "Драконы ждут пиршества!", "The dragons await a feast!")),
+    "kids_mage": ("DejaVuSerifCondensed-BoldItalic.ttf", "#FCE2A0",
+                  ("Сьогодні ти — майстер смаків!", "Сегодня ты — мастер вкусов!", "Today you are the master of flavors!")),
+}
 
-def _font(size: int, bold: bool = False):
-    filename = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+
+def _font(size: int, bold: bool = False, family: str | None = None):
+    filename = family or ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
     try:
         return ImageFont.truetype(filename, size)
     except OSError:
-        return ImageFont.load_default(size=size)
+        try:
+            return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+        except OSError:
+            return ImageFont.load_default(size=size)
 
 
-def _center(draw, text, box, size, color, *, bold=False, lines=2):
+def _center(draw, text, box, size, color, *, bold=False, lines=2, family=None, complete=False):
     x0, y0, x1, y1 = box
-    for font_size in range(size, max(16, size // 2) - 1, -max(1, size // 12)):
-        font = _font(font_size, bold)
+    floor = 12 if complete else max(16, size // 2)
+    for font_size in range(size, floor - 1, -max(1, size // 18)):
+        font = _font(font_size, bold, family)
         chunks = [""]
         for word in text.split():
             test = (chunks[-1] + " " + word).strip()
@@ -50,17 +73,19 @@ def _center(draw, text, box, size, color, *, bold=False, lines=2):
         if len(chunks) <= lines and bounds[2] - bounds[0] <= x1 - x0 and bounds[3] - bounds[1] <= y1 - y0:
             break
     else:
-        font = _font(max(16, size // 2), bold)
+        font = _font(floor, bold, family)
         wrapped = " ".join(text.split())
-        while wrapped and draw.textlength(wrapped + "…", font=font) > x1 - x0:
-            wrapped = wrapped[:-1]
-        wrapped += "…"
+        if not complete:
+            while wrapped and draw.textlength(wrapped + "…" , font=font) > x1 - x0:
+                wrapped = wrapped[:-1]
+            wrapped += "…"
         bounds = draw.textbbox((0, 0), wrapped, font=font)
-    draw.multiline_text(
-        ((x0 + x1 - bounds[2] - bounds[0]) / 2, (y0 + y1 - bounds[3] - bounds[1]) / 2),
-        wrapped, fill=color, font=font, align="center",
-        stroke_width=max(1, font.size // 35), stroke_fill="#14202b",
-    )
+    position = ((x0 + x1 - bounds[2] - bounds[0]) / 2, (y0 + y1 - bounds[3] - bounds[1]) / 2)
+    # Soft offset shadow, not the heavy black outline of the previous version.
+    shadow = max(1, font.size // 28)
+    draw.multiline_text((position[0]+shadow, position[1]+shadow), wrapped, fill="#14202b",
+                        font=font, align="center")
+    draw.multiline_text(position, wrapped, fill=color, font=font, align="center")
 
 
 def _drink(item) -> bool:
@@ -239,17 +264,25 @@ def _page(menu, size, items, art, theme, page_number, page_count):
     page = _backdrop(art, size, theme, dark, accent)
     draw = ImageDraw.Draw(page)
     m = round(width * .062)
-    title = kids_text(lang, name)
+    world = kids_text(lang, name)
+    family, highlight, welcome = WORLD_TYPE[theme]
     display_name = getattr(menu, "kids_display_name", None)
-    subtitle = (kids_text(lang, ("Це твоє меню,", "Это твоё меню,", "This menu is for you,")) + f" {display_name}!"
-                if display_name else kids_text(lang, ("Меню для тебе", "Меню для тебя", "A menu for you")))
-    # All seven reviewed worlds place the hero on the right. Keep both
-    # title and subtitle on the left in landscape AND portrait formats.
+    personal = display_name or kids_text(lang, ("Твоє меню", "Твоё меню", "Your menu"))
     text_right = round(width * (.62 if width > height else .59))
-    _center(draw, title, (m, round(height * .032), text_right, round(height * .145)),
-            round(min(width * .058, height * .062)), "white", bold=True)
-    _center(draw, subtitle, (m, round(height * .145), text_right, round(height * .193)),
-            round(min(width * .031, height * .029)), "white", bold=False)
+    # Soft left-side light falloff protects the personal title while leaving
+    # the character and surrounding illustration unobscured.
+    shade = Image.new("L", (140, 100))
+    shade.putdata([
+        round(215 * max(0., 1 - x / 112) ** .75 * max(0., min(1., (27-y)/8)))
+        for y in range(100) for x in range(140)
+    ])
+    page.paste(Image.new("RGB", size, _mix(dark, .26)), (0,0), shade.resize(size))
+    _center(draw, world.upper(), (m, round(height * .024), text_right, round(height * .072)),
+            round(min(width * .033, height * .037)), "#F6F0DB", bold=True, lines=1, complete=True)
+    _center(draw, personal, (m, round(height * .076), text_right, round(height * .163)),
+            round(min(width * .104, height * .092)), highlight, bold=True, family=family, complete=True)
+    _center(draw, kids_text(lang, welcome), (m, round(height * .168), text_right, round(height * .224)),
+            round(min(width * .029, height * .029)), "#FFF3D9", bold=True, complete=True)
 
     max_cols = 3 if width > height else 2
     # Balanced last rows: fewer items get extra width and remain centered.
@@ -260,7 +293,7 @@ def _page(menu, size, items, art, theme, page_number, page_count):
     # The artwork continues behind the food, freeing a much larger area for
     # the actual menu. Six A3 items are large, rather than thumbnail tiles.
     grid_top = round(height * (.248 if width > height else .275))
-    grid_bottom = round(height * .915)
+    grid_bottom = round(height * .895)
     gap = round(min(width, height) * .014)
     row_height = (grid_bottom - grid_top - gap * (rows - 1)) // rows
     for row in range(rows):
@@ -280,14 +313,22 @@ def _page(menu, size, items, art, theme, page_number, page_count):
             _center(draw, display_dish_title(item.title),
                     (left + gap // 4, caption_start, left + col_width - gap // 4,
                      top + row_height),
-                    round(min(row_height * .12, col_width * .07)), "white", bold=True)
-    footer = (m, round(height * .928), width - m, round(height * .980))
+                    round(min(row_height * .12, col_width * .07)), "#FFF1D7", bold=True,
+                    family="DejaVuSansCondensed-Bold.ttf")
+    # The mission is addressed to the recipient on every page, including
+    # multi-page menus. Atelier credits remain visibly separate from the child.
+    footer = (m, round(height * .905), width - m, round(height * .949))
     footer_text = kids_text(lang, challenge)
+    if display_name:
+        footer_text = f"{display_name}, {footer_text[:1].lower()}{footer_text[1:]}"
     if page_count > 1:
         footer_text += f"  ·  {page_number}/{page_count}"
     draw.line((m, footer[1], width - m, footer[1]), fill=accent, width=max(3, gap // 8))
-    _center(draw, footer_text, footer, round(min(width * .029, height * .026)),
-            "white", bold=True, lines=2)
+    _center(draw, footer_text, footer, round(min(width * .028, height * .027)),
+            "#FFF3D9", bold=True, lines=2, complete=True)
+    credit = kids_text(lang, ("Створено з любов’ю", "Создано с любовью", "Made with love"))
+    _center(draw, f"{credit} · OLGA VOLOSHENKO", (m, round(height * .952), width-m, round(height * .988)),
+            round(min(width * .021, height * .023)), highlight, bold=True, lines=1, complete=True)
     return page
 
 
