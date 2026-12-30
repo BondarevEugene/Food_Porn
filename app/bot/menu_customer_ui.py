@@ -17,14 +17,14 @@ def completed_order_text(menu_id: int, count: int, language="ru") -> str:
     return f"✦ FOOD PORN · #{menu_id}\n\n✓ {title}\n{dishes}: {count}\n\n{note}"
 
 
-def completed_order_keyboard(menu_id: int, language="ru") -> InlineKeyboardMarkup:
+def completed_order_keyboard(menu_id: int, language="ru", *, kids: bool = False) -> InlineKeyboardMarkup:
     def button(action, ru, uk, en):
         return InlineKeyboardButton(
             text=look_text(language, ru, uk, en),
             callback_data=f"menu:{action}:{menu_id}:",
         )
 
-    return InlineKeyboardMarkup(inline_keyboard=[
+    rows = [
         [button("download_menu", "📖 Меню PDF", "📖 Меню PDF", "📖 Menu PDF")],
         [button("download_recipes", "🍳 Рецепты", "🍳 Рецепти", "🍳 Recipes"),
          button("shopping_list", "🛒 Покупки", "🛒 Покупки", "🛒 Shopping")],
@@ -47,4 +47,8 @@ def completed_order_keyboard(menu_id: int, language="ru") -> InlineKeyboardMarku
             text=look_text(language, "🏠 В начало", "🏠 На початок", "🏠 Home"),
             callback_data="back_to_products",
         )],
-    ])
+    ]
+    if kids:
+        # A child menu has no personal portraits to save or reuse.
+        rows = [[b for b in row if b.callback_data != f"studio:looks:save:{menu_id}"] for row in rows]
+    return InlineKeyboardMarkup(inline_keyboard=[row for row in rows if row])

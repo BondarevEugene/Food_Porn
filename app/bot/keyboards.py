@@ -17,6 +17,7 @@ from aiogram.types import (
 )
 
 from app.services import managed_presentation
+from app.services.button_icons import with_icon
 
 # Универсальный инструмент для очистки чата от старых кнопок
 REMOVE_KEYBOARD = ReplyKeyboardRemove()
@@ -136,7 +137,7 @@ def add_wayforpay_option(
         back_row = rows.pop()
     custom = managed_presentation.label(lang, "payment_card")
     if custom:
-        pay = f"{custom} · WayForPay"
+        pay = f"{with_icon(custom, '💳')} · WayForPay"
     wayforpay_rows = [
         [
             InlineKeyboardButton(

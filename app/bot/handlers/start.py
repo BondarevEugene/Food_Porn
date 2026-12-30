@@ -43,6 +43,7 @@ from app.database.models import FileKind, Language, Menu, MenuStatus, ShareLink,
 from app.database.repositories import CustomerRepository
 from app.services import managed_presentation, managed_storefront
 from app.services.admin_access import has_admin_access
+from app.services.button_icons import PRODUCT_ICONS, with_icon
 from app.services.menu_delivery import telegram_document
 from app.services.settings_service import product_access, product_available, product_modes
 
@@ -388,13 +389,13 @@ async def _send_campaign_card(message: Message, user: object, lang: str, product
     label = text_for(lang, *card.label) if card.label else button.text
     if card.label and "🧪 TEST" in button.text:
         label += " · 🧪 TEST"
-    button = InlineKeyboardButton(text=label, callback_data=f"ad_create:{product}:{code}")
+    button = InlineKeyboardButton(text=with_icon(label, PRODUCT_ICONS[product]), callback_data=f"ad_create:{product}:{code}")
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [button],
         [
-            InlineKeyboardButton(text=text_for(lang, "Ціни", "Цены", "Prices"), callback_data="campaign_prices"),
+            InlineKeyboardButton(text=text_for(lang, "💳 Ціни", "💳 Цены", "💳 Prices"), callback_data="campaign_prices"),
             InlineKeyboardButton(
-                text=text_for(lang, "Усі подарунки", "Все подарки", "All gifts"),
+                text=text_for(lang, "🎁 Усі подарунки", "🎁 Все подарки", "🎁 All gifts"),
                 callback_data="campaign_home",
             ),
         ],
