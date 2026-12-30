@@ -1133,7 +1133,7 @@ async def settings(identity: Identity):
     async with async_session_maker() as session:
         result["availability"] = await product_modes(session)
         if identity.get("owner"):
-            result["seasonal_looks"] = [theme.model_dump() for theme in (await seasonal_catalog(session)).values()]
+            result["seasonal_looks"] = [{**theme.model_dump(mode="json"), "available_now": theme.available_on()} for theme in (await seasonal_catalog(session)).values()]
     config = get_settings()
     result["services"] = {
         "portmone": PaymentService(config).portmone_ready,
@@ -1152,10 +1152,14 @@ async def update_seasonal_look(payload: SeasonalLook, identity: Identity):
     try:
         async with async_session_maker() as session:
             before = (await seasonal_catalog(session)).get(payload.code)
+            # A cached pre-calendar admin form must not erase a saved schedule.
+            schedule_fields = {"starts_on", "ends_on", "repeat_yearly"}
+            if before is not None and schedule_fields.isdisjoint(payload.model_fields_set):
+                payload = payload.model_copy(update={key: getattr(before, key) for key in schedule_fields})
             await store_seasonal(session, payload)
             service.audit(session, identity["actor"], "portrait.seasonal", {
-                "before": before.model_dump() if before else None,
-                "after": payload.model_dump(),
+                "before": before.model_dump(mode="json") if before else None,
+                "after": payload.model_dump(mode="json"),
             })
             await session.commit()
     except ValueError as exc:

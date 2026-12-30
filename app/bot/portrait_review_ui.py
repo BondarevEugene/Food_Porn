@@ -121,7 +121,7 @@ def preset_keyboard(menu_id, role, language="ru", *, initial=False, seasonal=())
     rows = [[InlineKeyboardButton(text=look_text(language, *PRESET_LABELS[key]),
                                   callback_data=f"{prefix}:preset:{key}")] for key in PRESETS]
     for item in seasonal:
-        if item.enabled:
+        if item.available_on():
             rows.append([InlineKeyboardButton(
                 text=look_text(language, item.title_ru, item.title_uk, item.title_en),
                 callback_data=f"{prefix}:preset:{item.code}",

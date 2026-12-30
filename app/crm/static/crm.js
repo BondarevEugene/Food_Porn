@@ -402,6 +402,11 @@
       (data.integrationsError?'':'<details class="panel ads-advanced" '+(state.adsAdvanced?'open':'')+'><summary>Дополнительно · Google Ads</summary>'+
         '<div class="panel-body">'+advertisingReports(data.integrations,['google_ads'])+'</div></details>');
   }
+  function seasonalPeriod(row){
+    if(!row.starts_on||!row.ends_on)return 'Без ограничения дат';
+    const display=day=>row.repeat_yearly?day.slice(8,10)+'.'+day.slice(5,7):day.split('-').reverse().join('.');
+    return display(row.starts_on)+' – '+display(row.ends_on)+(row.repeat_yearly?' · ежегодно':'');
+  }
   function seasonalLookForm(row={}){
     const code=row.code||'';
     return `<form data-form="seasonal-look" class="panel-body">
@@ -411,7 +416,11 @@
       ${['ru','uk','en'].map(lang=>`<label>Название · ${lang.toUpperCase()}<input name="title_${lang}" required maxlength="48" value="${esc(row['title_'+lang]||'')}"></label>`).join('')}
       <label class="full">Описание образа для генерации (одежда, цвет, аксессуары, атмосфера)<textarea name="direction" required minlength="10" maxlength="230">${esc(row.direction||'')}</textarea></label>
       <label class="check"><input type="checkbox" name="national" ${row.national?'checked':''}> Использовать страну из анкеты клиента</label>
-      <label class="check"><input type="checkbox" name="enabled" ${row.enabled?'checked':''}> Показывать клиентам</label>
+      <label class="check"><input type="checkbox" name="enabled" ${row.enabled?'checked':''}> Разрешить показ клиентам</label>
+      <label>Дата начала<input type="date" name="starts_on" value="${esc(row.starts_on||'')}"></label>
+      <label>Дата окончания<input type="date" name="ends_on" value="${esc(row.ends_on||'')}"></label>
+      <label class="check full"><input type="checkbox" name="repeat_yearly" ${row.repeat_yearly?'checked':''}> Повторять ежегодно (день и месяц, включая переход через Новый год)</label>
+      <p class="field-help full">Обе даты включительно, по Киеву. Оставьте обе пустыми для постоянной доступности. Выключенный образ скрыт независимо от дат.</p>
       </div><button type="submit" class="primary">${code?'Сохранить образ':'Добавить образ'}</button>
       </form>`;
   }
@@ -429,8 +438,8 @@
       <label>Обычный клиент<input type="number" min="0" max="100" step="1" required name="portrait_revision_standard" value="${esc(data.values.portrait_revision_standard)}" ${!state.owner?'disabled':''}></label>
       <label>VIP<input type="number" min="0" max="100" step="1" required name="portrait_revision_vip" value="${esc(data.values.portrait_revision_vip)}" ${!state.owner?'disabled':''}></label>
       </div><p>Администратор: ∞ Без ограничений</p>${state.owner?'<div class="form-footer"><button class="primary">Сохранить лимиты</button></div>':''}</form></div></section>`+
-      (state.owner?`<section class="panel"><div class="panel-head"><div><h2>🎭 Сезонные образы</h2><p>12 основных образов доступны всегда. Включённые тематические появятся дополнительно в Telegram. Уже выбранные образы в заказах не меняются.</p></div></div>
-      ${(data.seasonal_looks||[]).map(row=>`<details class="panel"><summary>${esc(row.title_ru)} · ${row.enabled?'Включён':'Выключен'}</summary>${seasonalLookForm(row)}</details>`).join('')}
+      (state.owner?`<section class="panel"><div class="panel-head"><div><h2>🎭 Сезонные образы</h2><p>12 основных образов доступны всегда. Тематические видны только при включении и в назначенный период. Уже выбранные образы в заказах не меняются.</p></div></div>
+      ${(data.seasonal_looks||[]).map(row=>`<details class="panel"><summary>${esc(row.title_ru)} · ${row.available_now?'Доступен сейчас':row.enabled?'Вне периода':'Выключен'} · ${esc(seasonalPeriod(row))}</summary>${seasonalLookForm(row)}</details>`).join('')}
       <details class="panel"><summary>➕ Добавить тематический образ</summary>${seasonalLookForm()}</details></section>`:'');
   }
   function audit(data){return heading('Кто и когда изменил настройки, расходы и доступ.')+`<section class="panel">${table(['Время','Пользователь','Действие','Детали'],data.items.map(row=>`<tr><td>${esc(new Date(row.date).toLocaleString('ru-RU'))}</td><td>${esc(row.actor)}</td><td>${esc(row.action)}</td><td class="details">${esc(JSON.stringify(row.details))}</td></tr>`))}${pager(data)}</section>`;}
@@ -1269,7 +1278,7 @@
         return;
       }
       if(type==='openai-balance'){await write('/openai-balance','PUT',data);toast('Контрольный остаток сохранён');await render();return;}
-      if(type==='seasonal-look'){if(!state.owner)return;await write('/seasonal-looks','PUT',{...data,enabled:data.enabled==='on',national:data.national==='on'});}
+      if(type==='seasonal-look'){if(!state.owner)return;await write('/seasonal-looks','PUT',{...data,enabled:data.enabled==='on',national:data.national==='on',starts_on:data.starts_on||null,ends_on:data.ends_on||null,repeat_yearly:data.repeat_yearly==='on'});}
       else if(type==='portrait-limits')await write('/settings','PATCH',{values:data});
       else if(type==='vip')await write('/vip','PUT',{names:data.names.split(',').map(s=>s.trim()).filter(Boolean)});
       else if(type==='note')await write('/customers/'+form.dataset.id+'/note','PUT',{note:data.note});

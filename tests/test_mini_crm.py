@@ -2545,14 +2545,32 @@ async def test_admin_seasonal_looks_are_owner_only_and_persistent(crm):
     path = "/crm/api/seasonal-looks"
     payload = {"code": "s_spring", "enabled": True, "title_ru": "🌸 Весна",
                "title_uk": "🌸 Весна", "title_en": "🌸 Spring",
-               "direction": "Elegant pastel spring clothing and natural daylight.", "national": False}
+               "direction": "Elegant pastel spring clothing and natural daylight.", "national": False,
+               "starts_on": "2027-03-01", "ends_on": "2027-05-31", "repeat_yearly": True}
     assert (await crm.client.put(path, headers=signed(12), json=payload)).status_code == 403
     assert (await crm.client.put(path, json=payload)).status_code == 401
     assert (await crm.client.put(path, headers=signed(), json=payload)).status_code == 200
     settings = (await crm.client.get("/crm/api/settings", headers=signed())).json()
-    assert any(row == payload for row in settings["seasonal_looks"])
+    assert any({key: row[key] for key in payload} == payload for row in settings["seasonal_looks"])
     payload["enabled"] = False
     assert (await crm.client.put(path, headers=signed(), json=payload)).status_code == 200
     settings = (await crm.client.get("/crm/api/settings", headers=signed())).json()
-    assert any(row == payload for row in settings["seasonal_looks"])
+    assert any({key: row[key] for key in payload} == payload for row in settings["seasonal_looks"])
     assert (await crm.client.put(path, headers=signed(), json={**payload, "code": "original"})).status_code == 422
+
+    # Date pairs must be complete and one-time periods ordered.
+    assert (await crm.client.put(path, headers=signed(), json={**payload, "ends_on": None})).status_code == 422
+    invalid = {**payload, "starts_on": "2027-05-31", "ends_on": "2027-03-01", "repeat_yearly": False}
+    assert (await crm.client.put(path, headers=signed(), json=invalid)).status_code == 422
+    expired = {**payload, "enabled": True, "starts_on": "2000-01-01", "ends_on": "2000-01-02", "repeat_yearly": False}
+    assert (await crm.client.put(path, headers=signed(), json=expired)).status_code == 200
+    rows = (await crm.client.get("/crm/api/settings", headers=signed())).json()["seasonal_looks"]
+    assert next(row for row in rows if row["code"] == "s_spring")["available_now"] is False
+
+    legacy = {key: value for key, value in expired.items() if key not in {"starts_on", "ends_on", "repeat_yearly"}}
+    legacy["enabled"] = False
+    assert (await crm.client.put(path, headers=signed(), json=legacy)).status_code == 200
+    rows = (await crm.client.get("/crm/api/settings", headers=signed())).json()["seasonal_looks"]
+    saved = next(row for row in rows if row["code"] == "s_spring")
+    assert saved["starts_on"] == "2000-01-01" and saved["ends_on"] == "2000-01-02"
+    assert not saved["available_now"] and not saved["enabled"]
