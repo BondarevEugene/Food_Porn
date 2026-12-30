@@ -29,6 +29,7 @@ from reportlab.pdfgen import canvas
 
 from app.database.models import FileKind, ItemCategory, Language, Menu
 from app.locales.messages import t
+from app.render.caption import caption_layout
 from app.render.food_grade import grade_food_photo
 from app.render.kids_menu import render_kids_pdf
 from app.services.kids_menu import kids_theme
@@ -343,9 +344,9 @@ class BookletRenderer:
                         image_y = top + (photo_height - food.height) // 2
                         page.paste(food, (center - food.width // 2, image_y))
                         caption_y = image_y + food.height + 18
-                    price_y = self._fit_text(
+                    price_y = self._fit_card_title(
                         draw, display_dish_title(item.title), (x0, caption_y, x1, top + photo_height + 180),
-                        body, self.CREAM, max_lines=3, align="center",
+                        compact=True, centered=True,
                     ) + 10
                     payment = prices.get(item.id, "")
                     if payment:
@@ -828,9 +829,9 @@ class BookletRenderer:
         for index, item in enumerate(drinks):
             row, col = divmod(index, 3)
             xx, yy = x1 + col * width, y1 + self._px(14 + row * 16)
-            self._fit_text(draw, display_dish_title(item.title),
-                           (xx + self._px(1), yy, xx + width - self._px(2), yy + self._px(11)),
-                           self._font(9.6, serif=True), self.CREAM, max_lines=2)
+            self._fit_card_title(draw, display_dish_title(item.title),
+                                 (xx + self._px(1), yy, xx + width - self._px(2), yy + self._px(10)),
+                                 compact=True)
 
             self._draw_playful_price(draw, prices.get(item.id, ""),
                                      (xx + self._px(1), yy + self._px(10), xx + width - self._px(2), yy + self._px(16)))
@@ -931,17 +932,17 @@ class BookletRenderer:
         if editorial:
             payment_h = self._px(7) if playful_price else 0
             title_h = self._editorial_food_title_height(height)
-            # Only long names can borrow a little height from their photo.
-            # All normal cards and the payment line keep the established layout.
-            if len(item_title) > 35 and not self._card_title_layout(
-                draw, item_title, width - 2 * self._px(4), title_h - 2 * title_pad, compact=compact,
-            ):
-                room = max(0, height - payment_h - self._px(18) - title_h)
-                title_h += min(self._px(6), room)
-            caption_h = title_h + payment_h
         else:
             payment_h = self._px(6) if playful_price else 0
-            caption_h = min(height // 3, self._px(28 if compact else 32)) + payment_h
+            title_h = min(height // 3, self._px(28 if compact else 32))
+        # Keep the whole name. For a long caption allocate additional height
+        # before shrinking type, while preserving a real food viewport.
+        max_title_h = max(title_h, height - payment_h - self._px(12))
+        while title_h < max_title_h and not self._card_title_layout(
+            draw, item_title, width - 2 * self._px(4), title_h - 2 * title_pad, compact=compact,
+        ):
+            title_h = min(max_title_h, title_h + self._px(2))
+        caption_h = title_h + payment_h
         photo_h = height - caption_h
         caption_color = (24, 25, 26) if self.style != "dark" else (249, 243, 232)
         if editorial:
@@ -967,27 +968,14 @@ class BookletRenderer:
                                  (x1 + self._px(4), y2 - payment_h - self._px(1), x2 - self._px(4), y2 - self._px(1)),
                                  centered=editorial)
 
-    def _card_title_layout(self, draw, text, width, height, *, compact):
-        """Return a measured caption at a readable size, or no fit."""
-        spacing = self._px(.7)
-        for size in (13, 12, 11, 10, 9, 8, 7):
+    def _card_title_layout(self, draw, text, width, height, *, compact, min_size=7):
+        """Measure every glyph, including its ink bounds; never drop a letter."""
+        for size in range(13, min_size - 1, -1):
             font = self._font(size if compact else size + 1, serif=True, bold=True)
-            lines = []
-            current = ""
-            for word in text.split():
-                trial = f"{current} {word}" if current else word
-                left, _, right, _ = draw.textbbox((0, 0), trial, font=font)
-                if current and right - left > width:
-                    lines.append(current)
-                    current = word
-                else:
-                    current = trial
-            if current:
-                lines.append(current)
-            block = "\n".join(lines)
-            left, top, right, bottom = draw.multiline_textbbox((0, 0), block, font=font, spacing=spacing)
-            if right - left <= width and bottom - top <= height:
-                return font, block, spacing
+            spacing = self._px(.7 if size >= 8 else .35)
+            layout = caption_layout(draw, text, font, width, height, spacing, align="center")
+            if layout:
+                return layout
         return None
 
     def _fit_card_title(
@@ -995,17 +983,28 @@ class BookletRenderer:
         box: tuple[int, int, int, int], *, compact: bool,
         text_color: tuple[int, int, int] | None = None,
         centered: bool = False,
-    ) -> None:
-        """Keep the complete name whenever possible; never fail the PDF over a caption."""
+    ) -> int:
+        """Keep all valid dish-name characters inside their measured caption."""
         x1, y1, x2, y2 = box
         width, height = x2 - x1, y2 - y1
         text = " ".join(text.split())
         if not text or width <= 0 or height <= 0:
-            return
+            return y1
         layout = self._card_title_layout(draw, text, width, height, compact=compact)
+        if not layout and len(text) <= 200:
+            layout = self._card_title_layout(draw, text, width, height, compact=compact, min_size=4)
+            if not layout:
+                # Very dense legacy layouts can have unusually tiny type boxes.
+                # Use measured pixel sizes as a last resort, not text slicing.
+                base = self._font(4, serif=True, bold=True)
+                for size in range(base.size - 1, 1, -1):
+                    font = base.font_variant(size=size) if hasattr(base, "font_variant") else base
+                    layout = caption_layout(draw, text, font, width, height, 1, align="center")
+                    if layout:
+                        break
         if not layout:
-            # The order and recipe keep the full name; the print card shows
-            # a visibly abbreviated label only when that name cannot fit.
+            # Only malformed historical data beyond the accepted title length
+            # (or an impossible box) can use an explicit abbreviation.
             font = self._font(7 if compact else 8, serif=True, bold=True)
             best = ""
             for index in range(len(text)):
@@ -1015,9 +1014,7 @@ class BookletRenderer:
                     break
                 best = candidate
             if not best:
-                return
-            # Prefer a word boundary rather than splitting a word, unless the
-            # first word itself is longer than the card.
+                return y1
             prefix = best[:-1]
             if len(prefix) < len(text) and not text[len(prefix)].isspace() and " " in prefix:
                 best = prefix.rsplit(" ", 1)[0] + "…"
@@ -1028,6 +1025,7 @@ class BookletRenderer:
         xx = x1 - left + ((width - right + left) // 2 if centered else 0)
         yy = y1 - top + (height - bottom + top) // 2
         draw.multiline_text((xx, yy), block, font=font, fill=text_color or self.CREAM, spacing=spacing, align=align)
+        return yy + bottom
 
     def _draw_editorial_spread(self, page, box, menu, drinks, drinks_top):
         """Put beverage cards and the staged portrait in disjoint print-safe zones."""
@@ -1062,10 +1060,17 @@ class BookletRenderer:
             row, col = divmod(index, columns)
             xx = x1 + pad + col * (card_w + gap)
             img_y = top + self._px(12 + row * card_h)
+            name = display_dish_title(item.title)
+            label_bottom = img_y + self._px(card_h - 10)
+            drink_photo_h = photo_h
+            while drink_photo_h > self._px(8) and not self._card_title_layout(
+                draw, name, card_w, label_bottom - img_y - drink_photo_h, compact=True,
+            ):
+                drink_photo_h = max(self._px(8), drink_photo_h - self._px(2))
             self._paste_whole_photo(page, Path(item.image_path),
-                                   (xx, img_y, xx + card_w, img_y + photo_h))
-            self._fit_card_title(draw, display_dish_title(item.title),
-                                 (xx, img_y + photo_h, xx + card_w, img_y + self._px(card_h - 10)),
+                                   (xx, img_y, xx + card_w, img_y + drink_photo_h))
+            self._fit_card_title(draw, name,
+                                 (xx, img_y + drink_photo_h, xx + card_w, label_bottom),
                                  compact=True, text_color=self.CREAM)
             self._draw_playful_price(draw, prices.get(item.id, ""),
                                      (xx, img_y + self._px(card_h - 10), xx + card_w, img_y + self._px(card_h - 1)))
@@ -1120,10 +1125,10 @@ class BookletRenderer:
             photo_h = max(self._px(6), cell_h-self._px(12))
             photo = self._safe_item_image(item.image_path, cell_w, photo_h)
             page.paste(photo, (cx, cy))
-            self._fit_text(
+            self._fit_card_title(
                 draw, display_dish_title(item.title),
                 (cx, cy+photo_h+self._px(1), cx+cell_w, cy+cell_h),
-                self._font(7.5, serif=True), self.CREAM, max_lines=2,
+                compact=True,
             )
 
     def _draw_inside_letter(self, page: Image.Image, box: tuple[int, int, int, int], menu: Menu) -> None:
