@@ -122,6 +122,8 @@ KIDS_GALLERY = (
         ),
     ),
     ("menu-kids-magic.jpg", ("Дитяче меню: Школа магії", "Детское меню: Школа магии", "Kids’ menu: School of Magic")),
+    ("menu-kids-heroes.jpg", ("Академія героїв", "Академия героев", "Hero Academy")),
+    ("menu-kids-game.jpg", ("Бонус: ігрова місія", "Бонус: игровая миссия", "Bonus: a game mission")),
 )
 
 GIFT_GALLERY = (

@@ -686,7 +686,7 @@ class MenuPipeline:
                         try:
                             await self._notify_menu_progress(
                                 chat_id, menu_id, completed_order_text(menu_id, dishes_total, language),
-                                reply_markup=completed_order_keyboard(menu_id, language),
+                                reply_markup=completed_order_keyboard(menu_id, language, kids=bool(theme)),
                             )
                         except Exception:
                             logger.warning("Completed order card unavailable: menu=%s", menu_id)
@@ -928,12 +928,12 @@ class MenuPipeline:
                             lang = str(getattr(language, "value", language))
                             note, label = {
                                 "ru": ("Фото готовы. Не хватило части рецептов. Продолжи этот заказ без новой оплаты.",
-                                       "Продолжить заказ"),
+                                       "🔁 Продолжить заказ"),
                                 "uk": ("Фото готові. Бракує частини рецептів. Продовж це замовлення без нової оплати.",
-                                       "Продовжити замовлення"),
+                                       "🔁 Продовжити замовлення"),
                                 "en": ("Your photos are ready. Some recipes are missing. Resume this order without paying again.",
-                                       "Resume order"),
-                            }.get(lang, ("Your photos are ready. Resume this order to finish the recipes.", "Resume order"))
+                                       "🔁 Resume order"),
+                            }.get(lang, ("Your photos are ready. Resume this order to finish the recipes.", "🔁 Resume order"))
                             await self.bot.send_message(
                                 telegram_user_id, note,
                                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(

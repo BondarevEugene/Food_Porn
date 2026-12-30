@@ -20,6 +20,7 @@ from app.services.bot_control_contract import (
     encode,
     validate_inventory,
 )
+from app.services.button_icons import HOME_ICONS, with_icon
 from app.services.managed_menu_steps import ORIGIN, TTL_SECONDS
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ def apply_home_labels(rows, lang):
             if override:
                 # Retain the marker already applied by the local access policy.
                 suffix = " · 🧪 TEST" if " · 🧪 TEST" in button.text else ""
-                button = button.model_copy(update={"text": override + suffix})
+                button = button.model_copy(update={"text": with_icon(override, HOME_ICONS[button.callback_data]) + suffix})
             buttons.append(button)
         result.append(buttons)
     return result

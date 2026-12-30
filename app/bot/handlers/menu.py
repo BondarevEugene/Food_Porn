@@ -65,6 +65,7 @@ from app.database import async_session_maker
 from app.database.models import Customer, FileKind, ItemCategory, Menu, MenuStatus
 from app.database.repositories import MenuRepository
 from app.services import managed_menu_steps, managed_presentation
+from app.services.button_icons import DISH_ICONS, FORMAT_ICONS, KIDS_WORLD_ICONS, with_icon
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.kids_menu import (
     THEMES,
@@ -201,13 +202,13 @@ async def begin_menu_setup(
 
 def _kids_worlds(language, order_id: int | None = None) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    for (theme, (title, _, _)), icon in zip(THEMES.items(), ("🚀", "✨", "🦕", "🏁", "🐙", "🐉", "🦉"), strict=True):
+    for theme, (title, _, _) in THEMES.items():
         data = f"kids_new:{theme}" if order_id is None else MenuAction(
             action="kids_theme", menu_id=order_id, category=theme,
         ).pack()
-        builder.button(text=f"{icon} {kids_text(language, title)}", callback_data=data)
+        builder.button(text=with_icon(kids_text(language, title), KIDS_WORLD_ICONS[theme]), callback_data=data)
     back = "prod_food_porn" if order_id is None else MenuAction(action="view", menu_id=order_id).pack()
-    builder.button(text=kids_text(language, ("Назад", "Назад", "Back")), callback_data=back)
+    builder.button(text=kids_text(language, ("⬅️ Назад", "⬅️ Назад", "⬅️ Back")), callback_data=back)
     builder.adjust(1)
     return builder.as_markup()
 
@@ -218,7 +219,7 @@ def _kids_name_prompt(language, menu_id: int) -> tuple[str, InlineKeyboardMarkup
         "Как подписать меню? Введите имя или прозвище. Фото не нужно.",
         "Whose menu is it? Enter a name or nickname. No photos needed.",
     )), InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text=kids_text(language, ("Без імені", "Без имени", "No name")),
+        text=kids_text(language, ("⏭️ Без імені", "⏭️ Без имени", "⏭️ No name")),
         callback_data=MenuAction(action="kids_skip_name", menu_id=menu_id).pack(),
     )]])
 
@@ -409,7 +410,7 @@ async def _send_managed_intro(message: Message, menu_id: int, intro: tuple[str, 
             await message.answer(
                 text_for(language, "Приклад готового меню", "Пример готового меню", "Example menu"),
                 parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text=value, callback_data=MenuAction(
+                    InlineKeyboardButton(text=with_icon(value, "📎"), callback_data=MenuAction(
                         action="managed_sample", menu_id=menu_id,
                     ).pack()),
                 ]]),
@@ -507,9 +508,9 @@ async def select_menu_mood(
 async def _show_treatment(message: Message, menu: Menu, *, language: str | None = None) -> None:
     language = language or str(menu.customer.language)
     choices = (
-        ("light", text_for(language, "Світла", "Светлая", "Light")),
-        ("dark", text_for(language, "Темна", "Тёмная", "Dark")),
-        ("color", text_for(language, "Кольорова", "Цветная", "Color")),
+        ("light", text_for(language, "☀️ Світла", "☀️ Светлая", "☀️ Light")),
+        ("dark", text_for(language, "🌙 Темна", "🌙 Тёмная", "🌙 Dark")),
+        ("color", text_for(language, "🎨 Кольорова", "🎨 Цветная", "🎨 Color")),
     )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=label, callback_data=MenuAction(
@@ -665,7 +666,9 @@ def format_premium_dashboard(menu: Menu) -> str:
 def build_dashboard_kb(menu: Menu) -> InlineKeyboardMarkup:
     """Progressive disclosure: one next action, secondary options in a separate screen."""
     if menu.status == MenuStatus.COMPLETED and getattr(menu, "is_paid", False):
-        return completed_order_keyboard(menu.id, getattr(getattr(menu, "customer", None), "language", "ru"))
+        return completed_order_keyboard(
+            menu.id, getattr(getattr(menu, "customer", None), "language", "ru"), kids=bool(kids_theme(menu)),
+        )
     builder = InlineKeyboardBuilder()
     language = getattr(getattr(menu, "customer", None), "language", "ru")
     language = getattr(language, "value", language) or "ru"
@@ -736,12 +739,12 @@ def _format_name(language: str, value: str | None) -> str:
 async def _show_order_format(message: Message, menu: Menu) -> None:
     language = str(menu.customer.language)
     options = [
-        [InlineKeyboardButton(text=_format_name(language, code), callback_data=MenuAction(
+        [InlineKeyboardButton(text=with_icon(_format_name(language, code), FORMAT_ICONS[code]), callback_data=MenuAction(
             action="set_format", menu_id=menu.id, category=code,
         ).pack())] for code in MENU_FORMATS
     ]
     options.append([InlineKeyboardButton(
-        text=text_for(language, "До замовлення", "К заказу", "Back to order"),
+        text=text_for(language, "⬅️ До замовлення", "⬅️ К заказу", "⬅️ Back to order"),
         callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id).pack(),
     )])
     await message.answer(text_for(
@@ -775,6 +778,7 @@ async def _show_order_review(message: Message, menu: Menu) -> None:
         name = getattr(menu, "kids_display_name", None)
         rows[1:3] = [f"{say('Світ', 'Мир', 'World')}: {kids_text(language, THEMES[theme][0])}"]
         rows[-1] = say("Фото не завантажуються", "Фото не загружаются", "No photos are uploaded")
+        rows.append(say("🎮 Бонус: ігрова місія у PDF", "🎮 Бонус: игровая миссия в PDF", "🎮 Bonus: a game mission in the PDF"))
         if name:
             rows.append(f"{say('Ім’я', 'Имя', 'Name')}: {escape_title(name)}")
     groups = ([], [])
@@ -789,21 +793,21 @@ async def _show_order_review(message: Message, menu: Menu) -> None:
     sections = [say("Страви", "Блюда", "Dishes"), say("Напої", "Напитки", "Drinks")]
     keyboard = InlineKeyboardBuilder()
     keyboard.button(
-        text=say("Підтвердити й створити", "Подтвердить и создать", "Confirm and create"),
+        text=say("✅ Підтвердити й створити", "✅ Подтвердить и создать", "✅ Confirm and create"),
         callback_data=MenuAction(action="approve_order", menu_id=menu.id, category=_review_signature(menu)),
     )
     if not menu.is_paid:
         keyboard.button(
-            text=say("Змінити формат", "Изменить формат", "Change format"),
+            text=say("📄 Змінити формат", "📄 Изменить формат", "📄 Change format"),
             callback_data=MenuAction(action="choose_format", menu_id=menu.id),
         )
         keyboard.button(
-            text=say("Змінити замовлення", "Изменить заказ", "Edit order"),
+            text=say("⚙️ Змінити замовлення", "⚙️ Изменить заказ", "⚙️ Edit order"),
             callback_data=MenuAction(action="menu_more", menu_id=menu.id),
         )
     else:
         keyboard.button(
-            text=say("До замовлення", "К заказу", "Back to order"),
+            text=say("⬅️ До замовлення", "⬅️ К заказу", "⬅️ Back to order"),
             callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id),
         )
     keyboard.adjust(1)
@@ -936,13 +940,14 @@ async def show_menu_edit_options(
         if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
             language = menu.customer.language
             for label, action in (
-                (("Змінити страви", "Изменить блюда", "Edit dishes"), "bulk_items"),
-                (("Змінити світ", "Изменить мир", "Change world"), "kids_choose_theme"),
-                (("Змінити підпис", "Изменить имя", "Change name"), "kids_name"),
-                (("Змінити формат", "Изменить формат", "Change format"), "choose_format"),
+                (("🍽️ Змінити страви", "🍽️ Изменить блюда", "🍽️ Edit dishes"), "bulk_items"),
+                (("🌍 Змінити світ", "🌍 Изменить мир", "🌍 Change world"), "kids_choose_theme"),
+                (("✍️ Змінити підпис", "✍️ Изменить имя", "✍️ Change name"), "kids_name"),
+                (("📄 Змінити формат", "📄 Изменить формат", "📄 Change format"), "choose_format"),
             ):
                 builder.button(text=kids_text(language, label), callback_data=MenuAction(action=action, menu_id=menu.id))
-        builder.button(text="⬅️", callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id))
+        builder.button(text=kids_text(menu.customer.language, ("⬅️ До замовлення", "⬅️ К заказу", "⬅️ Back to order")),
+                       callback_data=MenuAction(action="menu_dashboard", menu_id=menu.id))
         builder.adjust(1)
         await callback.answer()
         await callback.message.answer(kids_text(menu.customer.language, ("Налаштування", "Настройки", "Settings")),
@@ -960,7 +965,7 @@ async def show_menu_edit_options(
         builder.button(text=label, callback_data=MenuAction(action=action, menu_id=menu.id))
     if menu.status in (MenuStatus.DRAFT, MenuStatus.FAILED) and not menu.is_paid:
         builder.button(
-            text=text_for(str(menu.customer.language), "Змінити формат файлу", "Изменить формат файла", "Change file format"),
+            text=text_for(str(menu.customer.language), "📄 Змінити формат файлу", "📄 Изменить формат файла", "📄 Change file format"),
             callback_data=MenuAction(action="choose_format", menu_id=menu.id),
         )
         builder.button(text="🎭 Изменить тематику",
@@ -1386,7 +1391,7 @@ async def pick_item_category(
     builder = InlineKeyboardBuilder()
     for category, label in zip(categories, labels.get(str(language), labels["ru"]), strict=True):
         builder.button(
-            text=label,
+            text=with_icon(label, DISH_ICONS[category.value]),
             callback_data=MenuAction(
                 action="edit_category", menu_id=menu.id, category=category.value,
             ),
@@ -1535,7 +1540,7 @@ async def prompt_menu_plan(
         await callback.message.edit_text(
             kids_input_example(language),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text=text_for(language, "До замовлення", "К заказу", "Back to order"),
+                [InlineKeyboardButton(text=text_for(language, "⬅️ До замовлення", "⬅️ К заказу", "⬅️ Back to order"),
                                       callback_data=MenuAction(action="view", menu_id=menu.id).pack())],
             ]),
             parse_mode="HTML",
@@ -2052,7 +2057,7 @@ async def reuse_saved_looks(
                             action="reuse_confirm", menu_id=draft.id, category=str(source_id),
                         ).pack(),
                     ))
-                builder.row(InlineKeyboardButton(text="Назад / Back", callback_data=f"menu:view:{draft.id}:"))
+                builder.row(InlineKeyboardButton(text="⬅️ Назад / Back", callback_data=f"menu:view:{draft.id}:"))
                 keyboard = builder.as_markup()
                 body = look_text(
                     language,
@@ -2102,7 +2107,7 @@ async def completed_order_extras(
                         ))
                 title = look_text(language, "Выберите рецепты для сохранения", "Оберіть рецепти для збереження", "Choose recipes to save")
             keyboard.row(InlineKeyboardButton(
-                text=look_text(language, "Назад", "Назад", "Back"), callback_data=f"menu:view:{menu.id}:",
+                text=look_text(language, "⬅️ Назад", "⬅️ Назад", "⬅️ Back"), callback_data=f"menu:view:{menu.id}:",
             ))
         await callback.answer()
         await callback.message.answer(title, reply_markup=keyboard.as_markup())
@@ -2168,11 +2173,11 @@ async def studio_library(
                     continue
                 target = f"menu:view:{menu_id}:" if kind == "favorites" else f"studio:{kind}:show:{menu_id}"
                 keyboard.row(
-                    InlineKeyboardButton(text=entry_label, callback_data=target),
+                    InlineKeyboardButton(text=with_icon(entry_label, {"recipes": "🍳", "favorites": "♡", "looks": "🖼"}.get(kind, "📦")), callback_data=target),
                     InlineKeyboardButton(text="✕", callback_data=f"studio:{kind}:remove:{menu_id}"),
                 )
             keyboard.row(InlineKeyboardButton(
-                text=look_text(language, "Назад", "Назад", "Back"), callback_data="home_orders",
+                text=look_text(language, "⬅️ Назад", "⬅️ Назад", "⬅️ Back"), callback_data="home_orders",
             ))
             title = (
                 look_text(language, "♡ Избранные меню", "♡ Обрані меню", "♡ Favorite menus")

@@ -26,6 +26,7 @@ CARDS = {
             "Pick a world for your printable kids’ menu. A name is optional; no photo needed.\n\n"
             "Choose “Kids menu” on the next screen.",
         ),
+        ("Дитяче меню", "Детское меню", "Kids menu"),
     ),
     "gift": CampaignCard(
         "prod_manifestation", "gift.jpg",

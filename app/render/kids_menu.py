@@ -25,19 +25,44 @@ from app.database.models import ItemCategory
 from app.services.kids_menu import THEMES, kids_text, theme_art, validate_kids_items
 from app.services.menu_wizard import display_dish_title, is_cocoa_drink
 
+# Type and copy are a coherent design system per world, not artwork labels
+# pasted on top. All names remain exactly as entered; no invented identity.
+WORLD_TYPE = {
+    "kids_space": ("DejaVuSansMono-Bold.ttf", "#FFE297",
+                   ("Час поповнити запаси енергії!", "Пора пополнить запасы энергии!", "Time to refuel for your expedition!")),
+    "kids_lab": ("DejaVuSerif-BoldItalic.ttf", "#F6D6FF",
+                 ("Час для смачних відкриттів!", "Время вкусных открытий!", "Time for delicious discoveries!")),
+    "kids_dino": ("DejaVuSansCondensed-Bold.ttf", "#F2EDAC",
+                  ("Вирушай назустріч пригодам!", "Вперёд навстречу приключениям!", "Off on an adventure!")),
+    "kids_race": ("DejaVuSansCondensed-BoldOblique.ttf", "#FFE4A4",
+                  ("Час добре заправитися перед гонкою!", "Пора заправиться как следует!", "Time to fuel up for the race!")),
+    "kids_ocean": ("DejaVuSansCondensed-Bold.ttf", "#B9F4FF",
+                   ("Пірнай у смачну пригоду!", "Ныряй в вкусное приключение!", "Dive into a delicious adventure!")),
+    "kids_dragon": ("DejaVuSerifCondensed-BoldItalic.ttf", "#FFE2B2",
+                    ("Дракони чекають на бенкет!", "Драконы ждут пиршества!", "The dragons await a feast!")),
+    "kids_heroes": ("DejaVuSansCondensed-BoldOblique.ttf", "#FFD38B",
+                    ("Час відновити суперсилу!", "Время восстановить суперсилу!", "Time to recharge your superpowers!")),
+    "kids_mage": ("DejaVuSerifCondensed-BoldItalic.ttf", "#FCE2A0",
+                  ("Час для чарівного частування!", "Время волшебного угощения!", "Time for a magical feast!")),
+}
 
-def _font(size: int, bold: bool = False):
-    filename = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+
+def _font(size: int, bold: bool = False, family: str | None = None):
+    filename = family or ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
     try:
         return ImageFont.truetype(filename, size)
     except OSError:
-        return ImageFont.load_default(size=size)
+        try:
+            return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+        except OSError:
+            return ImageFont.load_default(size=size)
 
 
-def _center(draw, text, box, size, color, *, bold=False, lines=2):
+def _center(draw, text, box, size, color, *, bold=False, lines=2, family=None, complete=False):
     x0, y0, x1, y1 = box
-    for font_size in range(size, max(16, size // 2) - 1, -max(1, size // 12)):
-        font = _font(font_size, bold)
+    floor = 12 if complete else max(16, size // 2)
+    for font_size in range(size, floor - 1, -max(1, size // 18)):
+        font = _font(font_size, bold, family)
         chunks = [""]
         for word in text.split():
             test = (chunks[-1] + " " + word).strip()
@@ -50,17 +75,19 @@ def _center(draw, text, box, size, color, *, bold=False, lines=2):
         if len(chunks) <= lines and bounds[2] - bounds[0] <= x1 - x0 and bounds[3] - bounds[1] <= y1 - y0:
             break
     else:
-        font = _font(max(16, size // 2), bold)
+        font = _font(floor, bold, family)
         wrapped = " ".join(text.split())
-        while wrapped and draw.textlength(wrapped + "…", font=font) > x1 - x0:
-            wrapped = wrapped[:-1]
-        wrapped += "…"
+        if not complete:
+            while wrapped and draw.textlength(wrapped + "…" , font=font) > x1 - x0:
+                wrapped = wrapped[:-1]
+            wrapped += "…"
         bounds = draw.textbbox((0, 0), wrapped, font=font)
-    draw.multiline_text(
-        ((x0 + x1 - bounds[2] - bounds[0]) / 2, (y0 + y1 - bounds[3] - bounds[1]) / 2),
-        wrapped, fill=color, font=font, align="center",
-        stroke_width=max(1, font.size // 35), stroke_fill="#14202b",
-    )
+    position = ((x0 + x1 - bounds[2] - bounds[0]) / 2, (y0 + y1 - bounds[3] - bounds[1]) / 2)
+    # Soft offset shadow, not the heavy black outline of the previous version.
+    shadow = max(1, font.size // 28)
+    draw.multiline_text((position[0]+shadow, position[1]+shadow), wrapped, fill="#14202b",
+                        font=font, align="center")
+    draw.multiline_text(position, wrapped, fill=color, font=font, align="center")
 
 
 def _drink(item) -> bool:
@@ -196,6 +223,12 @@ def _food_scene(page, source, box):
     x = (x0 + x1 - food.width) // 2
     # All dishes in a row sit on the same visual surface.
     y = y1 - food.height
+    # A narrow contact shadow anchors the plate or retained photo on
+    # its real surface; it is not a circular crop or a plate replacement.
+    ellipse = Image.new("L", (food.width, max(8,food.height//7)))
+    ImageDraw.Draw(ellipse).ellipse((food.width//12, 0, food.width*11//12, ellipse.height-1),fill=130)
+    ellipse = ellipse.filter(ImageFilter.GaussianBlur(max(2,food.height//85)))
+    page.paste(Image.new("RGB",ellipse.size,"#111a22"),(x,y1-ellipse.height//2),ellipse)
     if identified:
         # Shadow follows the actual photo silhouette, not an imposed disc.
         shadow = mask.filter(ImageFilter.GaussianBlur(max(3, food.height / 48))).point(lambda v: round(v * .42))
@@ -203,32 +236,95 @@ def _food_scene(page, source, box):
     page.paste(food, (x, y), mask)
 
 
-def _shared_table(page, top, end, dark, accent):
-    """One softly lit tabletop per row, running across the entire scene.
+# Every world has a physical serving surface. The food remains a real photo;
+# these stage elements are drawn behind it and never change its ingredients.
+WORLD_STAGE = {
+    "kids_race": ("#172634", "#465b70", "#b74436", "#e9b35d"),
+    "kids_space": ("#0d203b", "#335875", "#79b8dc", "#f7d16f"),
+    "kids_lab": ("#261c38", "#755776", "#df92d4", "#b4ece9"),
+    "kids_dino": ("#173a2c", "#5a6246", "#9ca66b", "#e5d5a0"),
+    "kids_ocean": ("#123947", "#34717c", "#68bcc2", "#b3e4d2"),
+    "kids_dragon": ("#282333", "#62516a", "#ba9564", "#f9dca0"),
+    "kids_heroes": ("#172e35", "#45616a", "#ab7741", "#ffe3a5"),
+    "kids_mage": ("#30231e", "#705239", "#c59a52", "#f3dfad"),
+}
 
-    Not independent tiles: the same surface anchors every plate and its title.
-    """
-    width = page.width
-    height = end - top
-    if height <= 0:
-        return
-    dark_rgb = ImageColor.getrgb(dark)
-    warm_rgb = ImageColor.getrgb(accent)
-    color = tuple(round(d * .75 + a * .25) for d,a in zip(dark_rgb,warm_rgb,strict=True))
-    overlay = Image.new("RGB", (width,height), color)
-    strip = Image.new("L", (1,height))
-    values = []
-    for y in range(height):
-        t = y / height
-        strength = min(1., t / .28, (1-t) / .28)
-        values.append(round(208 * max(0, strength)))
-    strip.putdata(values)
-    surface = ImageDraw.Draw(overlay)
-    # The edge reads as a workbench / banquet table, running behind all dishes.
-    edge = tuple(round(d * .62 + a * .38) for d,a in zip(dark_rgb,warm_rgb,strict=True))
-    surface.line((0, round(height * .57), width, round(height * .57)), fill=edge,
-                 width=max(2, height // 38))
-    page.paste(overlay,(0,top),strip.resize((width,height)))
+
+def stage_art(theme: str) -> Path:
+    return theme_art(theme).with_name(f"{theme}_stage.webp")
+
+
+def _world_stage(page, theme, box):
+    """An original 3-D serving prop, not a graphic frame or photo tile."""
+    left,top,right,bottom=box
+    width,height=right-left,bottom-top
+    with Image.open(stage_art(theme)) as source:
+        stage=ImageOps.contain(source.convert("RGBA"),(width,round(height*.38)),Image.Resampling.LANCZOS)
+    # Position top of the actual physical tabletop at the food contact point.
+    x=(left+right-stage.width)//2
+    y=bottom-stage.height
+    page.paste(stage,(x,y),stage)
+    baseline=y+round(stage.height*.27)
+    # Wide photo and natural alpha shadow, with full food/plate retained.
+    food_box=(max(left,x),top,min(right,x+stage.width),baseline)
+    label_box=(left,baseline+round(stage.height*.34),right,bottom)
+    return food_box,label_box
+
+
+# One completely illustrated workshop, not a repeated sprite. The coordinates
+# reference six real tool cabinets in the actual art. The positions are in
+# visual reading order; empty benches remain part of the room for small menus.
+RACE_FIXTURES = (
+    ((.055,.23,.38,.485),(.07,.488,.37,.535)),
+    ((.42,.22,.65,.407),(.43,.425,.64,.48)),
+    ((.71,.28,.94,.484),(.71,.50,.94,.55)),
+    ((.045,.535,.222,.709),(.045,.74,.222,.80)),
+    ((.40,.49,.69,.691),(.31,.73,.67,.79)),
+    ((.73,.56,.953,.721),(.73,.75,.953,.81)),
+)
+
+
+def _fixture_boxes(size, count):
+    selected = {1:(0,),2:(0,4),3:(0,2,4),4:(0,2,3,4),5:(0,1,2,4,5),6:tuple(range(6))}[count]
+    def px(box):
+        return tuple(round(v*size[i%2]) for i,v in enumerate(box))
+    return [(px(RACE_FIXTURES[i][0]),px(RACE_FIXTURES[i][1])) for i in selected]
+
+
+def _scene_layout(size, count, theme):
+    width,height=size
+    if not 1<=count<=6:
+        raise ValueError("One to six meals per composition")
+    # Independently placed foreground props, not rows and columns.
+    wide=width>height
+    if wide:
+        positions={
+            1:[(.14,.30,.78,.88)],
+            2:[(.07,.30,.49,.84),(.52,.39,.94,.89)],
+            3:[(.06,.31,.35,.80),(.37,.40,.67,.89),(.69,.29,.94,.75)],
+            4:[(.06,.28,.46,.61),(.51,.32,.94,.59),(.09,.65,.43,.89),(.47,.61,.92,.86)],
+            5:[(.06,.27,.35,.62),(.39,.30,.66,.55),(.70,.34,.94,.61),
+               (.10,.64,.47,.89),(.51,.63,.91,.89)],
+            6:[(.06,.27,.39,.62),(.42,.28,.67,.52),(.70,.34,.94,.61),
+               (.08,.65,.30,.89),(.40,.55,.65,.87),(.68,.64,.93,.89)],
+        }[count]
+    else:
+        positions={
+            1:[(.08,.31,.91,.88)],
+            2:[(.07,.29,.67,.59),(.30,.61,.93,.89)],
+            3:[(.07,.29,.57,.60),(.60,.38,.95,.65),(.15,.63,.57,.89)],
+            4:[(.06,.29,.56,.56),(.59,.36,.94,.63),(.08,.60,.44,.89),(.47,.65,.93,.89)],
+            5:[(.06,.29,.53,.49),(.57,.33,.94,.54),(.07,.53,.47,.70),
+               (.50,.57,.94,.74),(.16,.75,.83,.89)],
+            6:[(.06,.29,.52,.49),(.56,.33,.94,.51),(.08,.52,.48,.69),
+               (.51,.54,.92,.73),(.07,.72,.48,.89),(.52,.75,.94,.89)],
+        }[count]
+    # On alternate scenes, reflect the lower part horizontally (the top
+    # title/hero remains unchanged). Mix the visual sizes and directions.
+    if theme in {"kids_space","kids_ocean","kids_dragon"}:
+        positions=[(1-x1,y0,1-x0,y1) for x0,y0,x1,y1 in positions]
+    return [tuple(round(v*(width if i%2==0 else height)) for i,v in enumerate(box))
+            for box in positions]
 
 
 def _page(menu, size, items, art, theme, page_number, page_count):
@@ -236,58 +332,69 @@ def _page(menu, size, items, art, theme, page_number, page_count):
     name, challenge, colors = THEMES[theme]
     dark, _, accent = colors
     width, height = size
-    page = _backdrop(art, size, theme, dark, accent)
+    illustrated_race = theme == "kids_race" and width > height
+    if illustrated_race:
+        with Image.open(theme_art(theme).with_name("kids_race_scene.jpg")) as scene:
+            page=scene.convert("RGB").resize(size,Image.Resampling.LANCZOS)
+        # Quiet bottom fade so the signature and activity remain readable.
+        fade=Image.new("L",(1,height))
+        fade.putdata([round(218*max(0,(y/height-.85)/.15)) for y in range(height)])
+        page.paste(Image.new("RGB",size,"#0b1320"),(0,0),fade.resize(size))
+    else:
+        page = _backdrop(art, size, theme, dark, accent)
     draw = ImageDraw.Draw(page)
     m = round(width * .062)
-    title = kids_text(lang, name)
+    world = kids_text(lang, name)
+    family, highlight, welcome = WORLD_TYPE[theme]
     display_name = getattr(menu, "kids_display_name", None)
-    subtitle = (kids_text(lang, ("Це твоє меню,", "Это твоё меню,", "This menu is for you,")) + f" {display_name}!"
-                if display_name else kids_text(lang, ("Меню для тебе", "Меню для тебя", "A menu for you")))
-    # All seven reviewed worlds place the hero on the right. Keep both
-    # title and subtitle on the left in landscape AND portrait formats.
+    personal = display_name or kids_text(lang, ("Твоє меню", "Твоё меню", "Your menu"))
     text_right = round(width * (.62 if width > height else .59))
-    _center(draw, title, (m, round(height * .032), text_right, round(height * .145)),
-            round(min(width * .058, height * .062)), "white", bold=True)
-    _center(draw, subtitle, (m, round(height * .145), text_right, round(height * .193)),
-            round(min(width * .031, height * .029)), "white", bold=False)
+    # Soft left-side light falloff protects the personal title while leaving
+    # the character and surrounding illustration unobscured.
+    shade = Image.new("L", (140, 100))
+    shade.putdata([
+        round(215 * max(0., 1 - x / 112) ** .75 * max(0., min(1., (27-y)/8)))
+        for y in range(100) for x in range(140)
+    ])
+    page.paste(Image.new("RGB", size, _mix(dark, .26)), (0,0), shade.resize(size))
+    _center(draw, world.upper(), (m, round(height * .024), text_right, round(height * .072)),
+            round(min(width * .033, height * .037)), "#F6F0DB", bold=True, lines=1, complete=True)
+    _center(draw, personal, (m, round(height * .076), text_right, round(height * .163)),
+            round(min(width * .104, height * .092)), highlight, bold=True, family=family, complete=True)
+    _center(draw, kids_text(lang, welcome), (m, round(height * .168), text_right, round(height * .224)),
+            round(min(width * .029, height * .029)), "#FFF3D9", bold=True, complete=True)
 
-    max_cols = 3 if width > height else 2
-    # Balanced last rows: fewer items get extra width and remain centered.
-    cols = min(max_cols, len(items))
-    if cols == 3 and len(items) == 4:
-        cols = 2
-    rows = (len(items) + cols - 1) // cols
-    # The artwork continues behind the food, freeing a much larger area for
-    # the actual menu. Six A3 items are large, rather than thumbnail tiles.
-    grid_top = round(height * (.248 if width > height else .275))
-    grid_bottom = round(height * .915)
-    gap = round(min(width, height) * .014)
-    row_height = (grid_bottom - grid_top - gap * (rows - 1)) // rows
-    for row in range(rows):
-        group = items[row * cols:(row + 1) * cols]
-        col_width = (width - 2 * m - gap * (cols - 1)) // cols
-        group_width = len(group) * col_width + (len(group) - 1) * gap
-        origin = (width - group_width) // 2
-        top = grid_top + row * (row_height + gap)
-        caption_h = max(round(row_height * .17), round(width * .031))
-        photo_height = row_height - caption_h
-        _shared_table(page, top + round(photo_height * .69), top + row_height, dark, accent)
-        for col, item in enumerate(group):
-            left = origin + col * (col_width + gap)
-            with Image.open(item.image_path) as source:
-                _food_scene(page, source, (left, top, left + col_width, top + photo_height))
-            caption_start = top + row_height - caption_h
-            _center(draw, display_dish_title(item.title),
-                    (left + gap // 4, caption_start, left + col_width - gap // 4,
-                     top + row_height),
-                    round(min(row_height * .12, col_width * .07)), "white", bold=True)
-    footer = (m, round(height * .928), width - m, round(height * .980))
+    if illustrated_race:
+        slots=_fixture_boxes(size,len(items))
+    else:
+        boxes=_scene_layout(size,len(items),theme)
+        slots=[_world_stage(page,theme,box) for box in boxes]
+    for item,(food_box,label_box) in zip(items,slots,strict=True):
+        with Image.open(item.image_path) as source:
+            _food_scene(page,source,food_box)
+        x0,y0,x1,y1=label_box
+        # Shade gently behind the lettering, with transparent edges, not
+        # rectangular black strips over the illustrated furniture.
+        shade=_edge_fade((x1-x0,y1-y0)).point(lambda v: round(v*.38))
+        page.paste(Image.new("RGB",shade.size,"#101a24"),(x0,y0),shade)
+        _center(draw,display_dish_title(item.title),label_box,
+                round(min((x1-x0)*.08,(y1-y0)*.77)),"#FFF1D7",bold=True,
+                family="DejaVuSansCondensed-Bold.ttf",complete=True)
+    gap = round(min(size)*.014)
+    # The mission is addressed to the recipient on every page, including
+    # multi-page menus. Atelier credits remain visibly separate from the child.
+    footer = (m, round(height * .905), width - m, round(height * .949))
     footer_text = kids_text(lang, challenge)
+    if display_name:
+        footer_text = f"{display_name}, {footer_text[:1].lower()}{footer_text[1:]}"
     if page_count > 1:
         footer_text += f"  ·  {page_number}/{page_count}"
     draw.line((m, footer[1], width - m, footer[1]), fill=accent, width=max(3, gap // 8))
-    _center(draw, footer_text, footer, round(min(width * .029, height * .026)),
-            "white", bold=True, lines=2)
+    _center(draw, footer_text, footer, round(min(width * .028, height * .027)),
+            "#FFF3D9", bold=True, lines=2, complete=True)
+    credit = kids_text(lang, ("Створено з любов’ю", "Создано с любовью", "Made with love"))
+    _center(draw, f"{credit} · OLGA VOLOSHENKO", (m, round(height * .952), width-m, round(height * .988)),
+            round(min(width * .021, height * .023)), highlight, bold=True, lines=1, complete=True)
     return page
 
 
@@ -313,8 +420,13 @@ def render_kids_pdf(menu, directory: Path, theme: str) -> tuple[Path, Path, Path
     count = (len(items) + per_page - 1) // per_page
     with Image.open(theme_art(theme)) as source:
         art = source.convert("RGB")
-    for i in range(count):
-        with _page(menu, size, items[i * per_page:(i + 1) * per_page], art, theme, i + 1, count) as page:
+    from app.render.kids_game import game_page
+
+    for i in range(count+1):
+        is_game = i == count
+        rendered = (game_page(menu,size,art,theme) if is_game else
+                    _page(menu,size,items[i*per_page:(i+1)*per_page],art,theme,i+1,count))
+        with rendered as page:
             memory = BytesIO()
             if fmt == "a3":
                 page.convert("CMYK").save(memory, "JPEG", quality=91, subsampling=0)
@@ -331,7 +443,7 @@ def render_kids_pdf(menu, directory: Path, theme: str) -> tuple[Path, Path, Path
                     pdf.line(.5 * mm, y, 2.5 * mm, y)
                     pdf.line(paper[0] - 2.5 * mm, y, paper[0] - .5 * mm, y)
             pdf.showPage()
-            if i < 2:
+            if i == 0 or is_game:
                 page.thumbnail((920, 1200), Image.Resampling.LANCZOS)
                 layer = Image.new("RGBA", page.size)
                 draw = ImageDraw.Draw(layer)
@@ -342,7 +454,5 @@ def render_kids_pdf(menu, directory: Path, theme: str) -> tuple[Path, Path, Path
                               font=_font(35, True), fill=(255, 255, 255, 205))
                 page.paste(layer, (0, 0), layer)
                 page.save(cover if i == 0 else inside, "JPEG", quality=88)
-                if count == 1:
-                    page.save(inside, "JPEG", quality=88)
     pdf.save()
     return cover, inside, path

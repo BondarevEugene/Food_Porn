@@ -94,7 +94,7 @@ def test_labels_only_affect_visible_button_and_preserve_test_mark(monkeypatch):
     first = InlineKeyboardButton(text="old · 🧪 TEST", callback_data="prod_food_porn")
     admin = InlineKeyboardButton(text="Admin", callback_data="admin_home")
     rows = managed.apply_home_labels([[first], [admin]], "ru")
-    assert rows[0][0].text == "Новое меню · 🧪 TEST"
+    assert rows[0][0].text == "🍽 Новое меню · 🧪 TEST"
     assert rows[0][0].callback_data == first.callback_data
     assert rows[1][0] == admin
     assert first.text == "old · 🧪 TEST"
@@ -128,7 +128,7 @@ def test_wayforpay_order_and_caption_preserve_existing_invoice_and_test(monkeypa
     )
     rows = result.inline_keyboard
     assert rows[0][0].url == "https://example.invalid/existing-checkout"
-    assert rows[0][0].text == "🧪 ТЕСТ · Выбрать оплату · WayForPay · 5.00 UAH"
+    assert rows[0][0].text == "🧪 ТЕСТ · 💳 Выбрать оплату · WayForPay · 5.00 UAH"
     assert rows[1][0].callback_data == "check_wayforpay:7"
     assert rows[2][0] == original.inline_keyboard[0][0]
     assert rows[-1][0].callback_data == "back_to_products"
