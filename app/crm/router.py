@@ -70,6 +70,7 @@ from app.services.gift_cleanup import cleanup_scratch
 from app.services.menu_delivery import telegram_document
 from app.services.payment import PaymentService
 from app.services.product_catalog import catalog_rows
+from app.services.seasonal_looks import SeasonalLook, seasonal_catalog, store_seasonal
 from app.services.settings_service import PRODUCT_KEYS, PRODUCT_MODES, product_modes
 
 logger = logging.getLogger(__name__)
@@ -1131,6 +1132,8 @@ async def settings(identity: Identity):
         result = await service.crm_settings(session)
     async with async_session_maker() as session:
         result["availability"] = await product_modes(session)
+        if identity.get("owner"):
+            result["seasonal_looks"] = [theme.model_dump() for theme in (await seasonal_catalog(session)).values()]
     config = get_settings()
     result["services"] = {
         "portmone": PaymentService(config).portmone_ready,
@@ -1141,6 +1144,23 @@ async def settings(identity: Identity):
         "encryption": bool(config.crm_encryption_key.get_secret_value()),
     }
     return result
+
+
+@router.put("/api/seasonal-looks")
+async def update_seasonal_look(payload: SeasonalLook, identity: Identity):
+    require_owner(identity)
+    try:
+        async with async_session_maker() as session:
+            before = (await seasonal_catalog(session)).get(payload.code)
+            await store_seasonal(session, payload)
+            service.audit(session, identity["actor"], "portrait.seasonal", {
+                "before": before.model_dump() if before else None,
+                "after": payload.model_dump(),
+            })
+            await session.commit()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"ok": True}
 
 
 @router.patch("/api/settings")

@@ -2537,3 +2537,22 @@ async def test_disk_warning_threshold_settings_default_and_owner_only(crm, tmp_p
         assert reply.status_code == 422
     assert (await crm.client.put(settings_path, headers=signed(), json=config)).json() == config
     assert (await crm.client.get(overview, headers=signed())).json()["disk_warning"] == config
+
+
+@pytest.mark.asyncio
+async def test_admin_seasonal_looks_are_owner_only_and_persistent(crm):
+    crm.settings.crm_vip_telegram_ids = (12,)
+    path = "/crm/api/seasonal-looks"
+    payload = {"code": "s_spring", "enabled": True, "title_ru": "🌸 Весна",
+               "title_uk": "🌸 Весна", "title_en": "🌸 Spring",
+               "direction": "Elegant pastel spring clothing and natural daylight.", "national": False}
+    assert (await crm.client.put(path, headers=signed(12), json=payload)).status_code == 403
+    assert (await crm.client.put(path, json=payload)).status_code == 401
+    assert (await crm.client.put(path, headers=signed(), json=payload)).status_code == 200
+    settings = (await crm.client.get("/crm/api/settings", headers=signed())).json()
+    assert any(row == payload for row in settings["seasonal_looks"])
+    payload["enabled"] = False
+    assert (await crm.client.put(path, headers=signed(), json=payload)).status_code == 200
+    settings = (await crm.client.get("/crm/api/settings", headers=signed())).json()
+    assert any(row == payload for row in settings["seasonal_looks"])
+    assert (await crm.client.put(path, headers=signed(), json={**payload, "code": "original"})).status_code == 422

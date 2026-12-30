@@ -7,8 +7,10 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.config import get_settings
-from app.database.models import AppSetting, Customer, Menu
-from app.services.portrait_review import PortraitReview
+from app.database.models import AppSetting, Customer, Menu, MenuStatus
+from app.services.portrait_appearance import PRESETS
+from app.services.portrait_review import ROLES, PortraitReview
+from app.services.seasonal_looks import seasonal_catalog, seasonal_prompt
 from app.services.settings_service import get_vip_users
 
 
@@ -173,4 +175,54 @@ class PortraitReviewStore:
                 payload["initial_setup"] = "ready"
             return ready
 
+        return await self.change(menu_id, customer_id, operation)
+
+    async def choose_preset(self, menu_id: int, customer_id: int, role: str, code: str):
+        """Freeze a ready-made look for both initial scenes, or one gallery revision.
+
+        Disabled or unknown seasonal buttons fail closed. Existing selections retain
+        their snapshot, so admin changes cannot alter an order already in progress.
+        """
+        if role not in ROLES:
+            raise ValueError("Unknown portrait role")
+        menu = await self.session.scalar(select(Menu).where(Menu.id == menu_id).with_for_update())
+        if menu is None or menu.customer_id != customer_id or menu.status not in (MenuStatus.QUEUED, MenuStatus.FAILED, MenuStatus.PARTIAL_SUCCESS) or menu.source_channel != "telegram":
+            raise ValueError("Order unavailable")
+        from app.services.kids_menu import kids_theme
+        if kids_theme(menu):
+            raise ValueError("Kids menu has no personal portraits")
+        customer = await self.session.get(Customer, customer_id)
+        if customer is None:
+            raise ValueError("Customer unavailable")
+        if code in PRESETS:
+            choices = dict(PRESETS[code])
+            note = ""
+        else:
+            theme = (await seasonal_catalog(self.session)).get(code)
+            if theme is None or not theme.enabled:
+                raise ValueError("Look unavailable")
+            choices = {"makeup": "original", "hair": "original", "retouch": "minimal", "expression": "soft_smile"}
+            note = seasonal_prompt(theme, customer.country or "")
+        def operation(review, payload):
+            if review.approved or review.pending_role:
+                raise ValueError("Review locked")
+            initial = not any(review.variants.values())
+            if initial:
+                if payload.get("mode") not in (None, "manual") or payload.get("initial_setup") == "ready":
+                    raise ValueError("Initial portrait already selected")
+                payload["mode"] = "manual"
+                payload["initial_setup"] = "ready"
+                payload["initial_confirmed"] = list(ROLES)
+                menu.status = MenuStatus.QUEUED
+                menu.dispatch_pending = True
+                parts = ROLES
+            else:
+                if not all(review.variants.values()) or not review.can_revise:
+                    raise ValueError("Revision unavailable")
+                parts = (role,)
+            for part in parts:
+                payload.setdefault("appearance", {})[part] = dict(choices)
+                payload.setdefault("notes", {})[part] = note
+                payload.setdefault("presets", {})[part] = code
+            return initial, -1 if review.included_revisions == -1 else review.remaining
         return await self.change(menu_id, customer_id, operation)

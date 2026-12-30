@@ -49,13 +49,10 @@ from app.bot.handlers.wallpaper import text_for
 from app.bot.helpers import current_customer
 from app.bot.menu_customer_ui import completed_order_keyboard, completed_order_text
 from app.bot.portrait_review_ui import (
-    GROUPS,
-    appearance_keyboard,
     gallery_keyboard,
-    look_label,
     look_text,
-    option_keyboard,
     preset_keyboard,
+    preset_title,
     summary_keyboard,
 )
 from app.config import Settings, get_settings
@@ -110,9 +107,10 @@ from app.services.menu_wizard import (
     meal_label,
     parse_menu_plan,
 )
-from app.services.portrait_appearance import OPTIONS, PRESETS
+from app.services.portrait_appearance import PRESET_LABELS
 from app.services.portrait_review_store import PortraitReviewStore
 from app.services.portrait_revision import PortraitRevisionService
+from app.services.seasonal_looks import seasonal_catalog
 from app.services.shopping import aggregate_shopping_list
 from app.services.storage import InvalidImageError, PhotoTransferUnavailable, StorageService
 from app.workers.menu_pipeline import MenuPipeline
@@ -2234,38 +2232,47 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                 raise ValueError("Customer unavailable")
             language = customer.language
             store = PortraitReviewStore(session, username=callback.from_user.username or "")
-            if action == "note":
-                review = await store.read(menu_id, customer.id)
-                if review.approved or review.pending_role:
-                    raise ValueError("Review locked")
+            # Legacy manual controls lead to the new one-step catalog, without
+            # mutating old individual settings or spending a generation attempt.
+            if action in ("mode", "initial", "note", "settings", "option", "set", "confirm", "group", "presets", "reset", "copy"):
+                def selectable(review, payload):
+                    initial = not any(review.variants.values())
+                    if review.approved or review.pending_role or (
+                        initial and (payload.get("initial_setup") == "ready" or payload.get("mode") == "auto")
+                    ) or (not initial and not review.can_revise):
+                        raise ValueError("Review locked")
+                    return initial
+                initial = await store.change(menu_id, customer.id, selectable)
+                themes = await seasonal_catalog(session)
                 await session.commit()
-                await state.set_state(PremiumMenuStates.waiting_for_look_note)
-                await state.update_data(look_menu_id=menu_id, look_role=role)
                 await callback.answer()
-                await callback.message.answer(look_text(language, "Напишите пожелания (до 300 символов).", "Напишіть побажання (до 300 символів).", "Enter your preferences (up to 300 characters)."))
+                await state.clear()
+                title = preset_title(language) if initial else look_text(language, "🎭 Выберите новый образ для этой фотографии", "🎭 Оберіть новий образ для цієї фотографії", "🎭 Choose a new look for this photo")
+                send = callback.message.edit_text if callback.message.text else callback.message.answer
+                try:
+                    await send(title, reply_markup=preset_keyboard(menu_id, role, language, initial=initial, seasonal=themes.values()), parse_mode=None)
+                except TelegramBadRequest as exc:
+                    if "message is not modified" not in str(exc):
+                        raise
                 return
-            if action == "mode":
-                await store.set_mode(menu_id, customer.id, args[0])
+            if action == "preset":
+                code = args[0]
+                themes = await seasonal_catalog(session)
+                initial, remaining = await store.choose_preset(menu_id, customer.id, role, code)
                 await session.commit()
                 await callback.answer()
-                await callback.message.edit_reply_markup(reply_markup=None)
-                if args[0] == "manual":
-                    await callback.message.answer(look_text(language, "Настройте обложку, затем разворот.", "Налаштуйте обкладинку, потім розворот.", "Customize the cover, then the spread."), reply_markup=appearance_keyboard(menu_id, "cover", {}, language, initial=True))
+                await state.clear()
+                if initial:
+                    try:
+                        await callback.message.edit_reply_markup(reply_markup=None)
+                    except TelegramBadRequest:
+                        pass
+                    await pipeline.submit(menu_id, callback.from_user.id, pending_only=True)
                 else:
-                    await pipeline.submit(menu_id, callback.from_user.id)
-                return
-            if action == "initial":
-                ready = await store.confirm_initial(menu_id, customer.id, role)
-                await session.commit()
-                await callback.answer()
-                if ready:
-                    await callback.message.edit_reply_markup(reply_markup=None)
-                    await pipeline.submit(menu_id, callback.from_user.id)
-                else:
-                    other = "spread" if role == "cover" else "cover"
-                    _, appearances, _, _ = await store.initial_setup(menu_id, customer.id)
-                    await session.commit()
-                    await callback.message.answer(look_text(language, "Настройте второй образ.", "Налаштуйте другий образ.", "Customize the other portrait."), reply_markup=appearance_keyboard(menu_id, other, appearances.get(other, {}), language, initial=True))
+                    label = look_text(language, *PRESET_LABELS[code]) if code in PRESET_LABELS else look_text(language, themes[code].title_ru, themes[code].title_uk, themes[code].title_en)
+                    send = callback.message.edit_text if callback.message.text else callback.message.answer
+                    await send(label + "\n" + look_text(language, "Создание нового портрета использует одну попытку.", "Створення нового портрета використовує одну спробу.", "Creating a new portrait uses one attempt."),
+                               reply_markup=summary_keyboard(menu_id, role, remaining, language), parse_mode=None)
                 return
             if action == "approve":
                 await store.approve(menu_id, customer.id)
@@ -2306,78 +2313,6 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
                     reply_markup=gallery_keyboard(menu_id, role, review, index, language),
                 )
                 return
-            if action in ("settings", "option", "set", "confirm", "group", "presets", "preset", "reset", "copy"):
-                def configure(review, payload):
-                    if review.approved or review.pending_role or (payload.get("initial_setup") == "ready" and not all(review.variants.values())):
-                        raise ValueError("Review locked")
-                    if payload.get("initial_setup") == "editing" and action in ("set", "reset", "copy", "preset"):
-                        payload["initial_confirmed"] = [part for part in payload.get("initial_confirmed", []) if part != role]
-                    choices = payload.setdefault("appearance", {}).setdefault(role, {})
-                    if action == "copy":
-                        other = "spread" if role == "cover" else "cover"
-                        choices.clear()
-                        choices.update(payload["appearance"].get(other, {}))
-                        notes = payload.setdefault("notes", {})
-                        notes[role] = notes.get(other, "")
-                    if action == "reset":
-                        choices.clear()
-                        payload.setdefault("notes", {}).pop(role, None)
-                    if action == "preset":
-                        choices.clear()
-                        choices.update(PRESETS[args[0]])
-                    if action == "set":
-                        category, value = map(int, args)
-                        if not 0 <= category < len(OPTIONS):
-                            raise ValueError("Unknown category")
-                        key = tuple(OPTIONS)[category]
-                        if not 0 <= value < len(OPTIONS[key]):
-                            raise ValueError("Unknown option")
-                        choices[key] = OPTIONS[key][value]
-                    return dict(choices), -1 if review.included_revisions == -1 else review.remaining
-
-                choices, remaining = await store.change(menu_id, customer.id, configure)
-                note = await store.change(menu_id, customer.id, lambda review, payload: payload.get("notes", {}).get(role, ""))
-                initial_state, _, _, _ = await store.initial_setup(menu_id, customer.id)
-                initial = initial_state == "editing"
-                await session.commit()
-                if action == "confirm":
-                    keyboard = summary_keyboard(menu_id, role, remaining, language, initial=initial)
-                elif action == "option":
-                    keyboard = option_keyboard(menu_id, role, int(args[0]), language, choices)
-                elif action == "presets":
-                    keyboard = preset_keyboard(menu_id, role, language)
-                elif action == "group":
-                    group = int(args[0])
-                    if not 0 <= group < len(GROUPS):
-                        raise ValueError("Unknown group")
-                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group, initial=initial)
-                elif action == "set":
-                    key = tuple(OPTIONS)[int(args[0])]
-                    group = next(i for i, (_, keys) in enumerate(GROUPS) if key in keys)
-                    keyboard = appearance_keyboard(menu_id, role, choices, language, group=group, initial=initial)
-                else:
-                    keyboard = appearance_keyboard(menu_id, role, choices, language, initial=initial)
-                await callback.answer()
-                send_settings = callback.message.edit_text if callback.message.text else callback.message.answer
-                title = look_text(language, "Студия образа", "Студія образу", "Look studio")
-                part = look_text(language, "Обложка", "Обкладинка", "Cover") if role == "cover" else look_text(language, "Разворот", "Розворот", "Inside spread")
-                title += f" / {part}"
-                if action in ("group", "set", "option"):
-                    group_index = int(args[0]) if action == "group" else next(i for i, (_, keys) in enumerate(GROUPS) if tuple(OPTIONS)[int(args[0])] in keys)
-                    title += f" / {group_index + 1}/4 · {look_text(language, *GROUPS[group_index][0])}"
-                    if action == "option":
-                        title += f" / {look_label(tuple(OPTIONS)[int(args[0])], language)}"
-                body = title + f"\n\n✓ {len(choices)}/{len(OPTIONS)} · " + look_text(language, "Осталось попыток", "Залишилося спроб", "Attempts remaining") + f": {'∞' if remaining == -1 else remaining}"
-                if action == "confirm":
-                    body += "\n\n" + "\n".join(f"{'✓' if key in choices else '○'} {look_label(key, language)}: {look_label(choices[key], language) if key in choices else look_text(language, 'Автоматически', 'Автоматично', 'Automatic')}" for key in OPTIONS)
-                    if note:
-                        body += "\n\n" + look_text(language, "Пожелания: ", "Побажання: ", "Preferences: ") + note
-                try:
-                    await send_settings(body, reply_markup=keyboard, parse_mode=None)
-                except TelegramBadRequest as exc:
-                    if "message is not modified" not in str(exc):
-                        raise
-                return
             index = int(args[0])
             if action == "select":
                 review = await store.choose(menu_id, customer.id, role, index)
@@ -2401,35 +2336,28 @@ async def personal_look_gallery(callback: CallbackQuery, pipeline: MenuPipeline,
 
 @router.message(PremiumMenuStates.waiting_for_look_note, F.text)
 async def receive_look_note(message: Message, state: FSMContext):
+    """Recover sessions left in the removed free-text manual editing step."""
     data = await state.get_data()
     menu_id, role = data.get("look_menu_id"), data.get("look_role")
+    await state.clear()
     async with async_session_maker() as session:
         customer = await session.scalar(select(Customer).where(Customer.telegram_user_id == message.from_user.id))
         if customer is None or role not in ("cover", "spread") or not menu_id:
-            await state.clear()
             return
-        language = customer.language
-        note = message.text.strip()
-        if len(note) > 300:
-            await message.answer(look_text(language, "Максимум 300 символов.", "Максимум 300 символів.", "Maximum 300 characters."))
-            return
-
-        def save(review, payload):
-            if review.approved or review.pending_role or (payload.get("initial_setup") == "ready" and not all(review.variants.values())):
-                raise ValueError("Review locked")
-            payload["initial_confirmed"] = [part for part in payload.get("initial_confirmed", []) if part != role]
-            payload.setdefault("notes", {})[role] = note
-            return dict(payload.get("appearance", {}).get(role, {})), payload.get("initial_setup") == "editing"
-
+        store = PortraitReviewStore(session, username=message.from_user.username or "")
         try:
-            choices, initial = await PortraitReviewStore(session, username=message.from_user.username or "").change(menu_id, customer.id, save)
+            review = await store.read(menu_id, customer.id)
+            initial = not any(review.variants.values())
+            setup, _, _, _ = await store.initial_setup(menu_id, customer.id)
+            if review.approved or review.pending_role or (initial and setup == "ready") or (not initial and not review.can_revise):
+                raise ValueError("Review locked")
+            themes = await seasonal_catalog(session)
             await session.commit()
         except ValueError:
-            await state.clear()
-            await message.answer(look_text(language, "Образ недоступен.", "Образ недоступний.", "Look unavailable."))
+            await message.answer(look_text(customer.language, "Образ недоступен.", "Образ недоступний.", "Look unavailable."))
             return
-    await state.clear()
-    await message.answer(look_text(language, "✓ Пожелания сохранены", "✓ Побажання збережено", "✓ Preferences saved"), reply_markup=appearance_keyboard(menu_id, role, choices, language, initial=initial))
+    await message.answer(preset_title(customer.language) if initial else look_text(customer.language, "🎭 Выберите готовый образ", "🎭 Оберіть готовий образ", "🎭 Choose a ready-made look"),
+                         reply_markup=preset_keyboard(menu_id, role, customer.language, initial=initial, seasonal=themes.values()))
 
 
 @router.callback_query(F.data.startswith("menu:"))

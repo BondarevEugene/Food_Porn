@@ -237,10 +237,9 @@ class BookletRenderer:
         self._draw_print_marks(outside)
         self._draw_print_marks(inside)
 
-        outside_print = directory / "outside_cmyk.jpg"
-        inside_print = directory / "inside_cmyk.jpg"
-        outside.convert("CMYK").save(outside_print, "JPEG", quality=96, subsampling=0, dpi=(300, 300))
-        inside.convert("CMYK").save(inside_print, "JPEG", quality=96, subsampling=0, dpi=(300, 300))
+        # Preserve the approved RGB appearance in the delivered PDF. An unmanaged
+        # CMYK conversion produces a washed-out proof on phones and is not a
+        # press-specific color separation. The print shop applies its own profile.
 
         outside_preview = directory / "preview_outside.jpg"
         inside_preview = directory / "preview_inside.jpg"
@@ -248,7 +247,7 @@ class BookletRenderer:
         self._save_preview(inside, inside_preview)
 
         pdf_path = directory / f"food_porn_menu_{menu.id}_A3_print.pdf"
-        self._write_pdf(pdf_path, outside_print, inside_print, menu.id)
+        self._write_pdf(pdf_path, outside, inside, menu.id)
         return RenderedFiles(outside_preview, inside_preview, pdf_path)
 
     @staticmethod
@@ -1154,15 +1153,15 @@ class BookletRenderer:
         draw.line((fold_x, 0, fold_x, max(5, self.bleed // 2)), fill=(105, 85, 62), width=width)
         draw.line((fold_x, self.page_h - max(5, self.bleed // 2), fold_x, self.page_h), fill=(105, 85, 62), width=width)
 
-    def _write_pdf(self, path: Path, outside: Path, inside: Path, menu_id: int) -> None:
+    def _write_pdf(self, path: Path, outside: Image.Image, inside: Image.Image, menu_id: int) -> None:
         page_size = ((self.TRIM_W_MM + 2 * self.BLEED_MM) * mm, (self.TRIM_H_MM + 2 * self.BLEED_MM) * mm)
         pdf = canvas.Canvas(str(path), pagesize=page_size, pageCompression=1)
         pdf.setTitle(f"Food_Porn Menu {menu_id} — A3 Print")
         pdf.setAuthor("Food_Porn Telegram Bot")
-        pdf.setSubject("Two-sided A3 folded menu, 3 mm bleed, CMYK artwork")
+        pdf.setSubject("Two-sided A3 folded menu, 3 mm bleed, RGB artwork; press profile conversion by printer")
         for label, artwork in (("OUTSIDE", outside), ("INSIDE", inside)):
             pdf.addPageLabel(0 if label == "OUTSIDE" else 1, style="D", start=1, prefix=f"{label}-")
-            pdf.drawImage(str(artwork), 0, 0, width=page_size[0], height=page_size[1], preserveAspectRatio=False, mask=None)
+            pdf.drawImage(self._pdf_jpeg(artwork, quality=96), 0, 0, width=page_size[0], height=page_size[1], preserveAspectRatio=False, mask=None)
             pdf.showPage()
         pdf.save()
 

@@ -1,7 +1,14 @@
 import pytest
 
-from app.bot.portrait_review_ui import LABELS, appearance_keyboard, preset_keyboard
-from app.services.portrait_appearance import OPTIONS, automatic_appearance, build_appearance_prompt
+from app.bot.portrait_review_ui import LABELS, gallery_keyboard, preset_keyboard
+from app.services.portrait_appearance import (
+    OPTIONS,
+    PRESETS,
+    automatic_appearance,
+    build_appearance_prompt,
+)
+from app.services.portrait_review import PortraitReview
+from app.services.seasonal_looks import DEFAULTS
 
 
 @pytest.mark.parametrize("meal", ["breakfast", "dinner"])
@@ -15,14 +22,22 @@ def test_automatic_appearance_is_complete(meal, role):
 
 
 @pytest.mark.parametrize("language", ["ru", "uk", "en"])
-def test_grouped_appearance_keyboard(language):
-    keyboard = appearance_keyboard(1, "cover", {}, language)
-    callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
-    assert sum(":group:" in callback for callback in callbacks) == 4
-    assert any(callback.endswith(":note") for callback in callbacks)
-    assert any(callback.endswith(":reset") for callback in callbacks)
-    assert preset_keyboard(1, "cover", language).inline_keyboard
+def test_ready_made_appearance_keyboard(language):
+    enabled = DEFAULTS["s_new_year"].model_copy(update={"enabled": True})
+    disabled = DEFAULTS["s_national"]
+    keyboard = preset_keyboard(1, "cover", language, initial=True, seasonal=[enabled, disabled])
+    buttons = [button for row in keyboard.inline_keyboard for button in row]
+    assert len(PRESETS) == 12
+    assert len(buttons) == 13 and len({button.text for button in buttons}) == 13
+    assert {b.callback_data.rsplit(":", 1)[-1] for b in buttons} == {*PRESETS, enabled.code}
+    assert all(len(b.callback_data.encode()) <= 64 for b in buttons)
     assert all(value in LABELS for values in OPTIONS.values() for value in values)
+    review = PortraitReview()
+    review.record("cover", "one.jpg")
+    review.record("spread", "two.jpg")
+    callbacks = [b.callback_data for row in gallery_keyboard(1, "cover", review, 0, language).inline_keyboard for b in row]
+    assert any(cb.endswith(":presets") for cb in callbacks)
+    assert not any(cb.endswith(":settings") for cb in callbacks)
 
 
 def test_custom_note_reaches_prompt():

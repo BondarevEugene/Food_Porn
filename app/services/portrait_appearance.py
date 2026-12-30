@@ -14,13 +14,39 @@ OPTIONS = {
     "retouch": ("none", "minimal", "editorial"),
 }
 
+# Twelve distinct, complete styling concepts. The pose remains the art director's
+# responsibility so both scenes keep their own action and composition.
 PRESETS = {
-    "original": {"makeup": "original", "hair": "original", "wardrobe": "original"},
-    "natural": {"makeup": "natural", "retouch": "minimal", "lighting": "soft"},
-    "evening": {"makeup": "evening", "wardrobe": "evening", "lighting": "candlelight"},
-    "romantic": {"makeup": "nude", "hair": "waves", "wardrobe": "romantic"},
-    "classic": {"makeup": "natural", "wardrobe": "classic", "accessories": "minimal"},
+    "original": {"makeup": "original", "lipstick": "original", "eyes": "original", "hair": "original", "wardrobe": "original", "accessories": "original", "expression": "original", "lighting": "theme", "retouch": "none"},
+    "natural": {"makeup": "natural", "lipstick": "nude", "eyes": "soft", "hair": "loose", "wardrobe": "casual", "color": "cream", "accessories": "minimal", "expression": "soft_smile", "lighting": "daylight", "retouch": "minimal"},
+    "romantic": {"makeup": "nude", "lipstick": "pink", "eyes": "soft", "hair": "waves", "wardrobe": "romantic", "color": "pastel", "accessories": "minimal", "expression": "romantic", "lighting": "soft", "retouch": "minimal"},
+    "classic": {"makeup": "natural", "lipstick": "nude", "eyes": "defined", "hair": "bun", "wardrobe": "classic", "color": "cream", "accessories": "pearls", "expression": "serene", "lighting": "soft", "retouch": "minimal"},
+    "evening": {"makeup": "evening", "lipstick": "berry", "eyes": "defined", "hair": "waves", "wardrobe": "evening", "color": "black", "accessories": "elegant", "expression": "confident", "lighting": "candlelight", "retouch": "editorial"},
+    "glamour": {"makeup": "glamour", "lipstick": "red", "eyes": "defined", "hair": "curls", "wardrobe": "evening", "color": "emerald", "accessories": "elegant", "expression": "confident", "lighting": "cinematic", "retouch": "editorial"},
+    "paris": {"makeup": "natural", "lipstick": "red", "eyes": "soft", "hair": "waves", "wardrobe": "classic", "color": "black", "accessories": "minimal", "expression": "smile", "lighting": "daylight", "retouch": "minimal"},
+    "linen": {"makeup": "none", "lipstick": "natural", "eyes": "natural", "hair": "loose", "wardrobe": "casual", "color": "white", "accessories": "none", "expression": "serene", "lighting": "daylight", "retouch": "minimal"},
+    "business": {"makeup": "nude", "lipstick": "nude", "eyes": "defined", "hair": "straight", "wardrobe": "business", "color": "navy", "accessories": "minimal", "expression": "confident", "lighting": "soft", "retouch": "minimal"},
+    "retro": {"makeup": "retro", "lipstick": "red", "eyes": "defined", "hair": "curls", "wardrobe": "classic", "color": "red", "accessories": "pearls", "expression": "smile", "lighting": "golden", "retouch": "editorial"},
+    "golden": {"makeup": "nude", "lipstick": "pink", "eyes": "soft", "hair": "waves", "wardrobe": "romantic", "color": "cream", "accessories": "minimal", "expression": "soft_smile", "lighting": "golden", "retouch": "minimal"},
+    "chic": {"makeup": "smoky", "lipstick": "nude", "eyes": "smoky", "hair": "ponytail", "wardrobe": "classic", "color": "black", "accessories": "none", "expression": "confident", "lighting": "cinematic", "retouch": "editorial"},
 }
+
+# Keep titles separate from individual option labels.
+PRESET_LABELS = {
+    "original": ("📷 Как на фото", "📷 Як на фото", "📷 As in photo"),
+    "natural": ("🌿 Естественная красота", "🌿 Природна краса", "🌿 Natural beauty"),
+    "romantic": ("🌸 Романтика", "🌸 Романтика", "🌸 Romance"),
+    "classic": ("💎 Тихая роскошь", "💎 Тиха розкіш", "💎 Quiet luxury"),
+    "evening": ("🌙 Вечерняя элегантность", "🌙 Вечірня елегантність", "🌙 Evening elegance"),
+    "glamour": ("✨ Красная дорожка", "✨ Червона доріжка", "✨ Red carpet"),
+    "paris": ("🥐 Парижский шик", "🥐 Паризький шик", "🥐 Parisian chic"),
+    "linen": ("☀️ Льняное утро", "☀️ Лляний ранок", "☀️ Linen morning"),
+    "business": ("🖋 Деловой стиль", "🖋 Діловий стиль", "🖋 Business style"),
+    "retro": ("🎞 Винтаж", "🎞 Вінтаж", "🎞 Vintage"),
+    "golden": ("🌅 Золотой час", "🌅 Золота година", "🌅 Golden hour"),
+    "chic": ("🖤 Модный минимализм", "🖤 Модний мінімалізм", "🖤 Modern chic"),
+}
+
 
 
 def build_appearance_prompt(choices: dict[str, str], note: str = "") -> str:
