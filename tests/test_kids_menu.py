@@ -259,3 +259,22 @@ def test_kids_food_generation_adopts_world_not_neutral_background():
     assert len(set(prompts.values())) == len(THEMES)
     assert "pit-garage" in prompts["kids_race"]
     assert all("entire serving visible" in p and "not a sticker" in p for p in prompts.values())
+
+
+@pytest.mark.parametrize("size", [(1080, 1920), (1600, 1132)])
+def test_kids_header_reserves_right_side_for_hero(tmp_path, monkeypatch, size):
+    from app.render import kids_menu as renderer
+
+    image = tmp_path / "food.png"
+    Image.new("RGB", (300, 200), "orange").save(image)
+    menu = SimpleNamespace(customer=SimpleNamespace(language="ru"), kids_display_name="Микита")
+    item = SimpleNamespace(id=1, title="Омлет", category=ItemCategory.MAIN, position=1, image_path=image)
+    boxes = []
+    monkeypatch.setattr(renderer, "_center", lambda draw, text, box, *args, **kwargs: boxes.append(box))
+    for theme in THEMES:
+        boxes.clear()
+        with Image.open(theme_art(theme)) as art:
+            with renderer._page(menu, size, [item], art.convert("RGB"), theme, 1, 1):
+                pass
+        assert len(boxes) >= 2
+        assert max(b[2] for b in boxes[:2]) <= size[0] * .63

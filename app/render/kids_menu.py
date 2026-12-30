@@ -243,9 +243,9 @@ def _page(menu, size, items, art, theme, page_number, page_count):
     display_name = getattr(menu, "kids_display_name", None)
     subtitle = (kids_text(lang, ("Це твоє меню,", "Это твоё меню,", "This menu is for you,")) + f" {display_name}!"
                 if display_name else kids_text(lang, ("Меню для тебе", "Меню для тебя", "A menu for you")))
-    # Racing artwork places the hero on the right. Give the type its own
-    # composition area and do not cover the face.
-    text_right = round(width * .58) if theme == "kids_race" and width > height else width - m
+    # All seven reviewed worlds place the hero on the right. Keep both
+    # title and subtitle on the left in landscape AND portrait formats.
+    text_right = round(width * (.62 if width > height else .59))
     _center(draw, title, (m, round(height * .032), text_right, round(height * .145)),
             round(min(width * .058, height * .062)), "white", bold=True)
     _center(draw, subtitle, (m, round(height * .145), text_right, round(height * .193)),
