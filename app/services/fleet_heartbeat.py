@@ -103,6 +103,7 @@ class FleetHeartbeat:
             while True:
                 try:
                     ident = await self.send_once(bot, client)
+                    logger.info("OmniFactory fleet heartbeat acknowledged")
                     await asyncio.gather(
                         managed_menu_steps.refresh(
                             client, origin=self.origin, key=self.bot_key, secret=self.secret, telegram_id=ident,

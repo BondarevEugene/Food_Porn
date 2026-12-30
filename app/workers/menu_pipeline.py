@@ -23,7 +23,7 @@ from pathlib import Path
 
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.keyboards import add_wayforpay_option, get_payment_keyboard
@@ -52,7 +52,13 @@ from app.services.image_generation import (
     QuotaExhaustedError,
     RetryableImageGenerationError,
 )
-from app.services.kids_menu import kids_photo_fields_empty, kids_theme, theme_art
+from app.services.kids_menu import (
+    kids_photo_fields_empty,
+    kids_recipe_allowed,
+    kids_theme,
+    theme_art,
+    validate_kids_items,
+)
 from app.services.menu_editorial import TREATMENTS, editorial_plan
 from app.services.menu_living_scene import plan_living_scene
 from app.services.menu_photo_recovery import restore_missing_menu_photos
@@ -99,8 +105,10 @@ class MenuPipeline:
         self.bot = bot
         self.settings = settings
         self.session_factory = session_factory
-        self.queue: asyncio.Queue[int] = asyncio.Queue()
+        self.queue: asyncio.Queue[tuple[int, bool]] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
+        self._recovery_task: asyncio.Task | None = None
+        self._queued_menu_ids: set[int] = set()
         self._active_menu_ids: set[int] = set()
         self._progress_messages: dict[int, int] = {}
 
@@ -123,30 +131,76 @@ class MenuPipeline:
         for _ in range(self.settings.image_concurrency):
             task = asyncio.create_task(self._worker())
             self._tasks.append(task)
+        self._recovery_task = asyncio.create_task(self._recover_dispatches(), name="menu-dispatch-recovery")
+
+    async def recover_pending_once(self, limit: int = 100) -> int:
+        """Restore only confirmed dispatches never claimed by any worker.
+
+        Old or interrupted provider work has dispatch_pending=False and remains
+        in the operator's reconciliation path. No billing or status changes here.
+        """
+        async with self.session_factory() as session:
+            result = await session.execute(
+                select(Menu.id).where(
+                    Menu.status == MenuStatus.QUEUED,
+                    Menu.dispatch_pending.is_(True),
+                    or_(Menu.processing_lease_until.is_(None), Menu.processing_lease_until < func.now()),
+                ).order_by(Menu.id).limit(limit),
+            )
+            ids = list(result.scalars())
+        restored = 0
+        for menu_id in ids:
+            if self._enqueue(menu_id, recovery_only=True):
+                restored += 1
+        return restored
+
+    async def _recover_dispatches(self) -> None:
+        while True:
+            try:
+                async with asyncio.timeout(5):
+                    restored = await self.recover_pending_once()
+                if restored:
+                    logger.info("Recovered %s approved pending menu dispatches", restored)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Menu dispatch recovery deferred (%s)", type(exc).__name__)
+            await asyncio.sleep(30)
 
     async def stop(self) -> None:
         """Корректно останавливает фоновые воркеры."""
+        if self._recovery_task is not None:
+            self._recovery_task.cancel()
+            await asyncio.gather(self._recovery_task, return_exceptions=True)
+            self._recovery_task = None
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await self.image_service.close()
         logger.info("Menu pipeline worker pool stopped.")
 
-    async def submit(self, menu_id: int, telegram_user_id: int) -> bool:
+    async def submit(self, menu_id: int, telegram_user_id: int, *, pending_only: bool = False) -> bool:
         """Ставит сет в очередь на обработку."""
-        logger.info(f"Menu ID:{menu_id} enqueued for processing by user {telegram_user_id}.")
-        await self.queue.put(menu_id)
+        self._enqueue(menu_id, recovery_only=pending_only)
         return True
 
-    async def retry(self, menu_id: int, telegram_user_id: int) -> bool:
-        return await self.submit(menu_id, telegram_user_id)
+    def _enqueue(self, menu_id: int, *, recovery_only: bool = False) -> bool:
+        if menu_id in self._queued_menu_ids or menu_id in self._active_menu_ids:
+            return False
+        self._queued_menu_ids.add(menu_id)
+        self.queue.put_nowait((menu_id, recovery_only))
+        return True
+
+    async def retry(self, menu_id: int, telegram_user_id: int, *, pending_only: bool = False) -> bool:
+        return await self.submit(menu_id, telegram_user_id, pending_only=pending_only)
 
     async def _worker(self) -> None:
         while True:
             try:
-                menu_id = await self.queue.get()
+                menu_id, recovery_only = await self.queue.get()
+                self._queued_menu_ids.discard(menu_id)
                 try:
-                    await self._process(menu_id)
+                    await self._process(menu_id, recovery_only=recovery_only)
                 finally:
                     self.queue.task_done()
             except asyncio.CancelledError:
@@ -154,7 +208,7 @@ class MenuPipeline:
             except Exception as exc:
                 logger.error(f"Critical worker failure: {exc}", exc_info=True)
 
-    async def _process(self, menu_id: int) -> None:
+    async def _process(self, menu_id: int, *, recovery_only: bool = False) -> None:
         """Deduplicate simultaneous attempts within this worker process."""
         if menu_id in self._active_menu_ids:
             logger.info("Menu %s already processing in this process; skipping duplicate", menu_id)
@@ -162,6 +216,8 @@ class MenuPipeline:
         self._active_menu_ids.add(menu_id)
         try:
             lease = MenuProcessingLease(self.session_factory, menu_id)
+            if recovery_only:
+                lease.require_pending = True
             async with lease as acquired:
                 if not acquired:
                     logger.info("Menu %s already leased or finalized; skipping", menu_id)
@@ -212,6 +268,7 @@ class MenuPipeline:
             if not kids_photo_fields_empty(menu):
                 raise ValueError("Kids menus do not accept personal photos")
             theme_art(theme)
+            validate_kids_items(getattr(menu, "items", ()))
             return theme
         require_menu_scene(self.settings, menu)
         require_menu_scene_consent(menu)
@@ -448,6 +505,11 @@ class MenuPipeline:
 
                 # Шаг 2: Генерация рецептов через LLM или локальный фоллбэк
                 cached_details, missing_titles = split_recipe_work(menu.items)
+                if theme:
+                    rejected = [title for title, details in cached_details.items() if not kids_recipe_allowed(details)]
+                    missing_titles = list(dict.fromkeys([*missing_titles, *rejected]))
+                    cached_details = {title: details for title, details in cached_details.items()
+                                      if title not in rejected}
                 menu_details = dict(cached_details)
                 if missing_titles:
                     await lease.assert_owned()
@@ -458,6 +520,7 @@ class MenuPipeline:
                         try:
                             generated_details = await self.recipe_service.generate_menu_details(
                                 missing_titles, language, user_id=customer_telegram_id, order_id=menu.id,
+                                **({"kids": True} if theme else {}),
                             )
                         except MenuRecipesUnavailable as exc:
                             generated_details, failure = exc.partial, exc

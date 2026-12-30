@@ -82,7 +82,7 @@ async def test_format_selection_review_edit_and_confirmation(tmp_path, monkeypat
     assert "изменился" in alert.await_args.args[0]
     await flow.confirm_generation(press(uid), current_approval(), state, factory, pipeline)
     await flow.confirm_generation(press(uid), current_approval(), state, factory, pipeline)
-    pipeline.submit.assert_awaited_once_with(mid, uid)
+    pipeline.submit.assert_awaited_once_with(mid, uid, pending_only=True)
     async with factory() as session:
         menu = await MenuRepository(session).get(mid)
         assert menu.status == MenuStatus.QUEUED and menu.output_format == "mobile"

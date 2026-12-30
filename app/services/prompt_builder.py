@@ -31,6 +31,7 @@ class PromptBuilder:
             f"Photorealistic appetizing food photography of {item.title!r}, on bright simple "
             "ceramic plates or in clear glass. Natural daylight, fresh colors, recognizable "
             "textures, full plate or glass in frame with a narrow margin. Square composition. "
+            "Child-friendly presentation: ordinary cups and plates, no alcohol, coffee or energy drink props. "
             "Only show the requested food or drink, without people, hands, characters, labels, "
             "logos, typography, borders, or packaging."
         )
