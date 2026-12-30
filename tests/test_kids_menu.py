@@ -212,3 +212,20 @@ def test_child_recipe_guard_catches_explicit_alcohol_in_cached_details():
     assert not kids_recipe_allowed({"ingredients": ["100 мл красного вина"], "recipe": "Тушить"})
     assert not kids_recipe_allowed({"ingredients": ["Красное вино"], "recipe": "Тушить"})
     assert not kids_recipe_allowed({"ingredients": ["Milk"], "substitutions": ["Coffee"]})
+
+
+def test_six_a3_food_images_are_prominent(tmp_path, monkeypatch):
+    from app.render import kids_menu as renderer
+
+    image = tmp_path / "food.jpg"
+    Image.new("RGB", (500, 500), "orange").save(image)
+    items = [SimpleNamespace(id=i, title=f"Блюдо {i}", category=ItemCategory.MAIN,
+                            position=i, image_path=image) for i in range(6)]
+    diameters = []
+    monkeypatch.setattr(renderer, "_food_disc", lambda page, source, center, diameter: diameters.append(diameter))
+    menu = SimpleNamespace(customer=SimpleNamespace(language="ru"), kids_display_name="Мика")
+    with Image.open(theme_art("kids_race")) as art:
+        with renderer._page(menu, (1600, 1132), items, art.convert("RGB"), "kids_race", 1, 1):
+            pass
+    assert len(diameters) == 6
+    assert min(diameters) >= 1600 * .185

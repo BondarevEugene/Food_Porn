@@ -5,7 +5,7 @@ from __future__ import annotations
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
@@ -111,12 +111,17 @@ def _backdrop(art, size, theme, dark, accent):
     return base
 
 
-def _food_disc(page, source, center, diameter, accent):
+def _food_disc(page, source, center, diameter):
     """Large food crops with a soft shadow, never white rectangular cards."""
     x, y = center
     radius = diameter // 2
     food = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"),
-                        (diameter, diameter), Image.Resampling.LANCZOS)
+                        (diameter, diameter), Image.Resampling.LANCZOS, bleed=.02)
+    # Gentle editorial grading for appetizing food; keep believable colors.
+    food = ImageEnhance.Color(food).enhance(1.15)
+    food = ImageEnhance.Contrast(food).enhance(1.07)
+    food = ImageEnhance.Brightness(food).enhance(1.045)
+    food = ImageEnhance.Sharpness(food).enhance(1.12)
     mask = Image.new("L", food.size)
     ImageDraw.Draw(mask).ellipse((1, 1, diameter - 2, diameter - 2), fill=255)
     # Keep the rounded edge clean without unnaturally stretching the food.
@@ -125,9 +130,6 @@ def _food_disc(page, source, center, diameter, accent):
     pad = max(4, diameter // 30)
     draw.ellipse((x - radius - pad, y - radius, x + radius + pad, y + radius + pad * 2),
                  fill="#14202F")
-    draw.ellipse((x - radius - pad // 2, y - radius - pad // 2,
-                  x + radius + pad // 2, y + radius + pad // 2), outline=accent,
-                 width=max(2, pad // 4))
     page.paste(food, (x - radius, y - radius), mask)
 
 
@@ -157,9 +159,11 @@ def _page(menu, size, items, art, theme, page_number, page_count):
     if cols == 3 and len(items) == 4:
         cols = 2
     rows = (len(items) + cols - 1) // cols
-    grid_top = round(height * (.395 if width > height else .355))
-    grid_bottom = round(height * .906)
-    gap = round(min(width, height) * .022)
+    # The artwork continues behind the food, freeing a much larger area for
+    # the actual menu. Six A3 items are large, rather than thumbnail tiles.
+    grid_top = round(height * (.248 if width > height else .275))
+    grid_bottom = round(height * .915)
+    gap = round(min(width, height) * .014)
     row_height = (grid_bottom - grid_top - gap * (rows - 1)) // rows
     for row in range(rows):
         group = items[row * cols:(row + 1) * cols]
@@ -167,19 +171,19 @@ def _page(menu, size, items, art, theme, page_number, page_count):
         group_width = len(group) * col_width + (len(group) - 1) * gap
         origin = (width - group_width) // 2
         top = grid_top + row * (row_height + gap)
-        caption_h = max(round(row_height * .22), round(width * .036))
-        diameter = int(min(col_width * .82, (row_height - caption_h) * .98))
+        caption_h = max(round(row_height * .17), round(width * .031))
+        diameter = int(min(col_width * .96, (row_height - caption_h) * .99))
         for col, item in enumerate(group):
             left = origin + col * (col_width + gap)
             x = left + col_width // 2
             y = top + (row_height - caption_h) // 2
             with Image.open(item.image_path) as source:
-                _food_disc(page, source, (x, y), diameter, accent)
+                _food_disc(page, source, (x, y), diameter)
             caption_start = top + row_height - caption_h
             _center(draw, display_dish_title(item.title),
                     (left + gap // 4, caption_start, left + col_width - gap // 4,
                      top + row_height),
-                    round(min(row_height * .14, col_width * .075)), "white", bold=True)
+                    round(min(row_height * .12, col_width * .07)), "white", bold=True)
     footer = (m, round(height * .928), width - m, round(height * .980))
     footer_text = kids_text(lang, challenge)
     if page_count > 1:
