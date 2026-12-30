@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from PIL import Image as PILImage
@@ -15,6 +16,8 @@ from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 from reportlab.lib.pagesizes import A5
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     BaseDocTemplate,
     Frame,
@@ -129,6 +132,40 @@ def _editorial_paragraphs(text: str, *, max_chars: int = 650) -> list[str]:
     return output
 
 
+def _book_font(*, bold: bool = False) -> str:
+    """Use an actual Cyrillic serif instead of the UI sans on supported hosts."""
+    name = "LittleLegendSerifBold" if bold else "LittleLegendSerif"
+    files = (
+        Path("/usr/share/fonts/truetype/dejavu") / ("DejaVuSerif-Bold.ttf" if bold else "DejaVuSerif.ttf"),
+        Path("C:/Windows/Fonts") / ("georgiab.ttf" if bold else "georgia.ttf"),
+    )
+    if name in pdfmetrics.getRegisteredFontNames():
+        return name
+    for path in files:
+        if path.is_file():
+            pdfmetrics.registerFont(TTFont(name, str(path)))
+            return name
+    return _font()
+
+
+def _blend(first, second, fraction):
+    return colors.Color(*(a*(1-fraction)+b*fraction for a,b in
+                          zip(first.rgb(),second.rgb(),strict=True)))
+
+
+def _cover_text(canvas, text, *, y_top, y_bottom, x, width, font, color, maximum):
+    """Fit complete text in a dedicated safe zone, never over the cover art."""
+    for size in range(maximum, 9, -1):
+        style = ParagraphStyle("CoverSafe",fontName=font,fontSize=size,leading=size*1.19,
+                               alignment=TA_CENTER,textColor=color,splitLongWords=1)
+        block=Paragraph(escape(text),style)
+        _, height=block.wrap(width,y_top-y_bottom)
+        if height <= y_top-y_bottom:
+            block.drawOn(canvas,x,y_bottom+(y_top-y_bottom-height)/2)
+            return
+    raise ValueError("Cover title cannot fit the safe text area")
+
+
 def render_illustrated_proof(
     *, title: str, dedication: str, graph: StoryGraph,
     manuscript: StoryManuscript, illustrations: dict[str, bytes],
@@ -143,7 +180,6 @@ def render_illustrated_proof(
         raise ValueError("Unsupported book palette")
     paper, accent, secondary, ink, ornament = EDITION_PALETTES[palette]
     accent_color = colors.HexColor(ornament)
-    is_dark = palette in PALETTE_GROUPS["dark"]
     if not title.strip() or not manuscript.hero_name.strip():
         raise ValueError("Title and hero are required")
     nodes = sorted(graph.nodes, key=lambda item: item.order)
@@ -162,7 +198,11 @@ def render_illustrated_proof(
     # Validate all image bytes before producing any PDF pages.
     images = {scene_id: _validated_image(raw) for scene_id, raw in illustrations.items()}
     cover_bytes = illustrations[nodes[0].id]
-    font = _font()
+    font = _book_font()
+    display_font = _book_font(bold=True)
+    interior_ink = colors.HexColor("#30394C")
+    interior_paper = _blend(colors.HexColor("#FFF9EF"), colors.HexColor(paper), .07)
+    interior_ornament = _blend(interior_ink, accent_color, .32)
     output = BytesIO()
     width, height = A5
     doc = BaseDocTemplate(
@@ -177,16 +217,23 @@ def render_illustrated_proof(
         if document.page == 1:
             canvas.setFillColor(colors.HexColor(paper))
             canvas.rect(0, 0, width, height, fill=1, stroke=0)
-            canvas.setFillColor(colors.HexColor(accent))
-            canvas.circle(width - 40, height - 75, 95, fill=1, stroke=0)
-            canvas.setFillColor(colors.HexColor(secondary))
-            canvas.circle(38, 65, 105, fill=1, stroke=0)
+            # A bookbinding-like frame, not decorative circles competing with
+            # the personal title. The title and image each own a measured zone.
             canvas.setStrokeColor(colors.HexColor(ornament))
-            canvas.setLineWidth(1.4)
-            canvas.line(52, height - 155, width - 52, height - 155)
+            canvas.setLineWidth(1.7)
+            canvas.roundRect(22, 22, width-44, height-44, 10, fill=0, stroke=1)
             canvas.setStrokeColor(colors.HexColor(ink))
-            canvas.setLineWidth(0.7)
-            canvas.roundRect(24, 23, width - 48, height - 46, 13, fill=0, stroke=1)
+            canvas.setLineWidth(.55)
+            canvas.roundRect(29, 29, width-58, height-58, 7, fill=0, stroke=1)
+            canvas.setFont(font, 9)
+            canvas.setFillColor(colors.HexColor(ink))
+            canvas.drawCentredString(width/2,height-57,"L I T T L E   L E G E N D")
+            _cover_text(canvas,title,y_top=height-76,y_bottom=height-201,x=48,width=width-94,
+                        font=display_font,color=colors.HexColor(ink),maximum=30)
+            _cover_text(canvas,manuscript.hero_name,y_top=height-209,y_bottom=height-264,
+                        x=48,width=width-94,font=font,color=colors.HexColor(ink),maximum=21)
+            canvas.setStrokeColor(accent_color)
+            canvas.line(72,height-271,width-72,height-271)
             # The approved first-scene artwork anchors the actual cover;
             # never substitute unapproved/generated media.
             with PILImage.open(BytesIO(cover_bytes)) as cover:
@@ -201,19 +248,28 @@ def render_illustrated_proof(
                 width=draw_width, height=draw_height,
                 preserveAspectRatio=True, mask="auto",
             )
+            canvas.setFont(font, 9)
+            canvas.setFillColor(colors.HexColor(ink))
+            canvas.drawCentredString(width/2,64,"A PERSONALIZED ILLUSTRATED STORY")
+            if edition == "editorial_proof":
+                canvas.setFont(font,8)
+                canvas.drawCentredString(width/2,49,"РЕДАКЦИОННЫЙ МАКЕТ · НЕ ДЛЯ ТИПОГРАФИИ")
+                canvas.drawRightString(width-46,height-34,"EDITORIAL PROOF")
+            canvas.restoreState()
+            return
         elif edition == "digital":
-            canvas.setFillColor(colors.HexColor("#FCFBFA"))
+            canvas.setFillColor(interior_paper)
             canvas.rect(0, 0, width, height, fill=1, stroke=0)
             canvas.setFillColor(colors.HexColor(accent))
             canvas.circle(width - 22, height - 21, 31, fill=1, stroke=0)
             canvas.setFillColor(colors.HexColor(secondary))
             canvas.circle(18, 21, 27, fill=1, stroke=0)
-        canvas.setStrokeColor(accent_color)
+        canvas.setStrokeColor(accent_color if document.page == 1 else interior_ornament)
         canvas.setLineWidth(0.55)
         canvas.line(48, height - 39, width - 46, height - 39)
         canvas.line(48, 40, width - 46, 40)
         canvas.setFont(font, 7)
-        canvas.setFillColor(colors.HexColor("#AFA4C7" if is_dark and document.page == 1 else "#71677C"))
+        canvas.setFillColor(colors.HexColor(ink) if document.page == 1 else interior_ink)
         canvas.drawString(48, height - 29, "L I T T L E   L E G E N D")
         if edition == "editorial_proof":
             canvas.drawRightString(width - 46, height - 29, "EDITORIAL PROOF")
@@ -221,19 +277,12 @@ def render_illustrated_proof(
         canvas.restoreState()
 
     doc.addPageTemplates(PageTemplate(id="book", frames=[frame], onPage=page))
-    cover_font_size = 25 if len(title) <= 38 else 20 if len(title) <= 65 else 16
     title_style = ParagraphStyle(
-        "Title", fontName=font, fontSize=25, leading=35,
-        textColor=colors.HexColor(ink),
-        alignment=TA_CENTER, spaceAfter=18,
+        "InteriorTitle", fontName=display_font, fontSize=22, leading=30,
+        textColor=interior_ink, alignment=TA_CENTER, spaceAfter=22,
     )
-    if cover_font_size != 25:
-        title_style = ParagraphStyle(
-            "AdaptiveTitle", parent=title_style, fontSize=cover_font_size,
-            leading=cover_font_size * 1.4,
-        )
     heading = ParagraphStyle(
-        "Chapter", fontName=font, fontSize=16, leading=24,
+        "Chapter", fontName=display_font, fontSize=16, leading=24,
         textColor=colors.HexColor("#30394C"),
         alignment=TA_LEFT, spaceAfter=15, keepWithNext=True,
     )
@@ -241,7 +290,7 @@ def render_illustrated_proof(
         "DigitalChapter", parent=heading, fontSize=17, leading=26,
     )
     body = ParagraphStyle(
-        "Body", fontName=font, fontSize=10.5, leading=18,
+        "Body", fontName=font, fontSize=11, leading=18.5,
         textColor=colors.HexColor("#30394C"),
         alignment=TA_JUSTIFY if edition == "digital" else TA_LEFT,
         firstLineIndent=13 if edition == "digital" else 0,
@@ -250,26 +299,27 @@ def render_illustrated_proof(
     )
     chapter_label = ParagraphStyle(
         "ChapterLabel", fontName=font, fontSize=8, leading=13,
-        textColor=colors.HexColor(ornament), spaceAfter=8,
+        textColor=interior_ornament, spaceAfter=8,
     )
     note = ParagraphStyle(
         "Note", parent=body, fontSize=8, leading=13,
         textColor=colors.HexColor("#657089"),
     )
     flow = [
-        Spacer(1, 12),
-        Paragraph(escape(title), title_style),
-        Paragraph(escape(manuscript.hero_name), title_style),
-        Spacer(1, 22),
-        Paragraph("A PERSONALIZED ILLUSTRATED STORY", note),
-        *([Paragraph("РЕДАКЦИОННЫЙ МАКЕТ · НЕ ДЛЯ ТИПОГРАФИИ", note)]
-          if edition == "editorial_proof" else []),
-        PageBreak(),
-        Paragraph("Посвящение", title_style),
+        Spacer(1, 1), PageBreak(),
+        Spacer(1, 48), Paragraph("Посвящение", title_style),
         Paragraph(escape(dedication or "Эта история — для тебя."), body),
         PageBreak(),
     ]
+    frame_width = width - 94 - 12
+    frame_height = height - 104 - 12
+
+    def measured(block):
+        return (block.wrap(frame_width, frame_height)[1]
+                + block.getSpaceBefore() + block.getSpaceAfter())
+
     for node in nodes:
+        opening = len(flow)
         if edition == "digital":
             flow.append(Spacer(1, 14))
             flow.append(Paragraph(
@@ -285,10 +335,20 @@ def render_illustrated_proof(
             flow.append(Paragraph(escape(node.title), heading))
             flow.append(HRFlowable(width="28%", thickness=1.1, color=accent_color,
                                    hAlign="LEFT", spaceAfter=12))
-        flow.append(images[node.id])
+        prose = [Paragraph(escape(paragraph), body)
+                 for paragraph in _editorial_paragraphs(chapters[node.id].text)]
+        image = images[node.id]
+        # Fit moderately short scenes on one illustrated page where possible.
+        # Larger chapters retain full-size calibrated art and flow naturally.
+        occupied = sum(measured(block) for block in [*flow[opening:], *prose]) + 20
+        available_art = frame_height - occupied - 8
+        if 120 <= available_art < image.drawHeight:
+            ratio = available_art / image.drawHeight
+            image.drawHeight *= ratio
+            image.drawWidth *= ratio
+        flow.append(image)
         flow.append(Spacer(1, 20))
-        for paragraph in _editorial_paragraphs(chapters[node.id].text):
-            flow.append(Paragraph(escape(paragraph), body))
+        flow.extend(prose)
         flow.append(PageBreak())
     if edition == "editorial_proof":
         flow.extend([
