@@ -23,6 +23,7 @@ from app.crm.omni_management import router as omni_management_router
 from app.crm.omni_marketing import router as omni_marketing_router
 from app.crm.omni_order_economics import router as omni_order_economics_router
 from app.crm.omni_order_quality import router as omni_order_quality_router
+from app.crm.omni_stars import router as omni_stars_router
 from app.crm.qr_login import revoke_device
 from app.crm.router import router as crm_router
 from app.crm.security import qr_session_identity
@@ -238,6 +239,7 @@ app.add_middleware(
 )
 app.include_router(crm_router)
 app.include_router(omni_finance_router)
+app.include_router(omni_stars_router)
 app.include_router(omni_attention_router)
 app.include_router(omni_management_router)
 app.include_router(omni_marketing_router)
