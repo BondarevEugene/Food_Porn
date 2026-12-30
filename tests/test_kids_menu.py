@@ -13,7 +13,7 @@ from app.config import Settings
 from app.database.models import Base, Customer, ItemCategory, Language, MenuStatus
 from app.database.repositories import MenuRepository
 from app.render.booklet import BookletRenderer, menu_render_snapshot
-from app.services.kids_menu import THEMES, clean_display_name, theme_art
+from app.services.kids_menu import COMIC_WORLD_KEYS, THEMES, clean_display_name, theme_art
 
 
 def callback(user, data=None, chat_type="private"):
@@ -371,7 +371,7 @@ def test_transparent_food_trims_empty_border_without_square_or_disc_crop():
     assert page.getpixel((340,138))!=(22,40,60)
 
 
-@pytest.mark.parametrize("theme",["kids_comic","kids_night"])
+@pytest.mark.parametrize("theme", COMIC_WORLD_KEYS)
 @pytest.mark.parametrize("lang",["ru","uk","en"])
 def test_nine_personalized_comic_frames(theme,lang):
     from app.render.kids_comic import comic_captions, comic_frames, comic_page
@@ -388,7 +388,7 @@ def test_nine_personalized_comic_frames(theme,lang):
             assert page.size==(1080,1920)
 
 
-@pytest.mark.parametrize("theme",["kids_comic","kids_night"])
+@pytest.mark.parametrize("theme", COMIC_WORLD_KEYS)
 def test_mobile_comic_has_nine_frames_over_three_bonus_pages(tmp_path,theme):
     from app.render.kids_menu import render_kids_pdf
 
@@ -417,3 +417,15 @@ def test_all_scene_fixtures_leave_food_captions_visible():
                     x0,y0,x1,y1=food
                     a,d,c,b=other
                     assert x1<=a or b<=y0 or c<=x0 or y1<=d
+
+
+def test_comic_registry_matches_telegram_and_renderer():
+    from app.render.kids_comic import COMIC_THEMES
+    from app.render.kids_menu import WORLD_STAGE, WORLD_TYPE
+    from app.render.kids_scene_layout import FIXTURES
+    from app.services.button_icons import KIDS_WORLD_ICONS
+
+    assert set(COMIC_WORLD_KEYS) == set(COMIC_THEMES)
+    assert len(COMIC_WORLD_KEYS) == 6
+    assert set(THEMES) == set(WORLD_TYPE) == set(WORLD_STAGE) == set(KIDS_WORLD_ICONS)
+    assert set(COMIC_WORLD_KEYS) <= set(FIXTURES)

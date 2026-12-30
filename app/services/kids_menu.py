@@ -37,7 +37,22 @@ THEMES = {
     "kids_night": (("Нічний патруль", "Ночной патруль", "Night Patrol"),
                   ("Яким буде твій геройський знак?", "Каким будет твой геройский знак?", "What will your hero emblem be?"),
                   ("#142032", "#fff1df", "#ed9e4f")),
+    "kids_quantum": (("Квантовий інженер", "Квантовый инженер", "Quantum Engineer"),
+                     ("Вигадай назву свого винаходу!", "Придумай название своего изобретения!", "Name your invention!"),
+                     ("#253c3d", "#fff1dc", "#ffab65")),
+    "kids_sky": (("Небесний дозор", "Небесный дозор", "Sky Watch"),
+                 ("Обери позивний своєї команди!", "Выбери позывной своей команды!", "Choose your team's call sign!"),
+                 ("#233f73", "#fff6df", "#f1c775")),
+    "kids_deep": (("Вартові глибин", "Стражи глубин", "Guardians of the Deep"),
+                  ("Придумай назву своєї експедиції!", "Придумай название своей экспедиции!", "Name your expedition!"),
+                  ("#103f46", "#e9fff1", "#68e3cd")),
+    "kids_time": (("Хранитель часу", "Хранитель времени", "Keeper of Time"),
+                  ("Вигадай назву наступної таємниці!", "Придумай название следующей тайны!", "Name your next mystery!"),
+                  ("#44253f", "#fff0cb", "#e5b65e")),
 }
+
+
+COMIC_WORLD_KEYS = ("kids_comic", "kids_night", "kids_quantum", "kids_sky", "kids_deep", "kids_time")
 
 
 def kids_theme(menu) -> str | None:
@@ -48,7 +63,7 @@ def kids_theme(menu) -> str | None:
 def theme_art(theme: str) -> Path:
     if theme not in THEMES:
         raise ValueError("Unknown kids menu theme")
-    path = ASSET_DIR / (f"{theme}_scene.jpg" if theme in {"kids_comic", "kids_night"} else f"{theme}.jpg")
+    path = ASSET_DIR / (f"{theme}_scene.jpg" if theme in COMIC_WORLD_KEYS else f"{theme}.jpg")
     if not path.is_file():
         raise ValueError("Kids menu theme artwork is unavailable")
     return path

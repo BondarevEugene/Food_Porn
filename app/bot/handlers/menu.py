@@ -68,6 +68,7 @@ from app.services import managed_menu_steps, managed_presentation
 from app.services.button_icons import DISH_ICONS, FORMAT_ICONS, KIDS_WORLD_ICONS, with_icon
 from app.services.cuisine_catalog import CUISINES, cuisine_menu
 from app.services.kids_menu import (
+    COMIC_WORLD_KEYS,
     THEMES,
     KidsMenuContentError,
     clean_display_name,
@@ -255,7 +256,7 @@ async def begin_kids_menu(
             await state.clear()
             await callback.answer()
             await callback.message.edit_text(
-                kids_text(language, ("Виберіть світ меню", "Выберите мир меню", "Choose a menu world")),
+                kids_text(language, ("Виберіть світ: казковий або коміксний 🦸", "Выберите мир: сказочный или комиксный 🦸", "Choose a fairy-tale or comic world 🦸")),
                 reply_markup=_kids_worlds(language),
             )
             return
@@ -302,7 +303,7 @@ async def edit_kids_options(
     await callback.answer()
     if action == "kids_choose_theme":
         await callback.message.edit_text(
-            kids_text(language, ("Виберіть світ меню", "Выберите мир меню", "Choose a menu world")),
+            kids_text(language, ("Виберіть світ: казковий або коміксний 🦸", "Выберите мир: сказочный или комиксный 🦸", "Choose a fairy-tale or comic world 🦸")),
             reply_markup=_kids_worlds(language, menu.id),
         )
         return
@@ -778,7 +779,7 @@ async def _show_order_review(message: Message, menu: Menu) -> None:
         name = getattr(menu, "kids_display_name", None)
         rows[1:3] = [f"{say('Світ', 'Мир', 'World')}: {kids_text(language, THEMES[theme][0])}"]
         rows[-1] = say("Фото не завантажуються", "Фото не загружаются", "No photos are uploaded")
-        if theme in {"kids_comic", "kids_night"}:
+        if theme in COMIC_WORLD_KEYS:
             rows.append(say("📖 Бонус: персональний комікс із 9 кадрів", "📖 Бонус: персональный комикс из 9 кадров", "📖 Bonus: a personalized nine-panel comic"))
         else:
             rows.append(say("🎮 Бонус: ігрова місія у PDF", "🎮 Бонус: игровая миссия в PDF", "🎮 Bonus: a game mission in the PDF"))

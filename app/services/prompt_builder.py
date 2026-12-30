@@ -39,6 +39,10 @@ class PromptBuilder:
             "kids_heroes": "original superhero rescue headquarters cafe, matte teal tabletop, warm copper light",
             "kids_comic": "city guardian clubhouse, directional violet and cool cyan light",
             "kids_night": "night detective headquarters, amber highlights and midnight blue ambient light",
+            "kids_quantum": "futuristic engineering workshop, copper, teal and amber light",
+            "kids_sky": "cloud city flight deck, cobalt and warm sunrise light",
+            "kids_deep": "underwater research citadel, emerald and coral ambient light",
+            "kids_time": "clockwork museum, burgundy shadows and warm antique gold light",
         }
         setting = settings.get(theme, "soft warm editorial light on a muted matte tabletop")
         return (
