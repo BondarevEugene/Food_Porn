@@ -447,7 +447,7 @@ class MenuPipeline:
                         continue
 
                     await lease.assert_owned()
-                    prompt = (self.prompt_builder.build_kids(item) if theme
+                    prompt = (self.prompt_builder.build_kids(item, theme=theme) if theme
                               else self.prompt_builder.build(item, scene=scene))
                     await repo.set_item_processing(item, prompt)
 

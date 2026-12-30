@@ -221,11 +221,60 @@ def test_six_a3_food_images_are_prominent(tmp_path, monkeypatch):
     Image.new("RGB", (500, 500), "orange").save(image)
     items = [SimpleNamespace(id=i, title=f"Блюдо {i}", category=ItemCategory.MAIN,
                             position=i, image_path=image) for i in range(6)]
-    diameters = []
-    monkeypatch.setattr(renderer, "_food_disc", lambda page, source, center, diameter: diameters.append(diameter))
+    boxes = []
+    monkeypatch.setattr(renderer, "_food_scene", lambda page, source, box: boxes.append(box))
     menu = SimpleNamespace(customer=SimpleNamespace(language="ru"), kids_display_name="Мика")
     with Image.open(theme_art("kids_race")) as art:
         with renderer._page(menu, (1600, 1132), items, art.convert("RGB"), "kids_race", 1, 1):
             pass
-    assert len(diameters) == 6
-    assert min(diameters) >= 1600 * .185
+    assert len(boxes) == 6
+    assert min(min(x1-x0, y1-y0) for x0,y0,x1,y1 in boxes) >= 1600 * .185
+
+
+def test_food_subject_is_not_cropped_into_a_disc():
+    from PIL import ImageDraw
+
+    from app.render.kids_menu import _food_scene, _subject_mask
+
+    src = Image.new("RGB", (240, 200), "#d4d0c8")
+    draw = ImageDraw.Draw(src)
+    # Deliberately non-circular food/plate silhouette including a projecting handle.
+    draw.rounded_rectangle((38, 38, 194, 164), radius=14, fill="#613720")
+    draw.rectangle((190, 84, 222, 108), fill="#613720")
+    mask = _subject_mask(src)
+    assert mask is not None
+    assert mask.getpixel((15, 15)) < 10
+    assert mask.getpixel((207, 96)) > 230
+    page = Image.new("RGB", (300, 250), "#16365a")
+    _food_scene(page, src, (30, 25, 270, 225))
+    assert page.getpixel((35, 30)) == (22, 54, 90)
+    assert page.getpixel((237, 121)) != (22, 54, 90)
+
+
+def test_kids_food_generation_adopts_world_not_neutral_background():
+    from app.services.prompt_builder import PromptBuilder
+
+    item = SimpleNamespace(title="Омлет")
+    prompts = {theme: PromptBuilder().build_kids(item, theme=theme) for theme in THEMES}
+    assert len(set(prompts.values())) == len(THEMES)
+    assert "pit-garage" in prompts["kids_race"]
+    assert all("entire serving visible" in p and "not a sticker" in p for p in prompts.values())
+
+
+@pytest.mark.parametrize("size", [(1080, 1920), (1600, 1132)])
+def test_kids_header_reserves_right_side_for_hero(tmp_path, monkeypatch, size):
+    from app.render import kids_menu as renderer
+
+    image = tmp_path / "food.png"
+    Image.new("RGB", (300, 200), "orange").save(image)
+    menu = SimpleNamespace(customer=SimpleNamespace(language="ru"), kids_display_name="Микита")
+    item = SimpleNamespace(id=1, title="Омлет", category=ItemCategory.MAIN, position=1, image_path=image)
+    boxes = []
+    monkeypatch.setattr(renderer, "_center", lambda draw, text, box, *args, **kwargs: boxes.append(box))
+    for theme in THEMES:
+        boxes.clear()
+        with Image.open(theme_art(theme)) as art:
+            with renderer._page(menu, size, [item], art.convert("RGB"), theme, 1, 1):
+                pass
+        assert len(boxes) >= 2
+        assert max(b[2] for b in boxes[:2]) <= size[0] * .63
