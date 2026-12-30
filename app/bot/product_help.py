@@ -124,6 +124,10 @@ KIDS_GALLERY = (
     ("menu-kids-magic.jpg", ("Дитяче меню: Школа магії", "Детское меню: Школа магии", "Kids’ menu: School of Magic")),
     ("menu-kids-heroes.jpg", ("Академія героїв", "Академия героев", "Hero Academy")),
     ("menu-kids-game.jpg", ("Бонус: ігрова місія", "Бонус: игровая миссия", "Bonus: a game mission")),
+    ("menu-kids-comic.jpg", ("Вартові міста", "Стражи города", "City Guardians")),
+    ("menu-kids-night.jpg", ("Нічний патруль", "Ночной патруль", "Night Patrol")),
+    ("menu-kids-comic-collection.jpg", ("Ще чотири коміксні світи", "Ещё четыре комиксных мира", "Four more comic worlds")),
+    ("menu-kids-comic-story.jpg", ("Бонус: комікс із 9 кадрів", "Бонус: комикс из 9 кадров", "Bonus: nine-panel comic")),
 )
 
 GIFT_GALLERY = (

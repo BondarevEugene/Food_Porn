@@ -37,6 +37,12 @@ class PromptBuilder:
             "kids_dragon": "dragon school banquet, subdued violet stone tabletop, warm golden light",
             "kids_mage": "magic academy feast, deep forest-green matte tabletop, golden candlelike light",
             "kids_heroes": "original superhero rescue headquarters cafe, matte teal tabletop, warm copper light",
+            "kids_comic": "city guardian clubhouse, directional violet and cool cyan light",
+            "kids_night": "night detective headquarters, amber highlights and midnight blue ambient light",
+            "kids_quantum": "futuristic engineering workshop, copper, teal and amber light",
+            "kids_sky": "cloud city flight deck, cobalt and warm sunrise light",
+            "kids_deep": "underwater research citadel, emerald and coral ambient light",
+            "kids_time": "clockwork museum, burgundy shadows and warm antique gold light",
         }
         setting = settings.get(theme, "soft warm editorial light on a muted matte tabletop")
         return (
@@ -44,8 +50,8 @@ class PromptBuilder:
             "Make this real dish look like part of that themed world, not a sticker or isolated photo tile. "
             "Single ordinary ceramic plate, bowl, cup or glass, entire serving visible; natural three-quarter "
             "view, full rim, gentle contact shadow, narrow safety margins on all four sides. "
-            "Food fills about 80–85 percent of the frame. Keep corners simple with a consistent matte "
-            "surface in the specified world colors and no objects at the frame edges. "
+            "Food fills about 90 percent of the frame. Prefer a truly transparent background; isolate the entire real serving with natural edges, including full rim and handle. If no alpha is supported use a uniform matte "
+            "background in the specified world colors, no objects at edges. Do not include a picture of a tabletop, square backdrop or surrounding rectangle. "
             "Juicy textures, fresh ingredients, rich natural colors, crisp detail, warm highlights, "
             "no artificial saturation, square composition. "
             "Child-friendly presentation: no alcohol, coffee or energy drink props. "

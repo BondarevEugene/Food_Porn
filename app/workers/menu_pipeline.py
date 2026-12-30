@@ -451,7 +451,7 @@ class MenuPipeline:
                               else self.prompt_builder.build(item, scene=scene))
                     await repo.set_item_processing(item, prompt)
 
-                    destination = self.settings.uploads_dir / str(menu.id) / f"item_{item.id}.jpg"
+                    destination = self.settings.uploads_dir / str(menu.id) / f"item_{item.id}{'.png' if theme else '.jpg'}"
                     try:
                         image_started = time.perf_counter()
                         path = await self.image_service.generate(

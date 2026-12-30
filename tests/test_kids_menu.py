@@ -13,7 +13,7 @@ from app.config import Settings
 from app.database.models import Base, Customer, ItemCategory, Language, MenuStatus
 from app.database.repositories import MenuRepository
 from app.render.booklet import BookletRenderer, menu_render_snapshot
-from app.services.kids_menu import THEMES, clean_display_name, theme_art
+from app.services.kids_menu import COMIC_WORLD_KEYS, THEMES, clean_display_name, theme_art
 
 
 def callback(user, data=None, chat_type="private"):
@@ -90,7 +90,7 @@ def test_all_themes_have_original_art(theme):
 
 @pytest.mark.parametrize("theme,fmt,count,aspect", [
     ("kids_space", "a3", 2, 426 / 303),
-    ("kids_lab", "a4", 2, 210 / 297),
+    ("kids_lab", "a4", 3, 210 / 297),
     ("kids_mage", "mobile", 3, 9 / 16),
 ])
 def test_renders_only_selected_pdf_without_portraits(tmp_path, theme, fmt, count, aspect):
@@ -310,11 +310,11 @@ def test_personal_title_mission_and_credit_are_separate_and_never_truncated(tmp_
 
 
 @pytest.mark.parametrize("theme", THEMES)
-def test_world_specific_scene_and_solvable_bonus(theme):
-    from app.render.kids_game import GAME_COPY, maze_passages
+def test_world_specific_scene_and_bonus(theme):
+    from app.render.kids_comic import COMIC_THEMES
+    from app.render.kids_game import GAME_COPY
     from app.render.kids_menu import WORLD_STAGE, _scene_layout, stage_art
-
-    assert theme in GAME_COPY and theme in WORLD_STAGE
+    assert (theme in GAME_COPY or theme in COMIC_THEMES) and theme in WORLD_STAGE
     with Image.open(stage_art(theme)) as sprite:
         assert sprite.mode == "RGBA" and sprite.getchannel("A").getextrema()[0] == 0
         assert sprite.width >= 500
@@ -327,15 +327,7 @@ def test_world_specific_scene_and_solvable_bonus(theme):
                        for a,d,c,b in boxes[:i])
         if count>2:
             assert len({y0 for _,y0,_,_ in boxes})>2
-    paths=maze_passages(10,12,sum(map(ord,theme)))
-    assert len(paths)==119
-    seen={(0,0)}
-    while True:
-        extended=seen|{b for a,b in paths if a in seen}|{a for a,b in paths if b in seen}
-        if extended==seen:
-            break
-        seen=extended
-    assert len(seen)==120 and (9,11) in seen
+
 
 
 def test_garage_food_and_drawer_names_fit_actual_fixtures():
@@ -348,3 +340,92 @@ def test_garage_food_and_drawer_names_fit_actual_fixtures():
             assert 0<=x0<x1<=4961 and 0<=y0<y1<3508*.9
             assert all(x1<=a or b<=y0 or c<=x0 or y1<=d
                        for a,d,c,b in boxes[:i])
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_world_quest_code_and_pattern_are_solvable(theme):
+    from app.render.kids_comic import COMIC_THEMES
+    from app.render.kids_game import quest_data
+    if theme in COMIC_THEMES:
+        pytest.skip("Comic worlds use nine illustrated story frames instead")
+    key,coded,seq,choices,answer=quest_data(theme,42)
+    assert len(key)==4 and len(set(key.values()))==4
+    assert len(coded)==4 and all(symbol in key for symbol in coded)
+    assert seq[:3]==seq[4:7] and answer==seq[3]
+    assert len(set(choices))==3 and answer in choices
+
+
+def test_transparent_food_trims_empty_border_without_square_or_disc_crop():
+    from PIL import ImageDraw
+
+    from app.render.kids_menu import _food_scene
+
+    original=Image.new("RGBA",(1024,1024))
+    draw=ImageDraw.Draw(original)
+    draw.rounded_rectangle((220,270,790,760),radius=70,fill="#d98b35")
+    draw.rectangle((760,440,900,550),fill="#d98b35")
+    page=Image.new("RGB",(400,300),"#16283c")
+    _food_scene(page,original,(20,20,380,270))
+    assert page.getpixel((21,21))==(22,40,60)
+    # A wide natural silhouette with a projecting handle survived.
+    assert page.getpixel((340,138))!=(22,40,60)
+
+
+@pytest.mark.parametrize("theme", COMIC_WORLD_KEYS)
+@pytest.mark.parametrize("lang",["ru","uk","en"])
+def test_nine_personalized_comic_frames(theme,lang):
+    from app.render.kids_comic import comic_captions, comic_frames, comic_page
+
+    name="Оля" if lang!="en" else "Olya"
+    title,lines=comic_captions(theme,lang,name)
+    assert title and len(lines)==9 and all(name in lines[i] for i in (0,4,8))
+    frames=comic_frames(theme)
+    assert len(frames)==9 and all(f.width>=300 and f.height>=250 for f in frames)
+    menu=SimpleNamespace(customer=SimpleNamespace(language=lang),kids_display_name=name)
+    comic_page(menu,(1600,1132),theme).close()
+    for i in range(3):
+        with comic_page(menu,(1080,1920),theme,i,3) as page:
+            assert page.size==(1080,1920)
+
+
+@pytest.mark.parametrize("theme", COMIC_WORLD_KEYS)
+def test_mobile_comic_has_nine_frames_over_three_bonus_pages(tmp_path,theme):
+    from app.render.kids_menu import render_kids_pdf
+
+    path=tmp_path/"dish.png"
+    Image.new("RGB",(512,512),"#ffa055").save(path)
+    menu=SimpleNamespace(id=13,output_format="mobile",customer=SimpleNamespace(language="ru"),
+        kids_display_name="Оля",items=[SimpleNamespace(id=1,title="Омлет",category=ItemCategory.MAIN,position=1,image_path=path)])
+    cover,inside,pdf=render_kids_pdf(menu,tmp_path/"book",theme)
+    assert len(PdfReader(pdf).pages)==4 and cover.exists() and inside.exists()
+
+
+def test_all_scene_fixtures_leave_food_captions_visible():
+    from app.render.kids_scene_layout import FIXTURES, landscape_fixtures
+
+    for theme in FIXTURES:
+        for count in range(1,7):
+            boxes=landscape_fixtures(theme,(1800,1273),count)
+            assert len(boxes)==count
+            for i,(food,label) in enumerate(boxes):
+                for box in (food,label):
+                    x0,y0,x1,y1=box
+                    assert 0<=x0<x1<=1800 and 0<=y0<y1<1273*.9
+                for j,(_,other) in enumerate(boxes):
+                    if i==j:
+                        continue
+                    x0,y0,x1,y1=food
+                    a,d,c,b=other
+                    assert x1<=a or b<=y0 or c<=x0 or y1<=d
+
+
+def test_comic_registry_matches_telegram_and_renderer():
+    from app.render.kids_comic import COMIC_THEMES
+    from app.render.kids_menu import WORLD_STAGE, WORLD_TYPE
+    from app.render.kids_scene_layout import FIXTURES
+    from app.services.button_icons import KIDS_WORLD_ICONS
+
+    assert set(COMIC_WORLD_KEYS) == set(COMIC_THEMES)
+    assert len(COMIC_WORLD_KEYS) == 6
+    assert set(THEMES) == set(WORLD_TYPE) == set(WORLD_STAGE) == set(KIDS_WORLD_ICONS)
+    assert set(COMIC_WORLD_KEYS) <= set(FIXTURES)

@@ -22,6 +22,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from app.database.models import ItemCategory
+from app.render.kids_scene_layout import SCENE_CROP, landscape_fixtures
 from app.services.kids_menu import THEMES, kids_text, theme_art, validate_kids_items
 from app.services.menu_wizard import display_dish_title, is_cocoa_drink
 
@@ -40,6 +41,18 @@ WORLD_TYPE = {
                    ("Пірнай у смачну пригоду!", "Ныряй в вкусное приключение!", "Dive into a delicious adventure!")),
     "kids_dragon": ("DejaVuSerifCondensed-BoldItalic.ttf", "#FFE2B2",
                     ("Дракони чекають на бенкет!", "Драконы ждут пиршества!", "The dragons await a feast!")),
+    "kids_comic": ("DejaVuSansCondensed-BoldOblique.ttf", "#D4F1FF",
+                   ("Твоя місія починається!", "Твоя миссия начинается!", "Your mission begins!")),
+    "kids_night": ("DejaVuSansCondensed-BoldOblique.ttf", "#FFD99E",
+                   ("Зарядися перед новою місією!", "Зарядись перед новой миссией!", "Power up for the next mission!")),
+    "kids_quantum": ("DejaVuSansMono-Bold.ttf", "#FFD39A",
+                     ("Винахідливість — твоя суперсила!", "Изобретательность — твоя суперсила!", "Ingenuity is your superpower!")),
+    "kids_sky": ("DejaVuSansCondensed-BoldOblique.ttf", "#FFE6A5",
+                 ("Новий горизонт чекає!", "Новый горизонт ждёт!", "A new horizon awaits!")),
+    "kids_deep": ("DejaVuSansCondensed-Bold.ttf", "#AEFFF0",
+                  ("Час для великого занурення!", "Время большого погружения!", "Time for a deep dive!")),
+    "kids_time": ("DejaVuSerifCondensed-BoldItalic.ttf", "#FBE1A6",
+                  ("Твоя пригода поза часом!", "Твоё приключение вне времени!", "Your timeless adventure!")),
     "kids_heroes": ("DejaVuSansCondensed-BoldOblique.ttf", "#FFD38B",
                     ("Час відновити суперсилу!", "Время восстановить суперсилу!", "Time to recharge your superpowers!")),
     "kids_mage": ("DejaVuSerifCondensed-BoldItalic.ttf", "#FCE2A0",
@@ -209,12 +222,28 @@ def _subject_mask(source):
 def _food_scene(page, source, box):
     """Place a large whole food photograph into the illustrated world."""
     x0, y0, x1, y1 = box
-    food = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGB"),
-                           (x1 - x0, y1 - y0), Image.Resampling.LANCZOS)
-    mask = _subject_mask(food)
-    identified = mask is not None
-    edge = _edge_fade(food.size)
-    mask = ImageChops.multiply(mask, edge) if identified else edge
+    original=ImageOps.exif_transpose(source).convert("RGBA")
+    alpha=original.getchannel("A")
+    hist=alpha.histogram()
+    visible=sum(hist[32:])/(original.width*original.height)
+    # Actual provider alpha is the best possible foreground separator. Never
+    # square-crop, fade or clip its natural serving edges.
+    identified=alpha.getextrema()[0]<32 and .05<visible<.985
+    if not identified:
+        alpha=_subject_mask(original.convert("RGB"))
+        identified=alpha is not None
+    if identified:
+        bounds=alpha.point(lambda v: 255 if v>14 else 0).getbbox()
+        if bounds:
+            original=original.crop(bounds)
+            alpha=alpha.crop(bounds)
+        original.putalpha(alpha)
+        composite=ImageOps.contain(original,(x1-x0,y1-y0),Image.Resampling.LANCZOS)
+        food=composite.convert("RGB")
+        mask=composite.getchannel("A")
+    else:
+        food=ImageOps.contain(original.convert("RGB"),(x1-x0,y1-y0),Image.Resampling.LANCZOS)
+        mask=_edge_fade(food.size)
     # Colour grading affects food only. No artificial neon saturation.
     food = ImageEnhance.Color(food).enhance(1.15)
     food = ImageEnhance.Contrast(food).enhance(1.07)
@@ -226,12 +255,12 @@ def _food_scene(page, source, box):
     # A narrow contact shadow anchors the plate or retained photo on
     # its real surface; it is not a circular crop or a plate replacement.
     ellipse = Image.new("L", (food.width, max(8,food.height//7)))
-    ImageDraw.Draw(ellipse).ellipse((food.width//12, 0, food.width*11//12, ellipse.height-1),fill=130)
+    ImageDraw.Draw(ellipse).ellipse((food.width//12, 0, food.width*11//12, ellipse.height-1),fill=95)
     ellipse = ellipse.filter(ImageFilter.GaussianBlur(max(2,food.height//85)))
     page.paste(Image.new("RGB",ellipse.size,"#111a22"),(x,y1-ellipse.height//2),ellipse)
     if identified:
         # Shadow follows the actual photo silhouette, not an imposed disc.
-        shadow = mask.filter(ImageFilter.GaussianBlur(max(3, food.height / 48))).point(lambda v: round(v * .42))
+        shadow = mask.filter(ImageFilter.GaussianBlur(max(3, food.height / 48))).point(lambda v: round(v * .33))
         page.paste(Image.new("RGB", food.size, "#14202b"), (x, y + max(2, food.height // 40)), shadow)
     page.paste(food, (x, y), mask)
 
@@ -245,13 +274,19 @@ WORLD_STAGE = {
     "kids_dino": ("#173a2c", "#5a6246", "#9ca66b", "#e5d5a0"),
     "kids_ocean": ("#123947", "#34717c", "#68bcc2", "#b3e4d2"),
     "kids_dragon": ("#282333", "#62516a", "#ba9564", "#f9dca0"),
+    "kids_comic": ("#202a49", "#485878", "#8c87e6", "#d4efff"),
+    "kids_night": ("#142032", "#344252", "#a86737", "#ffd99e"),
+    "kids_quantum": ("#253c3d", "#566d67", "#b56e38", "#ffd39a"),
+    "kids_sky": ("#233f73", "#738db3", "#e1b666", "#ffe6a5"),
+    "kids_deep": ("#103f46", "#367a79", "#65c8bc", "#aefff0"),
+    "kids_time": ("#44253f", "#6d4b53", "#bd8c42", "#fbe1a6"),
     "kids_heroes": ("#172e35", "#45616a", "#ab7741", "#ffe3a5"),
     "kids_mage": ("#30231e", "#705239", "#c59a52", "#f3dfad"),
 }
 
 
 def stage_art(theme: str) -> Path:
-    return theme_art(theme).with_name(f"{theme}_stage.webp")
+    return theme_art(theme).with_name(f"{'kids_heroes' if theme in {'kids_comic', 'kids_night'} else theme}_stage.webp")
 
 
 def _world_stage(page, theme, box):
@@ -266,7 +301,7 @@ def _world_stage(page, theme, box):
     page.paste(stage,(x,y),stage)
     baseline=y+round(stage.height*.27)
     # Wide photo and natural alpha shadow, with full food/plate retained.
-    food_box=(max(left,x),top,min(right,x+stage.width),baseline)
+    food_box=(left,top,right,baseline)
     label_box=(left,baseline+round(stage.height*.34),right,bottom)
     return food_box,label_box
 
@@ -276,10 +311,10 @@ def _world_stage(page, theme, box):
 # visual reading order; empty benches remain part of the room for small menus.
 RACE_FIXTURES = (
     ((.055,.23,.38,.485),(.07,.488,.37,.535)),
-    ((.42,.22,.65,.407),(.43,.425,.64,.48)),
-    ((.71,.28,.94,.484),(.71,.50,.94,.55)),
+    ((.40,.228,.67,.407),(.43,.425,.64,.48)),
+    ((.69,.25,.96,.484),(.71,.50,.94,.55)),
     ((.045,.535,.222,.709),(.045,.74,.222,.80)),
-    ((.40,.49,.69,.691),(.31,.73,.67,.79)),
+    ((.39,.482,.69,.691),(.31,.73,.67,.79)),
     ((.73,.56,.953,.721),(.73,.75,.953,.81)),
 )
 
@@ -332,9 +367,10 @@ def _page(menu, size, items, art, theme, page_number, page_count):
     name, challenge, colors = THEMES[theme]
     dark, _, accent = colors
     width, height = size
-    illustrated_race = theme == "kids_race" and width > height
-    if illustrated_race:
-        with Image.open(theme_art(theme).with_name("kids_race_scene.jpg")) as scene:
+    illustrated_scene = width > height and theme in SCENE_CROP
+    if illustrated_scene:
+        with Image.open(theme_art(theme).with_name(f"{theme}_scene.jpg")) as scene:
+            scene=scene.crop((0,0,scene.width,round(scene.height*SCENE_CROP[theme])))
             page=scene.convert("RGB").resize(size,Image.Resampling.LANCZOS)
         # Quiet bottom fade so the signature and activity remain readable.
         fade=Image.new("L",(1,height))
@@ -357,21 +393,26 @@ def _page(menu, size, items, art, theme, page_number, page_count):
         for y in range(100) for x in range(140)
     ])
     page.paste(Image.new("RGB", size, _mix(dark, .26)), (0,0), shade.resize(size))
-    _center(draw, world.upper(), (m, round(height * .024), text_right, round(height * .072)),
+    title_end = .064 if illustrated_scene else .072
+    name_top, name_end = (.066,.142) if illustrated_scene else (.076,.163)
+    welcome_top,welcome_end = (.145,.187) if illustrated_scene else (.168,.224)
+    _center(draw, world.upper(), (m, round(height * .024), text_right, round(height * title_end)),
             round(min(width * .033, height * .037)), "#F6F0DB", bold=True, lines=1, complete=True)
-    _center(draw, personal, (m, round(height * .076), text_right, round(height * .163)),
-            round(min(width * .104, height * .092)), highlight, bold=True, family=family, complete=True)
-    _center(draw, kids_text(lang, welcome), (m, round(height * .168), text_right, round(height * .224)),
+    _center(draw, personal, (m, round(height * name_top), text_right, round(height * name_end)),
+            round(min(width * .104, height * .093)), highlight, bold=True, family=family, complete=True)
+    _center(draw, kids_text(lang, welcome), (m, round(height * welcome_top), text_right, round(height * welcome_end)),
             round(min(width * .029, height * .029)), "#FFF3D9", bold=True, complete=True)
 
-    if illustrated_race:
-        slots=_fixture_boxes(size,len(items))
+    if illustrated_scene:
+        slots=(_fixture_boxes(size,len(items)) if theme=="kids_race" else
+               landscape_fixtures(theme,size,len(items)))
     else:
         boxes=_scene_layout(size,len(items),theme)
         slots=[_world_stage(page,theme,box) for box in boxes]
-    for item,(food_box,label_box) in zip(items,slots,strict=True):
+    for item,(food_box,_) in zip(items,slots,strict=True):
         with Image.open(item.image_path) as source:
             _food_scene(page,source,food_box)
+    for item,(_,label_box) in zip(items,slots,strict=True):
         x0,y0,x1,y1=label_box
         # Shade gently behind the lettering, with transparent edges, not
         # rectangular black strips over the illustrated furniture.
@@ -401,9 +442,9 @@ def _page(menu, size, items, art, theme, page_number, page_count):
 def render_kids_pdf(menu, directory: Path, theme: str) -> tuple[Path, Path, Path]:
     fmt = getattr(menu, "output_format", None) or "a3"
     if fmt == "mobile":
-        size, paper, margin, per_page, suffix = (1080, 1920), (360, 640), 0, 4, "mobile"
+        size, paper, margin, per_page, suffix = (1080, 1920), (360, 640), 0, 3, "mobile"
     elif fmt == "a4":
-        size, paper, margin, per_page, suffix = (2315, 3342), A4, 7 * mm, 6, "A4_home"
+        size, paper, margin, per_page, suffix = (2315, 3342), A4, 7 * mm, 4, "A4_home"
     else:
         size, paper, margin, per_page, suffix = (4961, 3508), (426 * mm, 303 * mm), 3 * mm, 6, "A3_print"
 
@@ -420,11 +461,15 @@ def render_kids_pdf(menu, directory: Path, theme: str) -> tuple[Path, Path, Path
     count = (len(items) + per_page - 1) // per_page
     with Image.open(theme_art(theme)) as source:
         art = source.convert("RGB")
+    from app.render.kids_comic import COMIC_THEMES, comic_page
     from app.render.kids_game import game_page
 
-    for i in range(count+1):
-        is_game = i == count
-        rendered = (game_page(menu,size,art,theme) if is_game else
+    comic_count = (3 if fmt == "mobile" else 1) if theme in COMIC_THEMES else 0
+    bonus_count = comic_count or 1
+    for i in range(count+bonus_count):
+        is_game = i >= count
+        rendered = ((comic_page(menu,size,theme,i-count,comic_count) if comic_count else
+                     game_page(menu,size,art,theme)) if is_game else
                     _page(menu,size,items[i*per_page:(i+1)*per_page],art,theme,i+1,count))
         with rendered as page:
             memory = BytesIO()
@@ -443,7 +488,7 @@ def render_kids_pdf(menu, directory: Path, theme: str) -> tuple[Path, Path, Path
                     pdf.line(.5 * mm, y, 2.5 * mm, y)
                     pdf.line(paper[0] - 2.5 * mm, y, paper[0] - .5 * mm, y)
             pdf.showPage()
-            if i == 0 or is_game:
+            if i == 0 or i == count:
                 page.thumbnail((920, 1200), Image.Resampling.LANCZOS)
                 layer = Image.new("RGBA", page.size)
                 draw = ImageDraw.Draw(layer)

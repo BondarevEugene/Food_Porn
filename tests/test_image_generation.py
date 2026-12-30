@@ -138,3 +138,29 @@ async def test_mock_mode_never_publishes_a_dish(tmp_path) -> None:
     with pytest.raises(ImageGenerationError, match="USE_MOCK_IMAGES"):
         await service.generate("borscht", tmp_path / "dish.jpg")
     assert not (tmp_path / "dish.jpg").exists()
+
+
+async def test_child_menu_requests_one_transparent_image_and_preserves_alpha(tmp_path):
+    from PIL import ImageDraw
+
+    source=Image.new("RGBA",(1024,1024))
+    ImageDraw.Draw(source).ellipse((100,220,924,800),fill="#d98b35")
+    buffer=io.BytesIO()
+    source.save(buffer,"PNG")
+    calls=[]
+
+    async def fake_generate(**options):
+        calls.append(options)
+        return SimpleNamespace(data=[SimpleNamespace(b64_json=base64.b64encode(buffer.getvalue()).decode(),url=None)])
+
+    service=object.__new__(ImageGenerationService)
+    service.settings=SimpleNamespace(use_mock_images=False,openai_api_key=SecretStr("test-key"),
+        image_retries=1,openai_image_model="gpt-image-1.5",openai_image_size="1024x1024",openai_image_quality="medium")
+    service.openai_client=SimpleNamespace(images=SimpleNamespace(generate=fake_generate))
+    output=tmp_path/"child-dish.png"
+    await service.generate("Entire serving",output)
+    assert len(calls)==1
+    assert calls[0]["background"]=="transparent" and calls[0]["output_format"]=="png"
+    with Image.open(output) as image:
+        assert image.mode=="RGBA" and image.getpixel((0,0))[3]==0
+        assert image.getpixel((512,512))[3]==255
