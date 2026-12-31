@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers.wallpaper import language_for, send_paid_wallpaper_files, text_for
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.database.models import WallpaperOrder, WayForPayPayment
 from app.services.stars import OrderRef, create_invoice
 from app.services.wayforpay import WayForPayService
@@ -142,15 +142,22 @@ async def view_gift_order(
             await callback.answer(_missing(lang), show_alert=True)
             return
         paid, files_exist = order.paid, _files(order) is not None
+        free_order = order.payment_system in {"free", "vip", "vip_bypass"}
     title = text_for(lang, "Карта бажань", "Карта желаний", "Wish collage")
     rows = []
     if not files_exist:
         hint = _unavailable_files(lang)
     elif paid:
-        hint = text_for(lang, "Уже оплачено. Повторної оплати не потрібно.",
-                        "Уже оплачено. Повторная оплата не нужна.", "Already paid. You don’t need to pay again.")
+        hint = (text_for(lang, "Готово. Доступ безкоштовний.", "Готово. Доступ бесплатный.",
+                         "Ready. Free access.") if free_order else text_for(
+            lang, "Уже оплачено. Повторної оплати не потрібно.",
+            "Уже оплачено. Повторная оплата не нужна.", "Already paid. You don’t need to pay again."))
         rows.append([_button(text_for(lang, "⬇️ Завантажити знову", "⬇️ Скачать снова", "⬇️ Download again"),
                              f"gift_redownload:{order_id}")])
+    elif get_settings().public_free_generation_enabled:
+        hint = text_for(lang, "Нові платежі вимкнено. Ви можете створити новий колаж безкоштовно.",
+                        "Новые платежи отключены. Вы можете создать новый коллаж бесплатно.",
+                        "New payments are paused. You can create a new collage for free.")
     else:
         hint = text_for(lang, "Колаж готовий і чекає оплати.", "Коллаж готов и ждёт оплаты.",
                         "Your collage is ready and awaiting payment.")
@@ -198,6 +205,10 @@ async def reopen_gift_checkout(
 ) -> None:
     lang = await _private_lang(callback, state)
     if lang is None:
+        return
+    if settings.public_free_generation_enabled:
+        await callback.answer(text_for(lang, "Нові платежі вимкнено.", "Новые платежи отключены.",
+                                       "New payments are paused."), show_alert=True)
         return
     order_id = int(callback.data.split(":")[1])
     owner = callback.from_user.id

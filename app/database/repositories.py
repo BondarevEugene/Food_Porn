@@ -523,7 +523,7 @@ class MenuRepository:
         await self._commit()
         return True
 
-    async def grant_vip_menu_access(self, menu_id: int) -> bool:
+    async def grant_vip_menu_access(self, menu_id: int, *, public_launch: bool = False) -> bool:
         """Grant an already-verified VIP order without a fake provider invoice.
 
         Call only after the caller has independently checked VIP eligibility.
@@ -535,14 +535,17 @@ class MenuRepository:
         if menu is None:
             raise LookupError(f"Menu {menu_id} not found")
         if menu.is_paid:
-            if menu.payment_system != "vip_bypass":
+            if menu.payment_system not in {"vip_bypass", "free"}:
                 return False
             return True
         if menu.status not in {MenuStatus.QUEUED, MenuStatus.IMAGES_READY}:
             raise ValueError(f"Menu {menu_id} cannot receive VIP bypass in {menu.status}")
         menu.is_paid = True
-        menu.payment_id = f"VIP_PASS_{menu_id}"
-        menu.payment_system = "vip_bypass"
+        menu.payment_id = f"{'FREE_PASS' if public_launch else 'VIP_PASS'}_{menu_id}"
+        menu.payment_system = "free" if public_launch else "vip_bypass"
+        if public_launch:
+            menu.price_amount = Decimal("0")
+            menu.stars_amount = 0
         menu.paid_at = menu.paid_at or datetime.now(UTC)
         menu.status = MenuStatus.PAID
         await self._commit()

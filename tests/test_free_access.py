@@ -89,3 +89,13 @@ async def test_no_free_access_and_no_payment_keeps_uploads(tmp_path, monkeypatch
     await wallpaper.generate_wallpapers(message, state, settings, None)
     assert photo.is_file()
     assert "бесплатный доступ не настроен" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_public_free_launch_is_customer_access_not_administrator_or_vip():
+    settings = Settings(_env_file=None, public_free_generation_enabled=True,
+                        admin_telegram_ids=(), free_generation_telegram_ids=(), default_vip_users=[])
+    assert await free_access.has_free_customer_access(123, None, settings, None)
+    assert not await free_access.has_free_generation_access(123, None, settings, None)
+    disabled = settings.model_copy(update={"public_free_generation_enabled": False})
+    assert not await free_access.has_free_customer_access(123, None, disabled, None)

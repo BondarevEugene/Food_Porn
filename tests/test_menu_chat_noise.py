@@ -34,7 +34,7 @@ async def test_automatic_paid_menu_keeps_details_in_artifacts_not_chat(monkeypat
         menu_pipeline, "PortraitReviewStore",
         Mock(return_value=SimpleNamespace(mode=AsyncMock(return_value="auto"))),
     )
-    monkeypatch.setattr(menu_pipeline, "has_free_generation_access", AsyncMock(return_value=False))
+    monkeypatch.setattr(menu_pipeline, "has_free_customer_access", AsyncMock(return_value=False))
     monkeypatch.setattr(menu_pipeline, "menu_scene_enabled", lambda *_: True)
     choices = {"wardrobe": "test-setting"}
     monkeypatch.setattr(menu_pipeline, "automatic_appearance", lambda *_: choices)

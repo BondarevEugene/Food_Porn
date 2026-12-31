@@ -10,6 +10,7 @@ from aiogram.types import LabeledPrice
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import get_settings
 from app.database.models import FileKind, Menu, MenuStatus, VideoStoryOrder, WallpaperOrder
 
 
@@ -39,6 +40,8 @@ def parse_payload(payload: str) -> OrderRef | None:
 
 
 async def create_invoice(bot: Bot, ref: OrderRef) -> str:
+    if get_settings().public_free_generation_enabled:
+        raise ValueError("New payments are paused during the free launch")
     if ref.stars < 1:
         raise ValueError("The Star price has not been configured")
     title = {"menu": "Гастрономічний подарунок", "wallpaper": "Історія п’яти бажань", "video_story": "Відеоісторія бажань"}[ref.kind]
@@ -54,6 +57,8 @@ async def create_invoice(bot: Bot, ref: OrderRef) -> str:
 async def payment_is_available(
     factory: async_sessionmaker[AsyncSession], ref: OrderRef,
 ) -> bool:
+    if get_settings().public_free_generation_enabled:
+        return False
     async with factory() as session:
         if ref.kind == "menu":
             menu = await session.get(Menu, ref.order_id)

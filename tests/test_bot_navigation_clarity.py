@@ -96,7 +96,7 @@ async def test_change_product_from_review_preserves_draft_and_invalidates_quote(
         "goals": ["Дом у моря"] * 5, "style": "light", "photos": ["photo-1"],
     }
     callback = SimpleNamespace(
-        answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()),
+        from_user=SimpleNamespace(id=42), answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()),
     )
     state = SimpleNamespace(
         get_state=AsyncMock(return_value=WallpaperStates.waiting_for_confirmation.state),
@@ -116,7 +116,7 @@ async def test_change_product_from_review_preserves_draft_and_invalidates_quote(
 @pytest.mark.asyncio
 async def test_change_product_rejects_stale_review():
     callback = SimpleNamespace(
-        answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()),
+        from_user=SimpleNamespace(id=42), answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()),
     )
     state = SimpleNamespace(get_state=AsyncMock(return_value=WallpaperStates.waiting_for_product.state))
     await wallpaper.change_gift_product_from_review(callback, state)
@@ -338,3 +338,18 @@ async def test_storefront_respects_disabled_menu_and_keeps_other_products(monkey
     message.answer_photo.assert_not_awaited()
     assert "a collage" in message.answer.await_args.args[0]
     assert "storybook" in message.answer.await_args.kwargs["reply_markup"].inline_keyboard[1][0].text.lower()
+
+
+async def test_home_and_start_do_not_clear_an_in_progress_collage():
+    from app.bot.handlers import start, wallpaper
+
+    state = SimpleNamespace(get_data=AsyncMock(return_value={"ui_lang": "ru"}),
+                            clear=AsyncMock(), update_data=AsyncMock())
+    message = SimpleNamespace(text="/start", from_user=SimpleNamespace(id=42), answer=AsyncMock())
+    callback = guide_callback("back_to_products")
+    async with wallpaper.get_user_lock(42):
+        await start.cmd_start(message, state)
+        await start.callback_back_to_products(callback, state)
+    state.clear.assert_not_awaited()
+    message.answer.assert_awaited_once()
+    callback.answer.assert_awaited_once()

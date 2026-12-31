@@ -126,6 +126,9 @@ async def checkout(checkout_token: str) -> HTMLResponse:
             raise HTTPException(404, "Payment link not found")
         if payment.status == "approved":
             return HTMLResponse("<h2>Оплату вже підтверджено. Поверніться до Telegram.</h2>")
+        if settings.public_free_generation_enabled:
+            return HTMLResponse("<h2>Оплата тимчасово вимкнена. Поверніться до Telegram.</h2>", status_code=409,
+                                headers={"Cache-Control": "no-store"})
         if payment.status != "pending":
             raise HTTPException(409, "Payment link is no longer active")
         if not payment.test_mode and await _product_is_paid(payment):

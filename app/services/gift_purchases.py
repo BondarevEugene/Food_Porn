@@ -23,6 +23,14 @@ COLLAGE_PRICE_KEY = "wayforpay_wallpaper_price_uah"
 VIDEO_PRICE_KEY = "wayforpay_video_story_price_uah"
 
 
+class GiftPriceUnavailable(ValueError):
+    """A selected product has no valid tariff; no quote or payment exists."""
+
+    def __init__(self, product: str):
+        self.product = product
+        super().__init__(f"{product.capitalize()} price must be configured before quoting")
+
+
 async def db_price(session: AsyncSession, key: str, fallback: Decimal | None = None) -> Decimal | None:
     raw = await get_setting(session, key, "" if fallback is None else str(fallback))
     try:
@@ -36,22 +44,25 @@ async def db_price(session: AsyncSession, key: str, fallback: Decimal | None = N
 
 
 def quote_amounts(
-    choice: str, *, collage_price: Decimal, video_price: Decimal | None
+    choice: str, *, collage_price: Decimal | None, video_price: Decimal | None
 ) -> tuple[Decimal, Decimal, Decimal]:
     if choice not in CHOICES:
         raise ValueError("Unsupported gift product")
-    if collage_price <= 0 or not collage_price.is_finite():
-        raise ValueError("Collage price must be positive")
-    if choice in {"video", "both"} and (
-        video_price is None or video_price <= 0 or not video_price.is_finite()
+    if choice in {"collage", "both"} and (
+        collage_price is None or not collage_price.is_finite() or collage_price <= 0
     ):
-        raise ValueError("Video price must be configured before quoting")
+        raise GiftPriceUnavailable("collage")
+    if choice in {"video", "both"} and (
+        video_price is None or not video_price.is_finite() or video_price <= 0
+    ):
+        raise GiftPriceUnavailable("video")
     amounts = (
         collage_price if choice in {"collage", "both"} else Decimal("0"),
         video_price if choice in {"video", "both"} else Decimal("0"),
     )
-    if any(value.as_tuple().exponent < -2 for value in amounts):
-        raise ValueError("Prices cannot use fractional kopecks")
+    for key, amount in zip(("collage", "video"), amounts, strict=True):
+        if amount.as_tuple().exponent < -2 or amount > 100000:
+            raise GiftPriceUnavailable(key)
     return (*amounts, sum(amounts, Decimal("0")))
 
 
@@ -81,6 +92,21 @@ def quote_key(
     ).hexdigest()
 
 
+async def selected_gift_amounts(
+    factory: async_sessionmaker[AsyncSession] | None, settings: Settings, choice: str,
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Read only tariffs for requested deliverables, never create a payable order."""
+    collage = settings.wayforpay_wallpaper_price_uah if choice in {"collage", "both"} else None
+    video = settings.wayforpay_video_story_price_uah if choice in {"video", "both"} else None
+    if factory is not None:
+        async with factory() as session:
+            if choice in {"collage", "both"}:
+                collage = await db_price(session, COLLAGE_PRICE_KEY, collage)
+            if choice in {"video", "both"}:
+                video = await db_price(session, VIDEO_PRICE_KEY, video)
+    return quote_amounts(choice, collage_price=collage, video_price=video)
+
+
 async def create_gift_quote(
     factory: async_sessionmaker[AsyncSession],
     *,
@@ -108,13 +134,11 @@ async def create_gift_quote(
                 digest.update(chunk)
         photo_digests.append(digest.hexdigest())
     async with factory() as session:
-        collage_price = await db_price(session, COLLAGE_PRICE_KEY, settings.wayforpay_wallpaper_price_uah)
-        video_price = await db_price(session, VIDEO_PRICE_KEY, settings.wayforpay_video_story_price_uah)
-        if collage_price is None:
-            raise ValueError("Collage price is invalid")
-        collage, video, total = quote_amounts(
-            choice, collage_price=collage_price, video_price=video_price,
-        )
+        collage_price = (await db_price(session, COLLAGE_PRICE_KEY, settings.wayforpay_wallpaper_price_uah)
+                         if choice in {"collage", "both"} else None)
+        video_price = (await db_price(session, VIDEO_PRICE_KEY, settings.wayforpay_video_story_price_uah)
+                       if choice in {"video", "both"} else None)
+        collage, video, total = quote_amounts(choice, collage_price=collage_price, video_price=video_price)
         request_key = quote_key(
             user_id, choice=choice, goals=goals, photos=paths,
             style=style, collage_amount=collage, video_amount=video,

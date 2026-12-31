@@ -32,7 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.bot import product_help
 from app.bot.campaign_cards import CARDS
 from app.bot.handlers.menu import begin_menu_setup
-from app.bot.handlers.wallpaper import language_for, start_wallpaper_from_start, text_for
+from app.bot.handlers.wallpaper import (
+    get_user_lock,
+    language_for,
+    start_wallpaper_from_start,
+    text_for,
+)
 from app.bot.public_prices import render_prices
 from app.bot.states.wallpaper import WallpaperStates
 from app.config import get_settings
@@ -513,6 +518,12 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     if message.from_user is None:
         return
     data = await state.get_data()
+    if get_user_lock(message.from_user.id).locked():
+        await message.answer(text_for(data.get("ui_lang", data.get("lang", "uk")),
+                                      "⏳ Зачекайте завершення поточного кроку.",
+                                      "⏳ Дождитесь завершения текущего шага.",
+                                      "⏳ Please wait for the current step to finish."))
+        return
     selected = data.get("lang_selected", False)
     is_start = (getattr(message, "text", "") or "").strip().split("@", 1)[0].lower() == "/start"
     if is_start:
@@ -536,6 +547,9 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "back_to_products")
 async def callback_back_to_products(callback: CallbackQuery, state: FSMContext) -> None:
+    if get_user_lock(callback.from_user.id).locked():
+        await callback.answer("⏳ Зачекайте / Подождите / Please wait", show_alert=True)
+        return
     selected = (await state.get_data()).get("lang_selected", False)
     lang = await preferred_language(callback.from_user, state)
     await state.clear()
