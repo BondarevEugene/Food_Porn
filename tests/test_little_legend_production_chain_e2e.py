@@ -157,7 +157,7 @@ def test_full_art_to_pdf_to_private_storage_roundtrip(stores):
     reader = PdfReader(BytesIO(pdf), strict=True)
     text = "\n".join(page.extract_text() or "" for page in reader.pages)
     assert "Марта" in text
-    assert "Волшебная история" in text
+    assert "Волшебная история" in " ".join(text.split())
     assert sum(bool(page.images) for page in reader.pages[2:]) >= len(jobs)
 
     key = pdf_key(quote_id=QUOTE, owner_id=OWNER)
