@@ -155,6 +155,8 @@ class WayForPayService:
         grants_entitlement: bool = True,
         amount_override: Decimal | None = None,
     ) -> tuple[WayForPayPayment, str]:
+        if getattr(self.settings, "public_free_generation_enabled", False):
+            raise WayForPayError("New payments are paused during the free launch")
         if product not in PRODUCTS:
             raise WayForPayError("Unsupported WayForPay product")
         self.credentials()

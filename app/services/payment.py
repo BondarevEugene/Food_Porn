@@ -84,6 +84,8 @@ class PaymentService:
     async def create_portmone_invoice(self, menu_id: int, amount: float, description: str,
                                       product: str = "menu") -> str:
         """Ask Portmone to issue a real, order-specific checkout link."""
+        if getattr(self.settings, "public_free_generation_enabled", False):
+            raise PaymentError("New payments are paused during the free launch")
         if self.settings.currency != "UAH":
             raise PaymentError("Portmone checkout currently supports UAH only")
         money = Decimal(str(amount)).quantize(Decimal("0.01"))
@@ -164,6 +166,8 @@ class PaymentService:
         product: str = "menu",
     ) -> MonoInvoice:
         """Create a Monobank acquiring invoice; amounts are sent in kopecks."""
+        if getattr(self.settings, "public_free_generation_enabled", False):
+            raise PaymentError("New payments are paused during the free launch")
         money = Decimal(str(amount)).quantize(Decimal("0.01"))
         if money <= 0:
             raise PaymentError("Payment amount must be positive")

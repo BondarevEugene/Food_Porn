@@ -146,3 +146,16 @@ async def test_active_queued_menu_is_not_resubmitted(db):
     )
     pipeline.submit.assert_not_awaited()
     assert "уже формируется" in callback.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_public_free_launch_does_not_record_fake_commercial_receipt(db):
+    async with db() as session:
+        repo = MenuRepository(session)
+        assert await repo.grant_vip_menu_access(98, public_launch=True)
+        menu = await repo.get(98)
+        assert menu.is_paid and menu.payment_system == "free"
+        assert menu.payment_id == "FREE_PASS_98"
+        assert menu.price_amount == 0 and menu.stars_amount == 0
+        assert not await repo.grant_vip_menu_access(100, public_launch=True)
+        assert (await repo.get(100)).payment_id == "verified-receipt"

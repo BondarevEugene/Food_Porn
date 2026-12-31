@@ -36,3 +36,10 @@ async def has_free_generation_access(
         logger.exception("Could not check VIP usernames for user %s", user_id)
         return False
     return candidate in {name.strip().lstrip("@").casefold() for name in vip_users}
+
+
+async def has_free_customer_access(user_id, username, settings, session_factory) -> bool:
+    """Free launch is a customer entitlement, not VIP/admin authority."""
+    if getattr(settings, "public_free_generation_enabled", False):
+        return True
+    return await has_free_generation_access(user_id, username, settings, session_factory)

@@ -224,34 +224,41 @@ async def test_five_photo_album_waits_for_required_goals(tmp_path, monkeypatch):
         generated.append((state.data["goals"], [p.name for p in wallpaper.upload_paths(settings, 42)]))
 
     monkeypatch.setattr(wallpaper, "generate_wallpapers", fake_generate)
+    await state.set_state(WallpaperStates.waiting_for_five_photos)
     for message_id in (103, 105, 101, 104, 102):
         photo = SimpleNamespace(file_id=str(message_id), file_size=len(jpeg))
         message = SimpleNamespace(message_id=message_id, photo=[photo], document=None,
             caption=None, from_user=SimpleNamespace(id=42), bot=Bot(), answer=AsyncMock())
         await wallpaper.collect_five_photos(message, state, settings, None)
-    assert state.state is None
+    assert state.state == WallpaperStates.waiting_for_five_photos
     assert generated == []
-    await state.set_state(WallpaperStates.waiting_for_five_photos)
     callback = SimpleNamespace(from_user=SimpleNamespace(id=42), message=fake_message(), answer=AsyncMock())
     await wallpaper.finish_gift_photos(callback, state, settings, None)
     assert state.state == WallpaperStates.waiting_for_product
     keyboard = callback.message.answer.await_args.kwargs["reply_markup"]
     assert {button.callback_data for row in keyboard.inline_keyboard for button in row} == {
-        "gift_product:collage", "gift_product:video", "gift_product:both", "gift_back_to_photos", "back_to_products"
+        "gift_product:collage", "gift_back_to_photos", "back_to_products"
     }
     callback.data = "gift_product:collage"
     await wallpaper.select_gift_product(callback, state)
     assert state.state == WallpaperStates.waiting_for_goals
     assert state.data["gift_product"] == "collage"
-    await wallpaper.collect_goals(SimpleNamespace(text="\n".join(GOALS), answer=AsyncMock()),
-                                  state, settings, None)
+    submitted = SimpleNamespace(text="\n".join(GOALS), from_user=callback.from_user, answer=AsyncMock())
+    await wallpaper.collect_goals(submitted, state, settings, None)
+    assert generated == []
+    markup = submitted.answer.await_args.kwargs["reply_markup"]
+    actions = [row[0].callback_data for row in markup.inline_keyboard]
+    assert actions.index("gift_continue_goals") == 3
+    assert "➡️ Далее" in markup.inline_keyboard[3][0].text
+    callback.message.model_copy = lambda **kwargs: submitted
+    await wallpaper.continue_gift_goals(callback, state, settings, None)
     assert generated == [(GOALS, [f"photo_{n}.jpg" for n in range(101, 106)])]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 6, 7])
 async def test_album_accepts_one_to_seven_photos(tmp_path, monkeypatch, count):
-    settings = Settings(_env_file=None, storage_root=tmp_path)
+    settings = Settings(_env_file=None, storage_root=tmp_path, wayforpay_video_story_price_uah=Decimal("49.00"))
     stream = BytesIO()
     Image.new("RGB", (440, 540), "#b29173").save(stream, "JPEG")
     jpeg = stream.getvalue()
@@ -281,7 +288,8 @@ async def test_album_accepts_one_to_seven_photos(tmp_path, monkeypatch, count):
         "gift_product:collage", "gift_product:video", "gift_product:both", "gift_back_to_photos", "back_to_products"
     }
     callback.data = "gift_product:both"
-    await wallpaper.select_gift_product(callback, state)
+    configured = settings.model_copy(update={"wayforpay_video_story_price_uah": Decimal("49.00")})
+    await wallpaper.select_gift_product(callback, state, settings=configured)
     assert state.state == WallpaperStates.waiting_for_goals
     assert state.data["gift_product"] == "both"
 
@@ -318,22 +326,30 @@ async def test_one_photo_also_requires_goals_and_supports_caption(tmp_path, monk
 
     monkeypatch.setattr(wallpaper, "generate_wallpapers", fake_generate)
     state = FakeState(lang="ru")
-    for caption in (None, "\n".join(GOALS)):
-        message = SimpleNamespace(caption=caption, photo=[SimpleNamespace(file_id="p", file_size=100)],
+    await state.set_state(WallpaperStates.waiting_for_photo)
+    for index, caption in enumerate((None, "\n".join(GOALS)), start=1):
+        message = SimpleNamespace(message_id=index, caption=caption, photo=[SimpleNamespace(file_id="p", file_size=100)],
             document=None, from_user=SimpleNamespace(id=42), bot=Bot(), answer=AsyncMock())
         await wallpaper.collect_photo(message, state, settings, None)
-        assert state.state == WallpaperStates.waiting_for_product
+        assert state.state == WallpaperStates.waiting_for_five_photos
         assert generated == []
         keyboard = message.answer.await_args.kwargs["reply_markup"]
         assert {button.callback_data for row in keyboard.inline_keyboard for button in row} == {
-            "gift_product:collage", "gift_product:video", "gift_product:both", "gift_back_to_photos", "back_to_products"
+            "gift_photos_done", "back_to_products"
         }
     assert state.data["goals"] == GOALS
+    assert len(wallpaper.upload_paths(settings, 42)) == 2
+    callback = SimpleNamespace(from_user=SimpleNamespace(id=42), message=fake_message(), answer=AsyncMock())
+    await wallpaper.finish_gift_photos(callback, state, settings, None)
+    assert state.state == WallpaperStates.waiting_for_product
 
 
 @pytest.mark.asyncio
-async def test_generates_five_scenes_and_delivers_exact_customer_goals(tmp_path, monkeypatch):
-    settings = Settings(_env_file=None, storage_root=tmp_path, free_generation_telegram_ids=(42,))
+@pytest.mark.parametrize("public_free", [False, True])
+async def test_generates_five_scenes_and_delivers_exact_customer_goals(tmp_path, monkeypatch, public_free):
+    settings = Settings(_env_file=None, storage_root=tmp_path,
+                        public_free_generation_enabled=public_free,
+                        free_generation_telegram_ids=() if public_free else (42,))
     folder = settings.uploads_dir / "wallpapers" / "42"
     for n in range(101, 106):
         make_photo(folder / f"photo_{n}.jpg")
@@ -373,7 +389,8 @@ async def test_generates_five_scenes_and_delivers_exact_customer_goals(tmp_path,
     assert len(delivered) == 1
     assert delivered[0]["goals"] == GOALS and delivered[0]["assignments"] == [4, 1, 3, 2, 0]
     assert delivered[0]["style"] == "dark"
-    assert message.answer_photo.await_count == 2 and message.answer_document.await_count == 2
+    assert message.answer_photo.await_count == (1 if public_free else 2)
+    assert message.answer_document.await_count == 2
     assert not any(folder.iterdir())
 
 
@@ -485,10 +502,14 @@ async def test_safety_error_explains_retry_and_reuses_scene_plan(tmp_path, monke
     assert "Готовые сцены сохранены" in message.answer.await_args.args[0]
     assert len(plans) == 1
     assert len(render_dirs) == 1
-    await wallpaper.collect_goals(SimpleNamespace(text="\n".join(GOALS),
-                                   from_user=message.from_user, answer=message.answer,
-                                   answer_photo=message.answer_photo,
-                                   answer_document=message.answer_document), state, settings, None)
+    submitted = SimpleNamespace(text="\n".join(GOALS),
+                                from_user=message.from_user, answer=message.answer,
+                                answer_photo=message.answer_photo, answer_document=message.answer_document)
+    await wallpaper.collect_goals(submitted, state, settings, None)
+    assert len(render_dirs) == 1
+    callback = SimpleNamespace(from_user=message.from_user, answer=AsyncMock(),
+                               message=SimpleNamespace(model_copy=lambda **kwargs: submitted))
+    await wallpaper.continue_gift_goals(callback, state, settings, None)
     assert len(plans) == 1
     assert render_dirs == [render_dirs[0], render_dirs[0]]
     assert message.answer_document.await_count == 2
@@ -546,6 +567,7 @@ async def test_input_block_can_request_one_new_photo_without_retyping_goals(tmp_
         make_photo(folder / f"photo_{n}.jpg")
     state = FakeState(lang="ru", goals=GOALS, style="light", blocked_input=True,
                       render_job={"id": "old"})
+    await state.set_state(WallpaperStates.waiting_for_goals)
     callback = SimpleNamespace(data="gift_safety_one_photo", from_user=SimpleNamespace(id=42),
                                message=SimpleNamespace(answer=AsyncMock()), answer=AsyncMock())
     await wallpaper.recover_blocked_gift(callback, state, settings)
@@ -577,9 +599,9 @@ def test_photo_upload_status_is_compact_and_localized():
 
     assert "Фото · 2/7" in photo_upload_status("ru", 2)
     assert "Добавьте ещё фото" in photo_upload_status("ru", 2)
-    assert "Продолжить" in photo_upload_status("ru", 7)
+    assert "Далее" in photo_upload_status("ru", 7)
     assert "Photos · 3/7" in photo_upload_status("en", 3)
-    assert "Крок 1" not in photo_upload_status("uk", 1)
+    assert "▰▱▱▱  Крок 1/4" in photo_upload_status("uk", 1)
 
 
 @pytest.mark.asyncio

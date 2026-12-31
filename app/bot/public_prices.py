@@ -26,6 +26,15 @@ async def render_prices(
         is_bundle = row["id"] == BUNDLE_KEY
         if not (allowed["gift"] and allowed["video"] if is_bundle else allowed.get(row["id"], False)):
             continue
+        if settings.public_free_generation_enabled:
+            if row["id"] in {"menu", "gift", "kids_menu"}:
+                label = {"uk": "Безкоштовно під час запуску", "ru": "Бесплатно в период запуска",
+                         "en": "Free during launch"}.get(lang, "Безкоштовно під час запуску")
+            else:
+                label = {"uk": "Нові платежі тимчасово вимкнені", "ru": "Новые платежи временно отключены",
+                         "en": "New payments temporarily paused"}.get(lang, "Нові платежі тимчасово вимкнені")
+            blocks.append(f'<b>{row["name"]}</b>\n{label}')
+            continue
         prices = row["prices"]
         # Display catalog prices independently of the payment methods enabled at checkout.
         stars = prices["stars"] or "—"

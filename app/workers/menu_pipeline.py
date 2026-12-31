@@ -44,7 +44,7 @@ from app.render.booklet import BookletRenderer, menu_render_snapshot
 from app.render.recipes import render_recipe_sheet
 from app.services.critical_operations import ai_failure_reason, report_terminal_ai
 from app.services.evening_plan import build_evening_plan, save_evening_plan
-from app.services.free_access import has_free_generation_access
+from app.services.free_access import has_free_customer_access
 from app.services.gift_purchases import db_price
 from app.services.image_generation import (
     ImageGenerationService,
@@ -310,7 +310,7 @@ class MenuPipeline:
                         username = getattr(chat, "username", None)
                     except Exception:
                         logger.warning("Could not look up username for menu customer %s", customer_telegram_id)
-                is_vip = await has_free_generation_access(
+                is_vip = await has_free_customer_access(
                     customer_telegram_id, username, self.settings, self.session_factory)
                 placeholder = self.settings.demo_dir / "placeholder.jpg"
                 mock_hash = hashlib.sha256(placeholder.read_bytes()).digest() if placeholder.is_file() else None
@@ -590,12 +590,14 @@ class MenuPipeline:
                 chat_id = menu.customer.telegram_user_id if is_telegram else None
 
                 is_uk = str(language).lower() in ("uk", "ukrainian")
+                is_en = str(language).lower() in ("en", "english", "language.en")
+                free_launch = getattr(self.settings, "public_free_generation_enabled", False)
 
                 await lease.assert_owned()
                 if is_vip or menu.is_paid:
                     # ВИП-режим: сразу отмечаем как оплаченное и выдаем чистые файлы без эквайринга
                     if not menu.is_paid:
-                        granted = await repo.grant_vip_menu_access(menu_id)
+                        granted = await repo.grant_vip_menu_access(menu_id, public_launch=True) if free_launch else await repo.grant_vip_menu_access(menu_id)
                         if not granted:
                             raise RuntimeError("VIP bypass refused for a commercially paid menu")
 
@@ -607,13 +609,19 @@ class MenuPipeline:
                             "👑 <b>Администраторский доступ активирован!</b>\n\n"
                             "Оплата для вашего акаунта пропущена автоматически. Загружаем чистый буклет..."
                         )
-                        if not is_vip:
+                        if free_launch:
+                            vip_msg = ("🎉 Безкоштовний доступ · ваш чистий буклет готовий!"
+                                       if is_uk else "🎉 Free access · your print-ready menu is ready!"
+                                       if is_en else "🎉 Бесплатный доступ · ваш чистый буклет готов!")
+                        elif not is_vip:
                             vip_msg = "Ваш оновлений буклет готовий 💛" if is_uk else "Ваш обновлённый буклет готов 💛"
                         await self.bot.send_message(chat_id=chat_id, text=vip_msg, parse_mode="HTML")
 
                         # Отправляем чистый PDF без водяных знаков
                         if production_pdf_path and Path(production_pdf_path).exists():
                             caption_prod = "🎉 <b>Ваш офіційний гастрономічний сет (VIP чиста версія):</b>" if is_uk else "🎉 <b>Ваш официальный гастрономический сет (VIP чистая версия):</b>"
+                            if free_launch:
+                                caption_prod = "🎉 Your menu" if is_en else "🎉 Ваше меню"
                             await self.bot.send_document(
                                 chat_id=chat_id,
                                 document=FSInputFile(str(production_pdf_path)),
@@ -627,7 +635,7 @@ class MenuPipeline:
                             request_timeout=180,
                         )
 
-                        if is_vip and self.settings.portmone_test_mode:
+                        if is_vip and not free_launch and self.settings.portmone_test_mode:
                             await send_portmone_sandbox_offer(
                                 bot=self.bot,
                                 settings=self.settings,
@@ -638,7 +646,7 @@ class MenuPipeline:
                                 language=str(language),
                             )
                         wayforpay = WayForPayService(self.settings)
-                        if is_vip and wayforpay.ready:
+                        if is_vip and not free_launch and wayforpay.ready:
                             try:
                                 attempt, checkout_url = await wayforpay.create_checkout(
                                     session,

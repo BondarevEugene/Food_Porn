@@ -50,7 +50,7 @@ from app.services.admin_access import has_admin_access
 from app.services.critical_operations import ai_failure_reason, report_terminal_ai
 from app.services.dish_input import normalize_dish_payload
 from app.services.email_service import normalize_recipient, send_ready_order_email
-from app.services.free_access import has_free_generation_access
+from app.services.free_access import has_free_customer_access
 from app.services.gift_pricing import checkout_price_uah
 from app.services.goal_story import GoalScenePlanner
 from app.services.menu_delivery import MenuDeliveryUnavailable, saved_menu_document
@@ -334,11 +334,12 @@ async def home(user: Annotated[dict, Depends(current_user)]) -> dict:
         "admin": await has_admin_access(uid, user.get("username"), settings, async_session_maker),
         "language": customer.language.value if customer else user.get("language_code", "uk")[:2],
         "customer": {"name": customer.name, "phone": customer.phone} if customer else None,
-        "payment_ready": settings.menu_price_stars > 0 and settings.gift_price_stars > 0,
-        "menu_payment_ready": settings.menu_price_stars > 0,
-        "gift_payment_ready": settings.gift_price_stars > 0,
-        "wayforpay_ready": WayForPayService(settings).ready,
-        "free_access": await has_free_generation_access(uid, user.get("username"), settings, async_session_maker),
+        "payment_ready": not settings.public_free_generation_enabled and settings.menu_price_stars > 0 and settings.gift_price_stars > 0,
+        "menu_payment_ready": not settings.public_free_generation_enabled and settings.menu_price_stars > 0,
+        "gift_payment_ready": not settings.public_free_generation_enabled and settings.gift_price_stars > 0,
+        "wayforpay_ready": not settings.public_free_generation_enabled and WayForPayService(settings).ready,
+        "public_free_generation_enabled": settings.public_free_generation_enabled,
+        "free_access": await has_free_customer_access(uid, user.get("username"), settings, async_session_maker),
         "jobs": jobs,
         "wallpapers": [{"id": o.id, "paid": o.paid, "amount": str(o.amount),
                         "stars": o.stars_amount,
@@ -378,7 +379,7 @@ async def create_gift(
         raise HTTPException(422, "Choose one to seven photos and an atmosphere")
     if uid in _user_jobs:
         raise HTTPException(409, "Another gift is being created")
-    free = await has_free_generation_access(uid, user.get("username"), settings, async_session_maker)
+    free = await has_free_customer_access(uid, user.get("username"), settings, async_session_maker)
     source_channel = user.get("source_channel", "telegram")
     stars_ready = source_channel == "telegram" and settings.gift_price_stars > 0
     if not free and not (stars_ready or PaymentService(settings).portmone_ready):
@@ -408,7 +409,7 @@ async def create_gift(
     job = {"id": job_id, "user_id": uid, "goals": parsed, "style": style,
            "language": language, "status": "generating",
            "source_channel": source_channel,
-           "free": free, "price": None, "stars": None, "invoice": None, "order_id": None,
+           "free": free, "public_free": settings.public_free_generation_enabled, "price": None, "stars": None, "invoice": None, "order_id": None,
            "progress": "plan"}
     _write_job(uid, job_id, job)
     task = asyncio.create_task(_generate_gift(uid, job_id, paths, user.get("username")))
@@ -446,12 +447,14 @@ async def _generate_gift(uid: int, job_id: str, photos: list[Path], username: st
         _write_job(uid, job_id, job)
         await asyncio.to_thread(_validate_gift_files, mobile, desktop)
         await asyncio.to_thread(make_preview, mobile)
-        if job["free"]:
+        if job["free"] or settings.public_free_generation_enabled:
+            public_free = job.get("public_free") or settings.public_free_generation_enabled
             async with async_session_maker() as session:
                 order = WallpaperOrder(
                     telegram_user_id=uid, amount=Decimal("0"), stars_amount=0,
                     mobile_path=str(mobile), desktop_path=str(desktop), paid=True,
-                    payment_id=f"VIP_JOB_{job_id}", payment_system="vip_bypass",
+                    payment_id=f"{'FREE_JOB' if public_free else 'VIP_JOB'}_{job_id}",
+                    payment_system="free" if public_free else "vip_bypass",
                     paid_at=datetime.now(UTC),
                     source_channel=job.get("source_channel", "telegram"),
                     goals=list(job["goals"]),
@@ -582,6 +585,8 @@ async def verify_gift(job_id: str, user: Annotated[dict, Depends(current_user)])
 async def gift_checkout(job_id: str, request: Request,
                         user: Annotated[dict, Depends(current_user)],
                         provider: str | None = None) -> dict:
+    if get_settings().public_free_generation_enabled:
+        raise HTTPException(409, "Payments are paused during the free launch.")
     job = _read_job(user["id"], job_id)
     if not job.get("order_id") or job["status"] not in {"payment", "payment_unavailable"}:
         raise HTTPException(409, "No outstanding payment")
@@ -1079,6 +1084,8 @@ async def create_video_story_order(
         raise HTTPException(403, "Product unavailable")
     """Окреме замовлення відео, не пов'язане з оплатою колажу."""
     settings = get_settings()
+    if settings.public_free_generation_enabled:
+        raise HTTPException(409, "Video stories are not yet available during the free launch.")
     # Stars-only deployments must not depend on WayForPay configuration.
     if settings.wayforpay_video_story_price_uah is None and not settings.video_story_price_stars:
         raise HTTPException(503, "Video story price is not configured")
@@ -1126,6 +1133,8 @@ async def video_story_payment_options(
 ) -> dict:
     """Expose enabled providers with the existing order's immutable price."""
     settings = get_settings()
+    if settings.public_free_generation_enabled:
+        return {"providers": []}
     order = None
     if video_order_id is not None:
         async with async_session_maker() as session:
@@ -1195,6 +1204,8 @@ async def video_story_checkout(
     request: Request,
     provider: str = "wayforpay",
 ) -> dict:
+    if get_settings().public_free_generation_enabled:
+        raise HTTPException(409, "Payments are paused during the free launch.")
     async with async_session_maker() as session:
         order = await session.get(VideoStoryOrder, video_order_id)
         if order is None or order.telegram_user_id != user["id"]:
@@ -1406,6 +1417,8 @@ async def share_wallpaper(order_id: int, request: Request,
 async def wallpaper_checkout(order_id: int, request: Request,
                              user: Annotated[dict, Depends(current_user)],
                              provider: str | None = None) -> dict:
+    if get_settings().public_free_generation_enabled:
+        raise HTTPException(409, "Payments are paused during the free launch.")
     order = await _own_wallpaper(order_id, user["id"])
     if order.paid:
         raise HTTPException(409, "Already paid")
@@ -1498,7 +1511,7 @@ async def create_menu(
     pipeline = getattr(request.app.state, "pipeline", None)
     if pipeline is None:
         raise HTTPException(503, "Run the Mini App together with the bot via launcher.py start")
-    is_free = await has_free_generation_access(
+    is_free = await has_free_customer_access(
         user["id"], user.get("username"), settings, async_session_maker
     )
     card_ready = PaymentService(settings).portmone_ready
@@ -1589,6 +1602,8 @@ async def menu_status(menu_id: int, user: Annotated[dict, Depends(current_user)]
 async def menu_checkout(menu_id: int, request: Request,
                         user: Annotated[dict, Depends(current_user)],
                         provider: str | None = None) -> dict:
+    if get_settings().public_free_generation_enabled:
+        raise HTTPException(409, "Payments are paused during the free launch.")
     menu = await _own_menu(menu_id, user["id"])
     if menu.is_paid or menu.status != MenuStatus.WAITING_FOR_PAYMENT or menu.price_amount is None:
         raise HTTPException(409, "No outstanding payment for this menu")

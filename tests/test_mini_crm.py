@@ -2056,7 +2056,7 @@ async def test_collage_campaign_through_stars_delivery_and_report(crm, monkeypat
     async def press(button):
         await dispatch(callback_query={
             "id": str(counter + 1), "from": user, "chat_instance": "fixture", "data": button,
-            "message": {"date": 1700000000, "message_id": counter + 1, "chat": chat},
+            "message": {"date": 1700000000, "message_id": 321, "chat": chat},
         })
 
     def buttons():
@@ -2081,8 +2081,11 @@ async def test_collage_campaign_through_stars_delivery_and_report(crm, monkeypat
         assert await context.get_state() == WallpaperStates.waiting_for_photo.state
         assert await stats() == (1, 1, 0, 0)
         await message(photo=[{"file_id": "fixture", "file_unique_id": "fixture", "width": 360, "height": 480}])
+        await press(next(b for b in buttons() if b == "gift_photos_done"))
         await press(next(b for b in buttons() if b == "gift_product:collage"))
         await message(text="\n".join(("Вечер вдвоём", "Путешествие", "Новая книга", "Сад", "Встреча с друзьями")))
+        assert not any(isinstance(m, CreateInvoiceLink) for m in outbound)
+        await press(next(b for b in buttons() if b == "gift_continue_goals"))
         invoice = next(m for m in outbound if isinstance(m, CreateInvoiceLink))
         ref = parse_payload(invoice.payload)
         assert ref and invoice.currency == "XTR" and ref.stars == 5

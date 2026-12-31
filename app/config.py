@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     admin_telegram_ids: Annotated[tuple[int, ...], NoDecode] = ()
     critical_alert_telegram_id: int = Field(default=0, ge=0)
     crm_vip_telegram_ids: Annotated[tuple[int, ...], NoDecode] = ()
+    # Temporary public launch: all eligible menu/collage users receive files
+    # without a payment invoice. Never grants administrator or sandbox access.
+    public_free_generation_enabled: bool = False
     free_generation_telegram_ids: Annotated[tuple[int, ...], NoDecode] = ()
     default_vip_users: list[str] = Field(default_factory=lambda: ["Voloshka0602", "MenuDishesForLove", "bondarev_e"])
     admin_username: str = ""
